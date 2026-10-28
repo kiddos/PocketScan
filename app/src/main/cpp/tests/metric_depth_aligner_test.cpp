@@ -1,0 +1,271 @@
+#include <gtest/gtest.h>
+
+#include <Eigen/Dense>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+#include "keyframe_packet.h"
+#include "metric_depth_aligner.h"
+
+namespace pocketscan {
+namespace {
+
+TEST(MetricDepthAlignerTest, BuildCorrespondencesFiltersRangeConfidenceAndAppendsRawDepth) {
+    const int width = 64;
+    const int height = 64;
+    const Intrinsics K{50.0f, 50.0f, 32.0f, 32.0f, width, height};
+    const Eigen::Matrix4f T_wc = Eigen::Matrix4f::Identity();
+
+    std::vector<float> disparity(static_cast<size_t>(width * height), 2.0f);
+
+    std::vector<Eigen::Vector4f> world_pts = {
+        // Valid point at z = 0.50m, u = 32, v = 32, conf = 0.85
+        {0.0f, 0.0f, 0.50f, 0.85f},
+        // Rejected: low confidence (0.25 < 0.40)
+        {0.0f, 0.0f, 0.50f, 0.25f},
+        // Rejected: too close (z = 0.05m < 0.10m)
+        {0.0f, 0.0f, 0.05f, 0.90f},
+        // Rejected: too far (z = 3.20m > 2.50m)
+        {0.0f, 0.0f, 3.20f, 0.90f},
+        // Rejected: behind camera (z = -0.60m)
+        {0.0f, 0.0f, -0.60f, 0.90f},
+        // Rejected: projects outside image bounds
+        {5.0f, 5.0f, 0.50f, 0.90f},
+    };
+
+    // Raw depth 64x64 with high confidence (220 >= 200) at 800 mm (0.80 m)
+    std::vector<uint16_t> raw_depth_mm(static_cast<size_t>(width * height), 800);
+    std::vector<uint8_t> raw_depth_conf(static_cast<size_t>(width * height), 220);
+
+    const auto corrs = MetricDepthAligner::BuildCorrespondences(
+        disparity.data(),
+        width,
+        height,
+        K,
+        T_wc,
+        world_pts,
+        raw_depth_mm.data(),
+        raw_depth_conf.data(),
+        width,
+        height);
+
+    // 1 valid sparse point + 4x4 (=16) strided 16x16 raw depth grid samples = 17 correspondences
+    ASSERT_EQ(corrs.size(), 17u);
+    EXPECT_FLOAT_EQ(corrs[0].d_pred, 2.0f);
+    EXPECT_FLOAT_EQ(corrs[0].d_metric, 1.0f / 0.50f);
+    EXPECT_FLOAT_EQ(corrs[0].weight, 0.85f);
+
+    EXPECT_FLOAT_EQ(corrs[1].d_pred, 2.0f);
+    EXPECT_NEAR(corrs[1].d_metric, 1.0f / 0.80f, 1e-5f);
+    EXPECT_NEAR(corrs[1].weight, 220.0f / 255.0f, 1e-5f);
+}
+
+TEST(MetricDepthAlignerTest, RecoverScaleAndShiftWith25PercentGrossOutliers) {
+    // Phase 6.1.2 Verification Requirement:
+    // Generate synthetic affine disparity map d_hat = (d_true - t_gt) / s_gt
+    // injected with 25% gross outlier points; verify AlignDisparityToMetricDepth
+    // recovers (s*, t*) within < 2% error in 5 Huber IRLS iterations.
+    const int width = 128;
+    const int height = 128;
+    const Intrinsics K{110.0f, 110.0f, 64.0f, 64.0f, width, height};
+    const Eigen::Matrix4f T_wc = Eigen::Matrix4f::Identity();
+
+    constexpr float kTrueScale = 1.65f;
+    constexpr float kTrueShift = 0.25f;
+
+    std::vector<float> pred_disparity(static_cast<size_t>(width * height), 0.0f);
+    for (int v = 0; v < height; ++v) {
+        for (int u = 0; u < width; ++u) {
+            const float z_true =
+                0.40f + 0.90f * (static_cast<float>(u + v) / static_cast<float>(width + height));
+            const float d_true = 1.0f / z_true;
+            pred_disparity[static_cast<size_t>(v * width + u)] =
+                (d_true - kTrueShift) / kTrueScale;
+        }
+    }
+
+    // Create 64 sparse 3D points: 48 inliers (75%) and 16 gross outliers (25%)
+    std::vector<Eigen::Vector4f> world_pts;
+    world_pts.reserve(64);
+    int idx = 0;
+    for (int gy = 0; gy < 8; ++gy) {
+        for (int gx = 0; gx < 8; ++gx) {
+            const float u = 16.0f + 13.0f * static_cast<float>(gx);
+            const float v = 16.0f + 13.0f * static_cast<float>(gy);
+            const float z_true =
+                0.40f + 0.90f * ((u + v) / static_cast<float>(width + height));
+
+            float z_measured = z_true;
+            // Inject 25% gross outliers (every 4th point has a severe depth corruption)
+            if (idx % 4 == 3) {
+                z_measured = (idx % 8 == 3) ? 2.40f : 0.14f;
+            }
+
+            const float x_c = (u - K.cx) * z_measured / K.fx;
+            const float y_c = (v - K.cy) * z_measured / K.fy;
+            world_pts.emplace_back(x_c, y_c, z_measured, 0.90f);
+            ++idx;
+        }
+    }
+
+    MetricDepthAligner aligner;
+    std::vector<float> aligned_depth(static_cast<size_t>(width * height), 0.0f);
+    const ScaleShiftResult result = aligner.AlignDisparityToMetricDepth(
+        pred_disparity.data(),
+        width,
+        height,
+        K,
+        T_wc,
+        world_pts,
+        aligned_depth.data());
+
+    ASSERT_TRUE(result.valid);
+    EXPECT_EQ(result.num_correspondences, 64u);
+
+    const float scale_rel_err = std::abs(result.scale - kTrueScale) / kTrueScale;
+    const float shift_rel_err = std::abs(result.shift - kTrueShift) / std::abs(kTrueShift);
+    EXPECT_LT(scale_rel_err, 0.02f)
+        << "Scale recovery error exceeded 2%: got " << result.scale << " vs " << kTrueScale;
+    EXPECT_LT(shift_rel_err, 0.02f)
+        << "Shift recovery error exceeded 2%: got " << result.shift << " vs " << kTrueShift;
+
+    // Verify recovered depth at the center pixel (u=64, v=64) matches z_true = 0.85m
+    const float center_z = aligned_depth[64 * width + 64];
+    EXPECT_NEAR(center_z, 0.85f, 0.015f);
+}
+
+TEST(MetricDepthAlignerTest, TemporalPriorFallbackAndPhysicalScaleConstraints) {
+    MetricDepthAligner aligner;
+
+    // 1. With < 12 correspondences and no prior, must return valid = false
+    std::vector<Correspondence> few_corrs(8, {1.0f, 1.5f, 0.9f});
+    const auto res_no_prior = aligner.SolveScaleAndShift(few_corrs);
+    EXPECT_FALSE(res_no_prior.valid);
+
+    // 2. Establish a valid prior with 20 clean correspondences (s = 1.5, t = 0.2)
+    std::vector<Correspondence> valid_corrs;
+    for (int i = 0; i < 20; ++i) {
+        const float d_pred = 0.3f + 0.1f * static_cast<float>(i);
+        valid_corrs.push_back({d_pred, 1.5f * d_pred + 0.2f, 0.9f});
+    }
+    const auto res_valid = aligner.SolveScaleAndShift(valid_corrs);
+    ASSERT_TRUE(res_valid.valid);
+    EXPECT_NEAR(res_valid.scale, 1.5f, 1e-3f);
+    EXPECT_NEAR(res_valid.shift, 0.2f, 1e-3f);
+
+    // 3. Up to 2 consecutive low-feature frames (< 12 correspondences) reuse prior
+    const auto fallback1 = aligner.SolveScaleAndShift(few_corrs);
+    EXPECT_TRUE(fallback1.valid);
+    EXPECT_NEAR(fallback1.scale, res_valid.scale, 1e-5f);
+    EXPECT_EQ(aligner.GetConsecutivePriorFallbacks(), 1);
+
+    const auto fallback2 = aligner.SolveScaleAndShift(few_corrs);
+    EXPECT_TRUE(fallback2.valid);
+    EXPECT_EQ(aligner.GetConsecutivePriorFallbacks(), 2);
+
+    // 3rd consecutive low-feature frame must be rejected (valid = false)
+    const auto fallback3 = aligner.SolveScaleAndShift(few_corrs);
+    EXPECT_FALSE(fallback3.valid);
+
+    // 4. Reject scale jump > 2.5x relative to running median scale (1.5 * 3.5 = 5.25 > 2.5 * 1.5)
+    std::vector<Correspondence> jumped_corrs;
+    for (int i = 0; i < 20; ++i) {
+        const float d_pred = 0.3f + 0.1f * static_cast<float>(i);
+        jumped_corrs.push_back({d_pred, 5.25f * d_pred + 0.2f, 0.9f});
+    }
+    const auto res_jump = aligner.SolveScaleAndShift(jumped_corrs);
+    EXPECT_FALSE(res_jump.valid);
+
+    // 5. Reject negative scale correspondences (s < 0)
+    MetricDepthAligner neg_aligner;
+    std::vector<Correspondence> neg_corrs;
+    for (int i = 0; i < 20; ++i) {
+        const float d_pred = 0.3f + 0.1f * static_cast<float>(i);
+        neg_corrs.push_back({d_pred, 2.5f - 0.8f * d_pred, 0.9f});
+    }
+    const auto res_neg = neg_aligner.SolveScaleAndShift(neg_corrs);
+    EXPECT_FALSE(res_neg.valid);
+}
+
+TEST(MetricDepthAlignerTest, SobelSilhouetteMaskEliminatesBoundaryFlyingPixels) {
+    const int width = 48;
+    const int height = 48;
+    std::vector<float> depth(static_cast<size_t>(width * height), 1.40f);
+
+    // Foreground square [16..31, 16..31] at z = 0.45m (step of 0.95m >> 0.04 m/px)
+    for (int v = 16; v < 32; ++v) {
+        for (int u = 16; u < 32; ++u) {
+            depth[static_cast<size_t>(v * width + u)] = 0.45f;
+        }
+    }
+
+    MetricDepthAligner::ApplySobelSilhouetteMask(depth.data(), width, height);
+
+    // Boundary pixels along u = 16 and u = 31 must be masked to 0.0f
+    EXPECT_FLOAT_EQ(depth[24 * width + 16], 0.0f);
+    EXPECT_FLOAT_EQ(depth[24 * width + 15], 0.0f);
+    EXPECT_FLOAT_EQ(depth[24 * width + 31], 0.0f);
+    EXPECT_FLOAT_EQ(depth[24 * width + 32], 0.0f);
+
+    // Interior foreground (24, 24) and interior background (5, 5) must remain intact
+    EXPECT_FLOAT_EQ(depth[24 * width + 24], 0.45f);
+    EXPECT_FLOAT_EQ(depth[5 * width + 5], 1.40f);
+}
+
+TEST(MetricDepthAlignerTest, JointBilateralFilterSmoothsNoiseWhilePreservingEdges) {
+    const int width = 48;
+    const int height = 48;
+    std::vector<float> noisy_depth(static_cast<size_t>(width * height), 0.0f);
+    std::vector<uint8_t> guide_rgb(static_cast<size_t>(width * height * 3), 0);
+
+    // Left half: z = 0.60m, RGB = (220, 40, 40)
+    // Right half: z = 1.20m, RGB = (30, 30, 220)
+    // Plus high-frequency +/- 0.012m checkerboard noise on both halves
+    for (int v = 0; v < height; ++v) {
+        for (int u = 0; u < width; ++u) {
+            const bool is_left = (u < width / 2);
+            const float base_z = is_left ? 0.60f : 1.20f;
+            const float noise = ((u + v) % 2 == 0) ? 0.012f : -0.012f;
+            const size_t idx = static_cast<size_t>(v * width + u);
+            noisy_depth[idx] = base_z + noise;
+
+            guide_rgb[idx * 3 + 0] = is_left ? 220 : 30;
+            guide_rgb[idx * 3 + 1] = 35;
+            guide_rgb[idx * 3 + 2] = is_left ? 40 : 220;
+        }
+    }
+
+    std::vector<float> filtered_depth(static_cast<size_t>(width * height), 0.0f);
+    MetricDepthAligner::ApplyJointBilateralFilter(
+        noisy_depth.data(),
+        guide_rgb.data(),
+        width,
+        height,
+        filtered_depth.data());
+
+    // Measure interior MAE on left half [4..19, 4..43] before and after filtering
+    double noisy_err = 0.0;
+    double filtered_err = 0.0;
+    int count = 0;
+    for (int v = 4; v < height - 4; ++v) {
+        for (int u = 4; u < width / 2 - 3; ++u) {
+            const size_t idx = static_cast<size_t>(v * width + u);
+            noisy_err += std::abs(noisy_depth[idx] - 0.60f);
+            filtered_err += std::abs(filtered_depth[idx] - 0.60f);
+            ++count;
+        }
+    }
+    noisy_err /= count;
+    filtered_err /= count;
+    EXPECT_LT(filtered_err, noisy_err * 0.25)
+        << "Joint Bilateral Filter did not reduce interior noise as expected";
+
+    // Pixels immediately adjacent to the edge (u = 23 vs u = 24) must not bleed across the
+    // sharp RGB/depth discontinuity
+    EXPECT_NEAR(filtered_depth[24 * width + 23], 0.60f, 0.015f);
+    EXPECT_NEAR(filtered_depth[24 * width + 24], 1.20f, 0.015f);
+}
+
+}  // namespace
+}  // namespace pocketscan

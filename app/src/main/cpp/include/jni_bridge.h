@@ -1,0 +1,327 @@
+#pragma once
+
+#include <cstdarg>
+#include <cstdint>
+
+#ifdef __ANDROID__
+#include <jni.h>
+#else
+
+// ============================================================================
+// Portable VM-Neutral JNI Type Definitions for Host (Non-Android) Unit Testing
+// Matches the standard JNI C++ specification in <jni.h> so `jni_bridge.cpp`
+// compiles identically on Android NDK and host C++20 GoogleTest targets.
+// ============================================================================
+
+using jboolean = uint8_t;
+using jbyte = int8_t;
+using jchar = uint16_t;
+using jshort = int16_t;
+using jint = int32_t;
+using jlong = int64_t;
+using jfloat = float;
+using jdouble = double;
+using jsize = jint;
+
+class _jobject {};
+class _jclass : public _jobject {};
+class _jstring : public _jobject {};
+class _jthrowable : public _jobject {};
+class _jarray : public _jobject {};
+class _jbyteArray : public _jarray {};
+class _jfloatArray : public _jarray {};
+
+using jobject = _jobject*;
+using jclass = _jclass*;
+using jstring = _jstring*;
+using jthrowable = _jthrowable*;
+using jarray = _jarray*;
+using jbyteArray = _jbyteArray*;
+using jfloatArray = _jfloatArray*;
+
+struct _jfieldID;
+using jfieldID = _jfieldID*;
+
+struct _jmethodID;
+using jmethodID = _jmethodID*;
+
+union jvalue {
+    jboolean z;
+    jbyte b;
+    jchar c;
+    jshort s;
+    jint i;
+    jlong j;
+    jfloat f;
+    jdouble d;
+    jobject l;
+};
+
+struct _JNIEnv;
+struct _JavaVM;
+using JNIEnv = _JNIEnv;
+using JavaVM = _JavaVM;
+
+struct JNINativeInterface {
+    jclass (*FindClass)(JNIEnv*, const char*);
+    jboolean (*ExceptionCheck)(JNIEnv*);
+    void (*ExceptionClear)(JNIEnv*);
+    jobject (*NewGlobalRef)(JNIEnv*, jobject);
+    void (*DeleteGlobalRef)(JNIEnv*, jobject);
+    void (*DeleteLocalRef)(JNIEnv*, jobject);
+    jmethodID (*GetMethodID)(JNIEnv*, jclass, const char*, const char*);
+    jobject (*NewObjectV)(JNIEnv*, jclass, jmethodID, va_list);
+    jstring (*NewStringUTF)(JNIEnv*, const char*);
+    const char* (*GetStringUTFChars)(JNIEnv*, jstring, jboolean*);
+    void (*ReleaseStringUTFChars)(JNIEnv*, jstring, const char*);
+    jbyteArray (*NewByteArray)(JNIEnv*, jsize);
+    void (*SetByteArrayRegion)(JNIEnv*, jbyteArray, jsize, jsize, const jbyte*);
+    jfloatArray (*NewFloatArray)(JNIEnv*, jsize);
+    void (*SetFloatArrayRegion)(JNIEnv*, jfloatArray, jsize, jsize, const jfloat*);
+    jsize (*GetArrayLength)(JNIEnv*, jarray);
+};
+
+struct _JNIEnv {
+    const JNINativeInterface* functions = nullptr;
+
+    jsize GetArrayLength(jarray array) {
+        return functions && functions->GetArrayLength ? functions->GetArrayLength(this, array) : 0;
+    }
+
+    jclass FindClass(const char* name) {
+        return functions && functions->FindClass ? functions->FindClass(this, name) : nullptr;
+    }
+    jboolean ExceptionCheck() {
+        return functions && functions->ExceptionCheck ? functions->ExceptionCheck(this) : 0;
+    }
+    void ExceptionClear() {
+        if (functions && functions->ExceptionClear) {
+            functions->ExceptionClear(this);
+        }
+    }
+    jobject NewGlobalRef(jobject obj) {
+        return functions && functions->NewGlobalRef ? functions->NewGlobalRef(this, obj) : obj;
+    }
+    void DeleteGlobalRef(jobject global_ref) {
+        if (functions && functions->DeleteGlobalRef) {
+            functions->DeleteGlobalRef(this, global_ref);
+        }
+    }
+    void DeleteLocalRef(jobject local_ref) {
+        if (functions && functions->DeleteLocalRef) {
+            functions->DeleteLocalRef(this, local_ref);
+        }
+    }
+    jmethodID GetMethodID(jclass clazz, const char* name, const char* sig) {
+        return functions && functions->GetMethodID
+                   ? functions->GetMethodID(this, clazz, name, sig)
+                   : nullptr;
+    }
+    jobject NewObject(jclass clazz, jmethodID method_id, ...) {
+        if (!functions || !functions->NewObjectV) {
+            return nullptr;
+        }
+        va_list args;
+        va_start(args, method_id);
+        jobject result = functions->NewObjectV(this, clazz, method_id, args);
+        va_end(args);
+        return result;
+    }
+    jstring NewStringUTF(const char* bytes) {
+        return functions && functions->NewStringUTF ? functions->NewStringUTF(this, bytes) : nullptr;
+    }
+    const char* GetStringUTFChars(jstring str, jboolean* is_copy) {
+        return functions && functions->GetStringUTFChars
+                   ? functions->GetStringUTFChars(this, str, is_copy)
+                   : nullptr;
+    }
+    void ReleaseStringUTFChars(jstring str, const char* utf) {
+        if (functions && functions->ReleaseStringUTFChars) {
+            functions->ReleaseStringUTFChars(this, str, utf);
+        }
+    }
+    jbyteArray NewByteArray(jsize len) {
+        return functions && functions->NewByteArray ? functions->NewByteArray(this, len) : nullptr;
+    }
+    void SetByteArrayRegion(jbyteArray array, jsize start, jsize len, const jbyte* buf) {
+        if (functions && functions->SetByteArrayRegion) {
+            functions->SetByteArrayRegion(this, array, start, len, buf);
+        }
+    }
+    jfloatArray NewFloatArray(jsize len) {
+        return functions && functions->NewFloatArray ? functions->NewFloatArray(this, len) : nullptr;
+    }
+    void SetFloatArrayRegion(jfloatArray array, jsize start, jsize len, const jfloat* buf) {
+        if (functions && functions->SetFloatArrayRegion) {
+            functions->SetFloatArrayRegion(this, array, start, len, buf);
+        }
+    }
+};
+
+struct JNIInvokeInterface {
+    jint (*GetEnv)(JavaVM*, void**, jint);
+};
+
+struct _JavaVM {
+    const JNIInvokeInterface* functions = nullptr;
+
+    jint GetEnv(void** env, jint version) {
+        return functions && functions->GetEnv ? functions->GetEnv(this, env, version) : -1;
+    }
+};
+
+#define JNIEXPORT __attribute__((visibility("default")))
+#define JNICALL
+
+#define JNI_FALSE 0
+#define JNI_TRUE 1
+#define JNI_OK 0
+#define JNI_ERR (-1)
+#define JNI_VERSION_1_6 0x00010006
+
+#endif  // __ANDROID__
+
+namespace pocketscan {
+
+/**
+ * Initializes and caches global `jclass` references and constructor `jmethodID`s
+ * for `app.kiddos.pocketscan.engine.ScanProgress` and
+ * `app.kiddos.pocketscan.engine.MeshExportSummary`.
+ */
+bool EnsureJniCacheInitialized(JNIEnv* env);
+
+/**
+ * Releases cached global `jclass` references and resets constructor `jmethodID`s.
+ */
+void ClearJniCache(JNIEnv* env);
+
+bool IsJniCacheInitialized() noexcept;
+jclass GetCachedScanProgressClass() noexcept;
+jmethodID GetCachedScanProgressCtor() noexcept;
+jclass GetCachedMeshExportSummaryClass() noexcept;
+jmethodID GetCachedMeshExportSummaryCtor() noexcept;
+
+}  // namespace pocketscan
+
+extern "C" {
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved);
+JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* vm, void* reserved);
+
+JNIEXPORT jlong JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeCreateEngine(
+    JNIEnv* env,
+    jobject thiz,
+    jobject asset_manager,
+    jstring cache_dir,
+    jstring model_asset_path,
+    jfloat voxel_size_meters,
+    jfloat sdf_trunc_meters);
+
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReconfigure(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jobject asset_manager,
+    jstring cache_dir,
+    jstring model_asset_path,
+    jfloat voxel_size_meters,
+    jfloat sdf_trunc_meters);
+
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnResume(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jobject app_context,
+    jobject activity);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnPause(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnSurfaceChanged(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint display_rotation,
+    jint width,
+    jint height);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetRoiBoundingBox(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jfloat min_x,
+    jfloat min_y,
+    jfloat min_z,
+    jfloat max_x,
+    jfloat max_y,
+    jfloat max_z);
+
+JNIEXPORT jobject JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnDrawFrame(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint camera_texture_id);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeResetVolume(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle);
+
+JNIEXPORT jobject JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMesh(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jstring output_glb_path,
+    jstring output_obj_path);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSyntheticScanEnabled(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jboolean enabled);
+
+JNIEXPORT jbyteArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestDepthHeatmapRgba(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint width,
+    jint height);
+
+JNIEXPORT jfloatArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestSparsePoints(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint max_points);
+
+JNIEXPORT jfloatArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetRoiWireframeVertices(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle);
+
+JNIEXPORT jstring JNICALL
+Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(
+    JNIEnv* env,
+    jobject thiz);
+
+}  // extern "C"

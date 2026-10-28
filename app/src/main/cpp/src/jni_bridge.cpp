@@ -1,0 +1,651 @@
+#include "jni_bridge.h"
+
+#include <atomic>
+#include <cmath>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <string>
+
+#include <Eigen/Dense>
+#include <arcore_c_api.h>
+#include <open3d/Open3D.h>
+#include <tensorflow/lite/c/c_api.h>
+
+#ifdef __ANDROID__
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
+#include <android/log.h>
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanJNI", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanJNI", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketScanJNI", __VA_ARGS__)
+#else
+#define LOGI(...)
+#define LOGW(...)
+#define LOGE(...)
+#endif
+
+#include "reconstruction_pipeline.h"
+
+namespace pocketscan {
+
+namespace {
+
+constexpr const char* kScanProgressClassName =
+    "app/kiddos/pocketscan/engine/ScanProgress";
+constexpr const char* kScanProgressCtorSig = "(IFFII)V";
+
+constexpr const char* kMeshExportSummaryClassName =
+    "app/kiddos/pocketscan/engine/MeshExportSummary";
+constexpr const char* kMeshExportSummaryCtorSig =
+    "(ZIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+
+struct JniClassCache {
+    std::atomic<bool> initialized{false};
+    jclass scan_progress_class = nullptr;
+    jmethodID scan_progress_ctor = nullptr;
+    jclass mesh_export_summary_class = nullptr;
+    jmethodID mesh_export_summary_ctor = nullptr;
+};
+
+JniClassCache g_jni_cache;
+std::mutex g_jni_cache_mutex;
+
+ReconstructionPipeline* FromHandle(jlong handle) noexcept {
+    return reinterpret_cast<ReconstructionPipeline*>(static_cast<intptr_t>(handle));
+}
+
+std::string JStringToStdString(JNIEnv* env, jstring jstr) {
+    if (env == nullptr || jstr == nullptr) {
+        return {};
+    }
+    const char* chars = env->GetStringUTFChars(jstr, nullptr);
+    if (chars == nullptr) {
+        return {};
+    }
+    std::string result(chars);
+    env->ReleaseStringUTFChars(jstr, chars);
+    return result;
+}
+
+jobject ConstructScanProgressJvmObject(JNIEnv* env, const ScanProgress& progress) {
+    if (env == nullptr) {
+        return nullptr;
+    }
+    if (!g_jni_cache.initialized.load(std::memory_order_acquire)) {
+        if (!EnsureJniCacheInitialized(env)) {
+            return nullptr;
+        }
+    }
+    return env->NewObject(
+        g_jni_cache.scan_progress_class,
+        g_jni_cache.scan_progress_ctor,
+        static_cast<jint>(progress.keyframe_count),
+        static_cast<jfloat>(progress.last_inference_ms),
+        static_cast<jfloat>(progress.last_scale_factor),
+        static_cast<jint>(progress.matched_sparse_points),
+        static_cast<jint>(progress.tracking_state));
+}
+
+jobject ConstructMeshExportSummaryJvmObject(JNIEnv* env, const MeshExportSummary& summary) {
+    if (env == nullptr) {
+        return nullptr;
+    }
+    if (!g_jni_cache.initialized.load(std::memory_order_acquire)) {
+        if (!EnsureJniCacheInitialized(env)) {
+            return nullptr;
+        }
+    }
+
+    jstring j_glb_path = env->NewStringUTF(summary.glb_path.c_str());
+    jstring j_obj_path = env->NewStringUTF(summary.obj_path.c_str());
+    jstring j_error_msg = env->NewStringUTF(summary.error_message.c_str());
+
+    jobject obj = env->NewObject(
+        g_jni_cache.mesh_export_summary_class,
+        g_jni_cache.mesh_export_summary_ctor,
+        static_cast<jboolean>(summary.success ? JNI_TRUE : JNI_FALSE),
+        static_cast<jint>(summary.vertex_count),
+        static_cast<jint>(summary.triangle_count),
+        j_glb_path,
+        j_obj_path,
+        j_error_msg);
+
+    if (j_glb_path != nullptr) {
+        env->DeleteLocalRef(j_glb_path);
+    }
+    if (j_obj_path != nullptr) {
+        env->DeleteLocalRef(j_obj_path);
+    }
+    if (j_error_msg != nullptr) {
+        env->DeleteLocalRef(j_error_msg);
+    }
+
+    return obj;
+}
+
+}  // namespace
+
+bool EnsureJniCacheInitialized(JNIEnv* env) {
+    if (g_jni_cache.initialized.load(std::memory_order_acquire)) {
+        return true;
+    }
+    if (env == nullptr) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(g_jni_cache_mutex);
+    if (g_jni_cache.initialized.load(std::memory_order_relaxed)) {
+        return true;
+    }
+
+    jclass local_progress_cls = env->FindClass(kScanProgressClassName);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        local_progress_cls = nullptr;
+    }
+    if (local_progress_cls == nullptr) {
+        LOGW("FindClass failed for %s", kScanProgressClassName);
+        return false;
+    }
+
+    jmethodID progress_ctor =
+        env->GetMethodID(local_progress_cls, "<init>", kScanProgressCtorSig);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        progress_ctor = nullptr;
+    }
+    if (progress_ctor == nullptr) {
+        env->DeleteLocalRef(local_progress_cls);
+        LOGE("GetMethodID failed for %s.<init>%s", kScanProgressClassName, kScanProgressCtorSig);
+        return false;
+    }
+
+    jclass local_summary_cls = env->FindClass(kMeshExportSummaryClassName);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        local_summary_cls = nullptr;
+    }
+    if (local_summary_cls == nullptr) {
+        env->DeleteLocalRef(local_progress_cls);
+        LOGW("FindClass failed for %s", kMeshExportSummaryClassName);
+        return false;
+    }
+
+    jmethodID summary_ctor =
+        env->GetMethodID(local_summary_cls, "<init>", kMeshExportSummaryCtorSig);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        summary_ctor = nullptr;
+    }
+    if (summary_ctor == nullptr) {
+        env->DeleteLocalRef(local_progress_cls);
+        env->DeleteLocalRef(local_summary_cls);
+        LOGE("GetMethodID failed for %s.<init>%s",
+             kMeshExportSummaryClassName,
+             kMeshExportSummaryCtorSig);
+        return false;
+    }
+
+    g_jni_cache.scan_progress_class =
+        reinterpret_cast<jclass>(env->NewGlobalRef(local_progress_cls));
+    g_jni_cache.scan_progress_ctor = progress_ctor;
+    g_jni_cache.mesh_export_summary_class =
+        reinterpret_cast<jclass>(env->NewGlobalRef(local_summary_cls));
+    g_jni_cache.mesh_export_summary_ctor = summary_ctor;
+
+    env->DeleteLocalRef(local_progress_cls);
+    env->DeleteLocalRef(local_summary_cls);
+
+    if (g_jni_cache.scan_progress_class == nullptr ||
+        g_jni_cache.mesh_export_summary_class == nullptr) {
+        if (g_jni_cache.scan_progress_class != nullptr) {
+            env->DeleteGlobalRef(g_jni_cache.scan_progress_class);
+            g_jni_cache.scan_progress_class = nullptr;
+        }
+        if (g_jni_cache.mesh_export_summary_class != nullptr) {
+            env->DeleteGlobalRef(g_jni_cache.mesh_export_summary_class);
+            g_jni_cache.mesh_export_summary_class = nullptr;
+        }
+        g_jni_cache.scan_progress_ctor = nullptr;
+        g_jni_cache.mesh_export_summary_ctor = nullptr;
+        return false;
+    }
+
+    g_jni_cache.initialized.store(true, std::memory_order_release);
+    return true;
+}
+
+void ClearJniCache(JNIEnv* env) {
+    std::lock_guard<std::mutex> lock(g_jni_cache_mutex);
+    if (env != nullptr) {
+        if (g_jni_cache.scan_progress_class != nullptr) {
+            env->DeleteGlobalRef(g_jni_cache.scan_progress_class);
+        }
+        if (g_jni_cache.mesh_export_summary_class != nullptr) {
+            env->DeleteGlobalRef(g_jni_cache.mesh_export_summary_class);
+        }
+    }
+    g_jni_cache.scan_progress_class = nullptr;
+    g_jni_cache.scan_progress_ctor = nullptr;
+    g_jni_cache.mesh_export_summary_class = nullptr;
+    g_jni_cache.mesh_export_summary_ctor = nullptr;
+    g_jni_cache.initialized.store(false, std::memory_order_release);
+}
+
+bool IsJniCacheInitialized() noexcept {
+    return g_jni_cache.initialized.load(std::memory_order_acquire);
+}
+
+jclass GetCachedScanProgressClass() noexcept {
+    return g_jni_cache.scan_progress_class;
+}
+
+jmethodID GetCachedScanProgressCtor() noexcept {
+    return g_jni_cache.scan_progress_ctor;
+}
+
+jclass GetCachedMeshExportSummaryClass() noexcept {
+    return g_jni_cache.mesh_export_summary_class;
+}
+
+jmethodID GetCachedMeshExportSummaryCtor() noexcept {
+    return g_jni_cache.mesh_export_summary_ctor;
+}
+
+}  // namespace pocketscan
+
+extern "C" {
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
+    if (vm == nullptr) {
+        return JNI_ERR;
+    }
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || env == nullptr) {
+        return JNI_ERR;
+    }
+    pocketscan::EnsureJniCacheInitialized(env);
+    return JNI_VERSION_1_6;
+}
+
+JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* vm, void* /*reserved*/) {
+    if (vm == nullptr) {
+        return;
+    }
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env != nullptr) {
+        pocketscan::ClearJniCache(env);
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeCreateEngine(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jobject asset_manager,
+    jstring cache_dir,
+    jstring model_asset_path,
+    jfloat voxel_size_meters,
+    jfloat sdf_trunc_meters) {
+    pocketscan::EnsureJniCacheInitialized(env);
+
+    AAssetManager* native_asset_mgr = nullptr;
+#ifdef __ANDROID__
+    if (env != nullptr && asset_manager != nullptr) {
+        native_asset_mgr = AAssetManager_fromJava(env, asset_manager);
+    }
+#else
+    (void)asset_manager;
+#endif
+
+    const std::string cache_dir_str = pocketscan::JStringToStdString(env, cache_dir);
+    std::string model_path_str = pocketscan::JStringToStdString(env, model_asset_path);
+    if (model_path_str.empty()) {
+        model_path_str = "models/depth_anything_v2_small_fp16.tflite";
+    }
+
+    auto pipeline = std::make_unique<pocketscan::ReconstructionPipeline>();
+    if (!pipeline->Init(
+            native_asset_mgr,
+            cache_dir_str,
+            model_path_str,
+            static_cast<float>(voxel_size_meters),
+            static_cast<float>(sdf_trunc_meters))) {
+        LOGE("nativeCreateEngine failed to initialize ReconstructionPipeline");
+        return 0L;
+    }
+
+    return reinterpret_cast<jlong>(pipeline.release());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReconfigure(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jobject asset_manager,
+    jstring cache_dir,
+    jstring model_asset_path,
+    jfloat voxel_size_meters,
+    jfloat sdf_trunc_meters) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        LOGE("nativeReconfigure called with null engine handle");
+        return JNI_FALSE;
+    }
+
+    AAssetManager* native_asset_mgr = nullptr;
+#ifdef __ANDROID__
+    if (env != nullptr && asset_manager != nullptr) {
+        native_asset_mgr = AAssetManager_fromJava(env, asset_manager);
+    }
+#else
+    (void)asset_manager;
+#endif
+
+    const std::string cache_dir_str = pocketscan::JStringToStdString(env, cache_dir);
+    std::string model_path_str = pocketscan::JStringToStdString(env, model_asset_path);
+    if (model_path_str.empty()) {
+        model_path_str = "models/depth_anything_v2_small_fp16.tflite";
+    }
+
+    const bool ok = pipeline->Reconfigure(
+        native_asset_mgr,
+        cache_dir_str,
+        model_path_str,
+        static_cast<float>(voxel_size_meters),
+        static_cast<float>(sdf_trunc_meters));
+
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnResume(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jobject app_context,
+    jobject activity) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return JNI_FALSE;
+    }
+    return pipeline->OnResume(env, app_context, activity) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnPause(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->OnPause();
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnSurfaceChanged(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint display_rotation,
+    jint width,
+    jint height) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->OnSurfaceChanged(
+            static_cast<int>(display_rotation),
+            static_cast<int>(width),
+            static_cast<int>(height));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetRoiBoundingBox(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloat min_x,
+    jfloat min_y,
+    jfloat min_z,
+    jfloat max_x,
+    jfloat max_y,
+    jfloat max_z) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->SetRoiBoundingBox(
+            static_cast<float>(min_x),
+            static_cast<float>(min_y),
+            static_cast<float>(min_z),
+            static_cast<float>(max_x),
+            static_cast<float>(max_y),
+            static_cast<float>(max_z));
+    }
+}
+
+JNIEXPORT jobject JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnDrawFrame(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jint camera_texture_id) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    const pocketscan::ScanProgress progress =
+        (pipeline != nullptr)
+            ? pipeline->OnDrawFrame(static_cast<uint32_t>(camera_texture_id))
+            : pocketscan::ScanProgress{};
+    return pocketscan::ConstructScanProgressJvmObject(env, progress);
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeResetVolume(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->ResetVolume();
+    }
+}
+
+JNIEXPORT jobject JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMesh(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jstring output_glb_path,
+    jstring output_obj_path) {
+    const std::string glb_path = pocketscan::JStringToStdString(env, output_glb_path);
+    const std::string obj_path = pocketscan::JStringToStdString(env, output_obj_path);
+
+    auto* pipeline = pocketscan::FromHandle(handle);
+    pocketscan::MeshExportSummary summary;
+    if (pipeline == nullptr) {
+        summary.success = false;
+        summary.vertex_count = 0;
+        summary.triangle_count = 0;
+        summary.glb_path = glb_path;
+        summary.obj_path = obj_path;
+        summary.error_message = "Invalid native engine handle";
+    } else {
+        summary = pipeline->ExtractAndExportMesh(glb_path, obj_path);
+    }
+
+    return pocketscan::ConstructMeshExportSummaryJvmObject(env, summary);
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->Shutdown();
+        delete pipeline;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSyntheticScanEnabled(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->SetSyntheticScanEnabled(enabled == JNI_TRUE);
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestDepthHeatmapRgba(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jint width,
+    jint height) {
+    if (env == nullptr || width <= 0 || height <= 0) {
+        return nullptr;
+    }
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return nullptr;
+    }
+
+    std::vector<uint8_t> rgba;
+    if (!pipeline->GetLatestDepthHeatmapRgba(
+            static_cast<int>(width), static_cast<int>(height), rgba) ||
+        rgba.empty()) {
+        return nullptr;
+    }
+
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(rgba.size()));
+    if (arr == nullptr) {
+        return nullptr;
+    }
+    env->SetByteArrayRegion(
+        arr,
+        0,
+        static_cast<jsize>(rgba.size()),
+        reinterpret_cast<const jbyte*>(rgba.data()));
+    return arr;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestSparsePoints(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jint max_points) {
+    if (env == nullptr || max_points <= 0) {
+        return nullptr;
+    }
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return nullptr;
+    }
+
+    const std::vector<Eigen::Vector4f> pts =
+        pipeline->GetLatestSparsePoints(static_cast<size_t>(max_points));
+    if (pts.empty()) {
+        return nullptr;
+    }
+
+    std::vector<float> flat;
+    flat.reserve(pts.size() * 4u);
+    for (const auto& p : pts) {
+        flat.push_back(p.x());
+        flat.push_back(p.y());
+        flat.push_back(p.z());
+        flat.push_back(p.w());
+    }
+
+    jfloatArray arr = env->NewFloatArray(static_cast<jsize>(flat.size()));
+    if (arr == nullptr) {
+        return nullptr;
+    }
+    env->SetFloatArrayRegion(
+        arr, 0, static_cast<jsize>(flat.size()), flat.data());
+    return arr;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetRoiWireframeVertices(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle) {
+    if (env == nullptr) {
+        return nullptr;
+    }
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return nullptr;
+    }
+
+    std::vector<float> verts;
+    pipeline->GetRoiWireframeVertices(verts);
+    if (verts.empty()) {
+        return nullptr;
+    }
+
+    jfloatArray arr = env->NewFloatArray(static_cast<jsize>(verts.size()));
+    if (arr == nullptr) {
+        return nullptr;
+    }
+    env->SetFloatArrayRegion(
+        arr, 0, static_cast<jsize>(verts.size()), verts.data());
+    return arr;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetCameraTextureUvs(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloatArray out_uvs) {
+    if (env == nullptr || out_uvs == nullptr) {
+        return JNI_FALSE;
+    }
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return JNI_FALSE;
+    }
+#ifdef __ANDROID__
+    if (env->GetArrayLength(out_uvs) < 8) {
+        return JNI_FALSE;
+    }
+#else
+    if (env->functions && env->functions->GetArrayLength && env->GetArrayLength(out_uvs) < 8) {
+        return JNI_FALSE;
+    }
+#endif
+    float uvs[8];
+    pipeline->GetCameraTextureUvs(uvs);
+    env->SetFloatArrayRegion(out_uvs, 0, 8, uvs);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(
+    JNIEnv* env,
+    jobject /*thiz*/) {
+    Eigen::Matrix4f pose = Eigen::Matrix4f::Identity();
+    open3d::pipelines::integration::ScalableTSDFVolume volume(
+        0.0025, 0.010, open3d::pipelines::integration::TSDFVolumeColorType::RGB8);
+
+    std::ostringstream oss;
+    oss << "PocketScan Native Ready\n"
+        << "• Eigen " << EIGEN_WORLD_VERSION << "." << EIGEN_MAJOR_VERSION << "." << EIGEN_MINOR_VERSION
+        << " (det=" << static_cast<int>(pose.determinant()) << ")\n"
+        << "• LiteRT v" << TfLiteVersion() << "\n"
+        << "• Open3D ScalableTSDFVolume initialized\n"
+        << "• ARCore C SDK linked\n"
+        << "• ReconstructionPipeline & JNI Bridge active";
+    const std::string msg = oss.str();
+    return env ? env->NewStringUTF(msg.c_str()) : nullptr;
+}
+
+}  // extern "C"

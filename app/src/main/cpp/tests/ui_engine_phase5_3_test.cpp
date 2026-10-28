@@ -1,0 +1,799 @@
+#include <gtest/gtest.h>
+
+#include <Eigen/Dense>
+#include <Eigen/Geometry>
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "jni_bridge.h"
+#include "reconstruction_pipeline.h"
+#include "scan_config.h"
+#include "test_helpers.h"
+
+namespace pocketscan {
+namespace {
+
+// ============================================================================
+// Mock JNI Environment with ByteArray & FloatArray Support for Phase 5.3 Tests
+// ============================================================================
+
+struct MockJString : public _jstring {
+    std::string value;
+    explicit MockJString(std::string v) : value(std::move(v)) {}
+};
+
+struct MockJClass : public _jclass {
+    std::string class_name;
+    explicit MockJClass(std::string name) : class_name(std::move(name)) {}
+};
+
+struct MockJByteArray : public _jbyteArray {
+    std::vector<jbyte> data;
+    explicit MockJByteArray(jsize len) : data(static_cast<size_t>(std::max(0, len)), 0) {}
+};
+
+struct MockJFloatArray : public _jfloatArray {
+    std::vector<jfloat> data;
+    explicit MockJFloatArray(jsize len) : data(static_cast<size_t>(std::max(0, len)), 0.0f) {}
+};
+
+enum class MockObjectKind {
+    kUnknown = 0,
+    kScanProgress = 1,
+    kMeshExportSummary = 2,
+};
+
+struct MockCreatedObject : public _jobject {
+    MockObjectKind kind = MockObjectKind::kUnknown;
+
+    int keyframe_count = 0;
+    float last_inference_ms = 0.0f;
+    float last_scale_factor = 0.0f;
+    int matched_sparse_points = 0;
+    int tracking_state = 0;
+
+    bool success = false;
+    int vertex_count = 0;
+    int triangle_count = 0;
+    std::string glb_path;
+    std::string obj_path;
+    std::string error_message;
+};
+
+struct MockJniState {
+    MockJClass scan_progress_cls{"app/kiddos/pocketscan/engine/ScanProgress"};
+    MockJClass mesh_summary_cls{"app/kiddos/pocketscan/engine/MeshExportSummary"};
+    uintptr_t scan_progress_ctor_token = 0x2001;
+    uintptr_t mesh_summary_ctor_token = 0x2002;
+
+    std::vector<std::unique_ptr<MockJString>> strings;
+    std::vector<std::unique_ptr<MockCreatedObject>> objects;
+    std::vector<std::unique_ptr<MockJByteArray>> byte_arrays;
+    std::vector<std::unique_ptr<MockJFloatArray>> float_arrays;
+};
+
+MockJniState* g_mock_jni = nullptr;
+
+jclass MockFindClass(JNIEnv* /*env*/, const char* name) {
+    if (!g_mock_jni || !name) return nullptr;
+    const std::string cls_name(name);
+    if (cls_name == "app/kiddos/pocketscan/engine/ScanProgress") {
+        return &g_mock_jni->scan_progress_cls;
+    }
+    if (cls_name == "app/kiddos/pocketscan/engine/MeshExportSummary") {
+        return &g_mock_jni->mesh_summary_cls;
+    }
+    return nullptr;
+}
+
+jboolean MockExceptionCheck(JNIEnv* /*env*/) { return JNI_FALSE; }
+void MockExceptionClear(JNIEnv* /*env*/) {}
+jobject MockNewGlobalRef(JNIEnv* /*env*/, jobject obj) { return obj; }
+void MockDeleteGlobalRef(JNIEnv* /*env*/, jobject /*global_ref*/) {}
+void MockDeleteLocalRef(JNIEnv* /*env*/, jobject /*local_ref*/) {}
+
+jmethodID MockGetMethodID(
+    JNIEnv* /*env*/,
+    jclass clazz,
+    const char* name,
+    const char* sig) {
+    if (!g_mock_jni || !clazz || !name || !sig) return nullptr;
+    const std::string method_name(name);
+    const std::string method_sig(sig);
+    if (clazz == &g_mock_jni->scan_progress_cls &&
+        method_name == "<init>" &&
+        method_sig == "(IFFII)V") {
+        return reinterpret_cast<jmethodID>(g_mock_jni->scan_progress_ctor_token);
+    }
+    if (clazz == &g_mock_jni->mesh_summary_cls &&
+        method_name == "<init>" &&
+        method_sig == "(ZIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") {
+        return reinterpret_cast<jmethodID>(g_mock_jni->mesh_summary_ctor_token);
+    }
+    return nullptr;
+}
+
+jobject MockNewObjectV(
+    JNIEnv* /*env*/,
+    jclass clazz,
+    jmethodID method_id,
+    va_list args) {
+    if (!g_mock_jni || !clazz || !method_id) return nullptr;
+    auto obj = std::make_unique<MockCreatedObject>();
+    const auto ctor_id = reinterpret_cast<uintptr_t>(method_id);
+
+    if (clazz == &g_mock_jni->scan_progress_cls &&
+        ctor_id == g_mock_jni->scan_progress_ctor_token) {
+        obj->kind = MockObjectKind::kScanProgress;
+        obj->keyframe_count = va_arg(args, jint);
+        obj->last_inference_ms = static_cast<float>(va_arg(args, double));
+        obj->last_scale_factor = static_cast<float>(va_arg(args, double));
+        obj->matched_sparse_points = va_arg(args, jint);
+        obj->tracking_state = va_arg(args, jint);
+    } else if (clazz == &g_mock_jni->mesh_summary_cls &&
+               ctor_id == g_mock_jni->mesh_summary_ctor_token) {
+        obj->kind = MockObjectKind::kMeshExportSummary;
+        obj->success = (va_arg(args, int) != 0);
+        obj->vertex_count = va_arg(args, jint);
+        obj->triangle_count = va_arg(args, jint);
+        auto* j_glb = static_cast<MockJString*>(va_arg(args, jstring));
+        auto* j_obj = static_cast<MockJString*>(va_arg(args, jstring));
+        auto* j_err = static_cast<MockJString*>(va_arg(args, jstring));
+        if (j_glb) obj->glb_path = j_glb->value;
+        if (j_obj) obj->obj_path = j_obj->value;
+        if (j_err) obj->error_message = j_err->value;
+    }
+
+    jobject raw_ptr = obj.get();
+    g_mock_jni->objects.push_back(std::move(obj));
+    return raw_ptr;
+}
+
+jstring MockNewStringUTF(JNIEnv* /*env*/, const char* bytes) {
+    if (!g_mock_jni) return nullptr;
+    auto str = std::make_unique<MockJString>(bytes ? std::string(bytes) : std::string());
+    jstring raw_ptr = str.get();
+    g_mock_jni->strings.push_back(std::move(str));
+    return raw_ptr;
+}
+
+const char* MockGetStringUTFChars(JNIEnv* /*env*/, jstring str, jboolean* is_copy) {
+    if (is_copy) *is_copy = JNI_FALSE;
+    if (!str) return nullptr;
+    return static_cast<MockJString*>(str)->value.c_str();
+}
+
+void MockReleaseStringUTFChars(JNIEnv* /*env*/, jstring /*str*/, const char* /*utf*/) {}
+
+jbyteArray MockNewByteArray(JNIEnv* /*env*/, jsize len) {
+    if (!g_mock_jni || len <= 0) return nullptr;
+    auto arr = std::make_unique<MockJByteArray>(len);
+    jbyteArray raw_ptr = arr.get();
+    g_mock_jni->byte_arrays.push_back(std::move(arr));
+    return raw_ptr;
+}
+
+void MockSetByteArrayRegion(
+    JNIEnv* /*env*/,
+    jbyteArray array,
+    jsize start,
+    jsize len,
+    const jbyte* buf) {
+    if (!array || !buf || start < 0 || len <= 0) return;
+    auto* mock_arr = static_cast<MockJByteArray*>(array);
+    if (static_cast<size_t>(start + len) <= mock_arr->data.size()) {
+        std::memcpy(mock_arr->data.data() + start, buf, static_cast<size_t>(len));
+    }
+}
+
+jfloatArray MockNewFloatArray(JNIEnv* /*env*/, jsize len) {
+    if (!g_mock_jni || len <= 0) return nullptr;
+    auto arr = std::make_unique<MockJFloatArray>(len);
+    jfloatArray raw_ptr = arr.get();
+    g_mock_jni->float_arrays.push_back(std::move(arr));
+    return raw_ptr;
+}
+
+void MockSetFloatArrayRegion(
+    JNIEnv* /*env*/,
+    jfloatArray array,
+    jsize start,
+    jsize len,
+    const jfloat* buf) {
+    if (!array || !buf || start < 0 || len <= 0) return;
+    auto* mock_arr = static_cast<MockJFloatArray*>(array);
+    if (static_cast<size_t>(start + len) <= mock_arr->data.size()) {
+        std::memcpy(
+            mock_arr->data.data() + start,
+            buf,
+            static_cast<size_t>(len) * sizeof(jfloat));
+    }
+}
+
+struct ScopedMockJniEnv {
+    MockJniState state;
+    JNINativeInterface native_interface{};
+    JNIEnv env{};
+    JNIInvokeInterface invoke_interface{};
+    JavaVM vm{};
+
+    static JNIEnv* s_active_env;
+
+    static jint MockGetEnv(JavaVM* /*vm*/, void** out_env, jint /*version*/) {
+        if (!out_env || !s_active_env) return JNI_ERR;
+        *out_env = s_active_env;
+        return JNI_OK;
+    }
+
+    ScopedMockJniEnv() {
+        g_mock_jni = &state;
+        std::memset(&native_interface, 0, sizeof(native_interface));
+        native_interface.FindClass = &MockFindClass;
+        native_interface.ExceptionCheck = &MockExceptionCheck;
+        native_interface.ExceptionClear = &MockExceptionClear;
+        native_interface.NewGlobalRef = &MockNewGlobalRef;
+        native_interface.DeleteGlobalRef = &MockDeleteGlobalRef;
+        native_interface.DeleteLocalRef = &MockDeleteLocalRef;
+        native_interface.GetMethodID = &MockGetMethodID;
+        native_interface.NewObjectV = &MockNewObjectV;
+        native_interface.NewStringUTF = &MockNewStringUTF;
+        native_interface.GetStringUTFChars = &MockGetStringUTFChars;
+        native_interface.ReleaseStringUTFChars = &MockReleaseStringUTFChars;
+        native_interface.NewByteArray = &MockNewByteArray;
+        native_interface.SetByteArrayRegion = &MockSetByteArrayRegion;
+        native_interface.NewFloatArray = &MockNewFloatArray;
+        native_interface.SetFloatArrayRegion = &MockSetFloatArrayRegion;
+        env.functions = &native_interface;
+
+        std::memset(&invoke_interface, 0, sizeof(invoke_interface));
+        invoke_interface.GetEnv = &MockGetEnv;
+        vm.functions = &invoke_interface;
+        s_active_env = &env;
+
+        ClearJniCache(&env);
+    }
+
+    ~ScopedMockJniEnv() {
+        ClearJniCache(&env);
+        s_active_env = nullptr;
+        g_mock_jni = nullptr;
+    }
+
+    jstring MakeJString(const std::string& s) {
+        auto jstr = std::make_unique<MockJString>(s);
+        jstring ptr = jstr.get();
+        state.strings.push_back(std::move(jstr));
+        return ptr;
+    }
+};
+
+JNIEnv* ScopedMockJniEnv::s_active_env = nullptr;
+
+// ============================================================================
+// TC-P5.3-01: ScanConfig Voxel Presets (1.5mm / 2.5mm / 4.0mm) & Model Selector
+// ============================================================================
+TEST(Phase5_3UiAndEngineTest, ScanConfigPresetsAndModelSelectionContract) {
+    ScopedMockJniEnv mock_jni;
+    JNIEnv* env = &mock_jni.env;
+    ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
+
+    // 1. Verify ScanConfigSpec preset values match IMPLEMENTATION.md Phase 5.3.1
+    EXPECT_FLOAT_EQ(
+        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kHighDetail), 0.0015f);
+    EXPECT_FLOAT_EQ(
+        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kHighDetail), 0.0060f);
+
+    EXPECT_FLOAT_EQ(
+        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kBalanced), 0.0025f);
+    EXPECT_FLOAT_EQ(
+        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kBalanced), 0.0100f);
+
+    EXPECT_FLOAT_EQ(
+        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kFast), 0.0040f);
+    EXPECT_FLOAT_EQ(
+        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kFast), 0.0160f);
+
+    EXPECT_STREQ(
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small),
+        "models/depth_anything_v2_small_fp16.tflite");
+    EXPECT_STREQ(
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small),
+        "models/midas_v21_small_256_fp16.tflite");
+
+    // 2. Verify NativeReconstructionEngine initializes cleanly with each preset and model
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(models_dir.empty());
+
+    const VoxelQualityPreset presets[] = {
+        VoxelQualityPreset::kHighDetail,
+        VoxelQualityPreset::kBalanced,
+        VoxelQualityPreset::kFast,
+    };
+    const DepthModelType models[] = {
+        DepthModelType::kDepthAnythingV2Small,
+        DepthModelType::kMidasV21Small,
+    };
+
+    jstring j_cache_dir = mock_jni.MakeJString("/tmp/pocketscan_phase5_3_cache");
+
+    for (const auto model_type : models) {
+        const std::string rel_asset = ScanConfigSpec::GetModelAssetPath(model_type);
+        const std::filesystem::path model_filename = std::filesystem::path(rel_asset).filename();
+        const std::string full_model_path = (models_dir / model_filename).string();
+        ASSERT_TRUE(std::filesystem::exists(full_model_path)) << full_model_path;
+        jstring j_model_path = mock_jni.MakeJString(full_model_path);
+
+        for (const auto preset : presets) {
+            const float voxel_m = ScanConfigSpec::GetVoxelSizeMeters(preset);
+            const float sdf_trunc_m = ScanConfigSpec::GetSdfTruncMeters(preset);
+
+            const jlong handle =
+                Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeCreateEngine(
+                    env,
+                    nullptr,
+                    nullptr,
+                    j_cache_dir,
+                    j_model_path,
+                    voxel_m,
+                    sdf_trunc_m);
+            ASSERT_NE(handle, 0L);
+
+            auto* pipeline = reinterpret_cast<ReconstructionPipeline*>(static_cast<intptr_t>(handle));
+            EXPECT_TRUE(pipeline->IsRunning());
+            EXPECT_FLOAT_EQ(pipeline->GetTsdfVolumeManager().GetVoxelLength(), voxel_m);
+            EXPECT_FLOAT_EQ(pipeline->GetTsdfVolumeManager().GetSdfTrunc(), sdf_trunc_m);
+            EXPECT_TRUE(pipeline->GetDepthEstimator().IsInitialized());
+
+            Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
+                env, nullptr, handle);
+        }
+    }
+}
+
+// ============================================================================
+// TC-P5.3-02: ScanOverlayRenderer ROI Wireframe & PiP Metric Depth Heatmap
+// ============================================================================
+TEST(Phase5_3UiAndEngineTest, ScanOverlayRoiWireframeAndMetricDepthHeatmapGeneration) {
+    // 1. Verify 3D ROI bounding box wireframe has 12 edges (24 vertices = 72 floats)
+    const Eigen::AlignedBox3f roi_box(
+        Eigen::Vector3f(-0.35f, -0.40f, -0.80f),
+        Eigen::Vector3f(0.35f, 0.40f, 0.80f));
+    std::vector<float> wireframe_verts;
+    BuildRoiWireframeVertices(roi_box, wireframe_verts);
+    ASSERT_EQ(wireframe_verts.size(), 72u);
+
+    Eigen::Vector3f min_v(1e9f, 1e9f, 1e9f);
+    Eigen::Vector3f max_v(-1e9f, -1e9f, -1e9f);
+    for (size_t i = 0; i < wireframe_verts.size(); i += 3) {
+        const Eigen::Vector3f v(
+            wireframe_verts[i + 0], wireframe_verts[i + 1], wireframe_verts[i + 2]);
+        min_v = min_v.cwiseMin(v);
+        max_v = max_v.cwiseMax(v);
+    }
+    EXPECT_FLOAT_EQ(min_v.x(), -0.35f);
+    EXPECT_FLOAT_EQ(min_v.y(), -0.40f);
+    EXPECT_FLOAT_EQ(min_v.z(), -0.80f);
+    EXPECT_FLOAT_EQ(max_v.x(), 0.35f);
+    EXPECT_FLOAT_EQ(max_v.y(), 0.40f);
+    EXPECT_FLOAT_EQ(max_v.z(), 0.80f);
+
+    // 2. Verify ConvertMetricDepthToRgbaHeatmap maps near/mid/far depths and masks 0m pixels
+    constexpr int kSrcW = 32;
+    constexpr int kSrcH = 32;
+    std::vector<float> depth_m(static_cast<size_t>(kSrcW * kSrcH), 0.0f);
+    for (int y = 0; y < kSrcH; ++y) {
+        for (int x = 0; x < kSrcW; ++x) {
+            if (x >= 4 && x < 28 && y >= 4 && y < 28) {
+                depth_m[static_cast<size_t>(y * kSrcW + x)] =
+                    0.20f + 1.10f * (static_cast<float>(x) / static_cast<float>(kSrcW - 1));
+            }
+        }
+    }
+
+    std::vector<uint8_t> rgba;
+    ASSERT_TRUE(ConvertMetricDepthToRgbaHeatmap(
+        depth_m.data(), kSrcW, kSrcH, /*dst_w=*/64, /*dst_h=*/64, 0.10f, 1.50f, rgba));
+    ASSERT_EQ(rgba.size(), 64u * 64u * 4u);
+
+    // Masked border pixel (0, 0) must use dark slate background alpha = 190
+    EXPECT_EQ(rgba[3], 190u);
+
+    // Valid near pixel vs far pixel in the interior must have alpha = 235 and distinct RGB colors
+    const size_t near_idx = (32u * 64u + 12u) * 4u;
+    const size_t far_idx = (32u * 64u + 52u) * 4u;
+    EXPECT_EQ(rgba[near_idx + 3], 235u);
+    EXPECT_EQ(rgba[far_idx + 3], 235u);
+    // Near pixel is warmer (higher red than blue), far pixel is cooler (higher blue than red)
+    EXPECT_GT(rgba[near_idx + 0], rgba[near_idx + 2]);
+    EXPECT_GT(rgba[far_idx + 2], rgba[far_idx + 0]);
+}
+
+// ============================================================================
+// TC-P5.3-03: ArScanFragment Lifecycle, ROI Slider Resize, Reset & ModelViewer GLB
+// ============================================================================
+TEST(Phase5_3UiAndEngineTest, ArScanFragmentLifecycleRoiResizeResetAndModelViewerExport) {
+    ScopedMockJniEnv mock_jni;
+    JNIEnv* env = &mock_jni.env;
+    ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
+
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(models_dir.empty());
+    const std::string model_path =
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
+
+    jstring j_cache_dir = mock_jni.MakeJString("/tmp/pocketscan_phase5_3_ui_cache");
+    jstring j_model_path = mock_jni.MakeJString(model_path);
+
+    // 1. Create engine with Balanced preset (2.5 mm voxel, 10 mm SDF truncation)
+    const jlong handle =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeCreateEngine(
+            env,
+            nullptr,
+            nullptr,
+            j_cache_dir,
+            j_model_path,
+            ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kBalanced),
+            ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kBalanced));
+    ASSERT_NE(handle, 0L);
+
+    auto* pipeline = reinterpret_cast<ReconstructionPipeline*>(static_cast<intptr_t>(handle));
+    pipeline->SetTargetDepthResolution(64, 64);
+
+    // 2. Resume & configure viewport
+    EXPECT_EQ(
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnResume(
+            env, nullptr, handle, nullptr, nullptr),
+        JNI_TRUE);
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnSurfaceChanged(
+        env, nullptr, handle, /*display_rotation=*/0, /*width=*/1080, /*height=*/2400);
+
+    // 3. Simulate ArScanFragment ROI bounding box slider adjustments & verify wireframe JNI
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetRoiBoundingBox(
+        env, nullptr, handle, -0.60f, -0.60f, -1.00f, 0.60f, 0.60f, 1.00f);
+
+    jfloatArray j_wireframe =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetRoiWireframeVertices(
+            env, nullptr, handle);
+    ASSERT_NE(j_wireframe, nullptr);
+    const auto* wireframe_arr = static_cast<MockJFloatArray*>(j_wireframe);
+    EXPECT_EQ(wireframe_arr->data.size(), 72u);
+
+    // 4. Enable synthetic scan mode and step keyframes via OnDrawFrame
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSyntheticScanEnabled(
+        env, nullptr, handle, JNI_TRUE);
+    EXPECT_TRUE(pipeline->IsSyntheticScanEnabled());
+
+    // Step 3 synthetic keyframes directly and wait for workers
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    }
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(10000));
+
+    jobject progress_before_reset_obj =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnDrawFrame(
+            env, nullptr, handle, /*camera_texture_id=*/1);
+    ASSERT_NE(progress_before_reset_obj, nullptr);
+    const auto* progress_before_reset =
+        static_cast<MockCreatedObject*>(progress_before_reset_obj);
+    EXPECT_GE(progress_before_reset->keyframe_count, 3);
+    EXPECT_GT(progress_before_reset->last_inference_ms, 0.0f);
+    EXPECT_EQ(progress_before_reset->matched_sparse_points, 36);
+    EXPECT_EQ(progress_before_reset->tracking_state, static_cast<int>(AR_TRACKING_STATE_TRACKING));
+
+    // Verify ScanOverlayRenderer JNI getters for sparse 3D points and PiP depth heatmap
+    jfloatArray j_sparse_pts =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestSparsePoints(
+            env, nullptr, handle, 128);
+    ASSERT_NE(j_sparse_pts, nullptr);
+    EXPECT_EQ(static_cast<MockJFloatArray*>(j_sparse_pts)->data.size(), 36u * 4u);
+
+    jbyteArray j_heatmap =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestDepthHeatmapRgba(
+            env, nullptr, handle, 64, 64);
+    ASSERT_NE(j_heatmap, nullptr);
+    EXPECT_EQ(static_cast<MockJByteArray*>(j_heatmap)->data.size(), 64u * 64u * 4u);
+
+    // 5. Simulate tapping "Start / Reset Scan" -> nativeResetVolume
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeResetVolume(
+        env, nullptr, handle);
+    EXPECT_EQ(pipeline->GetKeyframeCount(), 0);
+
+    // 6. Scan 4 keyframes after reset and tap "Finish & Reconstruct" -> scans/<scan_id>/model.glb
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    }
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(10000));
+
+    const std::filesystem::path files_dir =
+        std::filesystem::temp_directory_path() / "pocketscan_phase5_3_files_dir";
+    std::filesystem::remove_all(files_dir);
+    const std::filesystem::path scan_dir = files_dir / "scans" / "scan_test_001";
+    const std::string glb_path = (scan_dir / "model.glb").string();
+    const std::string obj_path = (scan_dir / "model.obj").string();
+
+    jobject summary_obj =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMesh(
+            env,
+            nullptr,
+            handle,
+            mock_jni.MakeJString(glb_path),
+            mock_jni.MakeJString(obj_path));
+    ASSERT_NE(summary_obj, nullptr);
+    const auto* summary = static_cast<MockCreatedObject*>(summary_obj);
+    ASSERT_TRUE(summary->success) << summary->error_message;
+    EXPECT_GT(summary->vertex_count, 50);
+    EXPECT_GT(summary->triangle_count, 50);
+    EXPECT_EQ(summary->glb_path, glb_path);
+    EXPECT_EQ(summary->obj_path, obj_path);
+    ASSERT_TRUE(std::filesystem::exists(glb_path));
+    ASSERT_TRUE(std::filesystem::exists(obj_path));
+
+    // 7. Verify exported `scans/<scan_id>/model.glb` contains Filament PBR doubleSided material
+    {
+        std::ifstream glb_in(glb_path, std::ios::binary);
+        ASSERT_TRUE(glb_in.is_open());
+        uint32_t header[3] = {0, 0, 0};
+        glb_in.read(reinterpret_cast<char*>(header), 12);
+        EXPECT_EQ(header[0], 0x46546C67u);
+        EXPECT_EQ(header[1], 2u);
+
+        uint32_t json_len = 0, json_type = 0;
+        glb_in.read(reinterpret_cast<char*>(&json_len), 4);
+        glb_in.read(reinterpret_cast<char*>(&json_type), 4);
+        EXPECT_EQ(json_type, 0x4E4F534Au);
+
+        std::string json_str(json_len, '\0');
+        glb_in.read(json_str.data(), static_cast<std::streamsize>(json_len));
+        EXPECT_NE(json_str.find("\"doubleSided\":true"), std::string::npos);
+        EXPECT_NE(json_str.find("\"pbrMetallicRoughness\""), std::string::npos);
+        EXPECT_NE(json_str.find("\"POSITION\":0"), std::string::npos);
+        EXPECT_NE(json_str.find("\"NORMAL\":1"), std::string::npos);
+        EXPECT_NE(json_str.find("\"COLOR_0\":2"), std::string::npos);
+    }
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnPause(
+        env, nullptr, handle);
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
+        env, nullptr, handle);
+    std::filesystem::remove_all(files_dir);
+}
+
+// ============================================================================
+// TC-P5.3-04: Real `data/table_scene` End-to-End Scanner Overlay & Viewer Export
+// ============================================================================
+TEST(Phase5_3UiAndEngineTest, TableScenePhase5_3EndToEndScanAndViewerAssetExport) {
+    ScopedMockJniEnv mock_jni;
+    JNIEnv* env = &mock_jni.env;
+    ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
+
+    const auto scene_dir = GetTableSceneDir();
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(scene_dir.empty());
+    ASSERT_FALSE(models_dir.empty());
+
+    Intrinsics cpu_calib{};
+    ASSERT_TRUE(LoadTableSceneCalibration(scene_dir, cpu_calib));
+    const auto manifest = LoadTableSceneRgbManifest(scene_dir, 4);
+    ASSERT_EQ(manifest.size(), 4u);
+
+    const std::string model_path =
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
+    const jlong handle =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeCreateEngine(
+            env,
+            nullptr,
+            nullptr,
+            mock_jni.MakeJString("/tmp/pocketscan_phase5_3_table_cache"),
+            mock_jni.MakeJString(model_path),
+            ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kFast),
+            ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kFast));
+    ASSERT_NE(handle, 0L);
+
+    auto* pipeline = reinterpret_cast<ReconstructionPipeline*>(static_cast<intptr_t>(handle));
+    pipeline->SetTargetDepthResolution(512, 312);
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetRoiBoundingBox(
+        env, nullptr, handle, -0.48f, -0.48f, 0.25f, 0.48f, 0.48f, 1.25f);
+
+    for (size_t frame_idx = 0; frame_idx < manifest.size(); ++frame_idx) {
+        int src_w = 0, src_h = 0;
+        std::vector<uint8_t> rgb_full;
+        ASSERT_TRUE(DecodePngRgb888(
+            scene_dir / manifest[frame_idx].relative_rgb_path, src_w, src_h, rgb_full));
+        cpu_calib.width = src_w;
+        cpu_calib.height = src_h;
+        const Intrinsics scaled_K = cpu_calib.ScaleTo(512, 312);
+
+        Eigen::Matrix4f T_wc = Eigen::Matrix4f::Identity();
+        T_wc(0, 3) = -0.0005f * static_cast<float>(frame_idx);
+        T_wc(1, 3) = -0.0002f * static_cast<float>(frame_idx);
+
+        std::vector<Eigen::Vector4f> world_pts;
+        for (int gy = 0; gy < 6; ++gy) {
+            for (int gx = 0; gx < 6; ++gx) {
+                const float u = 64.0f + 60.0f * static_cast<float>(gx);
+                const float v = 40.0f + 42.0f * static_cast<float>(gy);
+                const float vy = v / 311.0f;
+                const float ux = u / 511.0f;
+                const float approx_disp = 0.92f + 0.82f * vy - 0.04f * (ux - 0.35f) + 0.08f;
+                const float z_c = 1.0f / (1.25f * approx_disp + 0.35f);
+                const Eigen::Vector3f p_c(
+                    (u - scaled_K.cx) * z_c / scaled_K.fx,
+                    (v - scaled_K.cy) * z_c / scaled_K.fy,
+                    z_c);
+                const Eigen::Vector3f p_w =
+                    T_wc.block<3, 3>(0, 0) * p_c + T_wc.block<3, 1>(0, 3);
+                world_pts.emplace_back(p_w.x(), p_w.y(), p_w.z(), 0.91f);
+            }
+        }
+
+        KeyframePacket pkt;
+        pkt.frame_id = static_cast<uint64_t>(frame_idx);
+        pkt.timestamp_ns = manifest[frame_idx].timestamp_ns;
+        pkt.T_wc = T_wc;
+        pkt.cpu_intrinsics = cpu_calib;
+        pkt.rgb_full = std::move(rgb_full);
+        pkt.world_pts = std::move(world_pts);
+        while (pipeline->GetCaptureToDepthQueue().Full()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT_TRUE(pipeline->EnqueueKeyframePacket(std::move(pkt)));
+    }
+
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(10000));
+
+    // Verify overlay heatmap & sparse points from real table_scene keyframes
+    jbyteArray j_heatmap =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestDepthHeatmapRgba(
+            env, nullptr, handle, 96, 96);
+    ASSERT_NE(j_heatmap, nullptr);
+    EXPECT_EQ(static_cast<MockJByteArray*>(j_heatmap)->data.size(), 96u * 96u * 4u);
+
+    jfloatArray j_sparse =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestSparsePoints(
+            env, nullptr, handle, 64);
+    ASSERT_NE(j_sparse, nullptr);
+    EXPECT_EQ(static_cast<MockJFloatArray*>(j_sparse)->data.size(), 36u * 4u);
+
+    const std::filesystem::path files_dir =
+        std::filesystem::temp_directory_path() / "pocketscan_phase5_3_table_scene_files";
+    std::filesystem::remove_all(files_dir);
+    const std::string glb_path = (files_dir / "scans" / "table_scene_scan" / "model.glb").string();
+    const std::string obj_path = (files_dir / "scans" / "table_scene_scan" / "model.obj").string();
+
+    jobject summary_obj =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMesh(
+            env,
+            nullptr,
+            handle,
+            mock_jni.MakeJString(glb_path),
+            mock_jni.MakeJString(obj_path));
+    ASSERT_NE(summary_obj, nullptr);
+    const auto* summary = static_cast<MockCreatedObject*>(summary_obj);
+    ASSERT_TRUE(summary->success) << summary->error_message;
+    EXPECT_GT(summary->vertex_count, 500);
+    EXPECT_GT(summary->triangle_count, 500);
+    EXPECT_TRUE(std::filesystem::exists(glb_path));
+    EXPECT_TRUE(std::filesystem::exists(obj_path));
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
+        env, nullptr, handle);
+    std::filesystem::remove_all(files_dir);
+}
+
+// ============================================================================
+// TC-P5.3-05: Reconfigure Depth Estimation Model & Preset While Running
+// ============================================================================
+TEST(Phase5_3UiAndEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
+    ScopedMockJniEnv mock_jni;
+    JNIEnv* env = &mock_jni.env;
+    ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
+
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(models_dir.empty());
+    const std::string da2_path =
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
+    const std::string midas_path =
+        (models_dir / "midas_v21_small_256_fp16.tflite").string();
+
+    jstring j_cache_dir = mock_jni.MakeJString("/tmp/pocketscan_reconfig_cache");
+    jstring j_da2_path = mock_jni.MakeJString(da2_path);
+    jstring j_midas_path = mock_jni.MakeJString(midas_path);
+
+    // 1. Initialize engine with Depth Anything V2 Small & Balanced preset
+    const jlong handle =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeCreateEngine(
+            env,
+            nullptr,
+            nullptr,
+            j_cache_dir,
+            j_da2_path,
+            ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kBalanced),
+            ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kBalanced));
+    ASSERT_NE(handle, 0L);
+
+    auto* pipeline = reinterpret_cast<ReconstructionPipeline*>(static_cast<intptr_t>(handle));
+    EXPECT_TRUE(pipeline->IsRunning());
+    EXPECT_EQ(pipeline->GetDepthEstimator().GetInputWidth(), 518);
+    EXPECT_FLOAT_EQ(
+        pipeline->GetTsdfVolumeManager().GetVoxelLength(),
+        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kBalanced));
+
+    // Enable synthetic scan and step 2 keyframes
+    pipeline->SetSyntheticScanEnabled(true);
+    EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
+    EXPECT_GE(pipeline->GetKeyframeCount(), 2);
+
+    // 2. Dynamically switch to MiDaS v2.1 Small & High Detail preset while pipeline is running
+    const jboolean reconfig1_ok =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReconfigure(
+            env,
+            nullptr,
+            handle,
+            nullptr,
+            j_cache_dir,
+            j_midas_path,
+            ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kHighDetail),
+            ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kHighDetail));
+    EXPECT_EQ(reconfig1_ok, JNI_TRUE);
+
+    // Verify model input resolution changed to MiDaS 256x256 and voxel size updated
+    EXPECT_TRUE(pipeline->IsRunning());
+    EXPECT_TRUE(pipeline->GetDepthEstimator().IsInitialized());
+    EXPECT_EQ(pipeline->GetDepthEstimator().GetInputWidth(), 256);
+    EXPECT_EQ(pipeline->GetDepthEstimator().GetInputHeight(), 256);
+    EXPECT_FLOAT_EQ(
+        pipeline->GetTsdfVolumeManager().GetVoxelLength(),
+        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kHighDetail));
+    EXPECT_FLOAT_EQ(
+        pipeline->GetTsdfVolumeManager().GetSdfTrunc(),
+        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kHighDetail));
+
+    // Step 2 more synthetic frames with the new MiDaS model
+    EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
+    EXPECT_GE(pipeline->GetKeyframeCount(), 2);
+
+    // 3. Dynamically switch back to Depth Anything V2 Small & Fast preset
+    const jboolean reconfig2_ok =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReconfigure(
+            env,
+            nullptr,
+            handle,
+            nullptr,
+            j_cache_dir,
+            j_da2_path,
+            ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kFast),
+            ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kFast));
+    EXPECT_EQ(reconfig2_ok, JNI_TRUE);
+
+    EXPECT_TRUE(pipeline->IsRunning());
+    EXPECT_TRUE(pipeline->GetDepthEstimator().IsInitialized());
+    EXPECT_EQ(pipeline->GetDepthEstimator().GetInputWidth(), 518);
+    EXPECT_FLOAT_EQ(
+        pipeline->GetTsdfVolumeManager().GetVoxelLength(),
+        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kFast));
+
+    // Step frames again with Depth Anything V2
+    EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
+    EXPECT_GE(pipeline->GetKeyframeCount(), 1);
+
+    // Clean teardown
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
+        env, nullptr, handle);
+}
+
+}  // namespace
+}  // namespace pocketscan

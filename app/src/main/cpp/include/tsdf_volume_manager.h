@@ -1,0 +1,260 @@
+#pragma once
+
+#include <Eigen/Dense>
+#include <Eigen/Geometry>
+#include <open3d/Open3D.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "keyframe_packet.h"
+
+namespace pocketscan {
+
+/**
+ * Summary returned by Marching Cubes extraction and mesh post-processing/export.
+ */
+struct MeshExportResult {
+    bool success = false;
+    int vertex_count = 0;
+    int triangle_count = 0;
+    std::string error_message;
+};
+
+/**
+ * Step 4: Spatial Voxel Hashed TSDF Volume Manager & Multi-View Consistency Filter.
+ *
+ * Responsibilities:
+ *   1. Maintains a sliding window (std::deque<MetricKeyframe>) of the last M = 2
+ *      integrated keyframes and applies a COLMAP-inspired multi-view geometric
+ *      consistency check: pixels whose unprojected 3D point reprojects into a
+ *      previous keyframe with > 5% relative depth discrepancy are masked to 0.
+ *   2. Maintains a 3D Region-of-Interest (ROI) bounding box in world coordinates
+ *      (roi_box_world_) and masks out any pixel whose depth z is outside
+ *      [0.10 m, 1.50 m] or whose unprojected 3D world point falls outside the ROI box.
+ *   3. Integrates aligned RGB888 + masked Float32 metric depth frames into an
+ *      Open3D ScalableTSDFVolume (voxel_length = 2.5 mm, sdf_trunc = 10.0 mm,
+ *      RGB8 color accumulation, 16^3 voxel blocks, stride = 4) using double-precision
+ *      world-to-camera extrinsics T_cw = (T_wc)^-1.
+ *   4. Extracts the zero-level iso-surface via Marching Cubes and runs 4-stage
+ *      mesh post-processing (topology cleanup, floating island removal, Taubin
+ *      smoothing, quadric decimation) and exports .glb / .obj meshes.
+ */
+class TsdfVolumeManager {
+public:
+    static constexpr float kDefaultVoxelLengthM = 0.0025f;  // 2.5 mm
+    static constexpr float kDefaultSdfTruncM = 0.010f;      // 10.0 mm
+    static constexpr int kDefaultVolumeUnitResolution = 16;
+    static constexpr int kDefaultDepthSamplingStride = 4;
+
+    static constexpr float kMinIntegrationDepthM = 0.10f;
+    static constexpr float kMaxIntegrationDepthM = 1.50f;
+    static constexpr size_t kDefaultConsistencyWindowSize = 2;
+    static constexpr float kDefaultMaxRelativeDepthDiff = 0.05f;  // 5%
+
+    // Phase 5.1: 4-Stage Mesh Post-Processing Constants
+    static constexpr int kDefaultTaubinIterations = 8;
+    static constexpr double kDefaultTaubinLambda = 0.5;
+    static constexpr double kDefaultTaubinMu = -0.53;
+    static constexpr size_t kDefaultMaxMeshTriangles = 150000;
+
+    explicit TsdfVolumeManager(
+        float voxel_length = kDefaultVoxelLengthM,
+        float sdf_trunc = kDefaultSdfTruncM,
+        int volume_unit_resolution = kDefaultVolumeUnitResolution,
+        int depth_sampling_stride = kDefaultDepthSamplingStride);
+
+    ~TsdfVolumeManager() = default;
+
+    /**
+     * Resets the TSDF volume, clears the M = 2 keyframe sliding window, and
+     * zeroes all integration counters.
+     */
+    void Reset();
+
+    /**
+     * Reconfigures the TSDF voxel size, truncation distance, block resolution,
+     * and sampling stride, resetting the underlying ScalableTSDFVolume.
+     */
+    void ConfigureVolume(
+        float voxel_length,
+        float sdf_trunc,
+        int volume_unit_resolution = kDefaultVolumeUnitResolution,
+        int depth_sampling_stride = kDefaultDepthSamplingStride);
+
+    /**
+     * Configures the 3D Region-of-Interest (ROI) bounding box in world space.
+     */
+    void SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_box_world);
+    void SetRoiBoundingBox(
+        float min_x, float min_y, float min_z,
+        float max_x, float max_y, float max_z);
+    Eigen::AlignedBox3f GetRoiBoundingBox() const;
+
+    /**
+     * Enables/disables and configures the multi-view geometric consistency check.
+     */
+    void SetMultiViewConsistencyEnabled(bool enabled);
+    bool IsMultiViewConsistencyEnabled() const;
+    void SetConsistencyWindowSize(size_t window_size);
+    size_t GetConsistencyWindowSize() const;
+    void SetMaxRelativeDepthDiff(float max_rel_diff);
+    float GetMaxRelativeDepthDiff() const;
+
+    /**
+     * Prepares the masked depth buffer for keyframe k by applying:
+     *   1. Valid depth range filtering: z in [0.10 m, 1.50 m].
+     *   2. 3D ROI bounding box filtering: unprojected world point p_w in roi_box_world.
+     *   3. Multi-view geometric consistency check against the sliding window of
+     *      the last M = 2 integrated keyframes (invalidates D_k(u, v) = 0 if
+     *      |z_proj - D_ref(u', v')| / D_ref(u', v') > 0.05).
+     */
+    void PrepareFilteredDepthBuffer(
+        const float* in_metric_depth,
+        int width,
+        int height,
+        const Intrinsics& K,
+        const Eigen::Matrix4f& T_wc,
+        const Eigen::AlignedBox3f& roi_box_world,
+        const std::deque<MetricKeyframe>& reference_window,
+        bool enable_consistency_check,
+        float max_rel_depth_diff,
+        float* out_filtered_depth,
+        size_t* out_consistency_rejected_count = nullptr,
+        size_t* out_roi_accepted_count = nullptr) const;
+
+    /**
+     * Integrates a posed RGB-D keyframe into the ScalableTSDFVolume using an
+     * explicit 3D ROI bounding box, updating the M = 2 sliding window.
+     */
+    void IntegrateKeyframe(
+        const uint8_t* rgb_data,
+        const float* metric_depth_data,
+        int width,
+        int height,
+        const Intrinsics& K,
+        const Eigen::Matrix4f& T_wc,
+        const Eigen::AlignedBox3f& roi_box_world);
+
+    /**
+     * Integrates a posed RGB-D keyframe using the currently configured roi_box_world_.
+     */
+    void IntegrateKeyframe(
+        const uint8_t* rgb_data,
+        const float* metric_depth_data,
+        int width,
+        int height,
+        const Intrinsics& K,
+        const Eigen::Matrix4f& T_wc);
+
+    /**
+     * Integrates a MetricKeyframe produced by Step 3 (MetricDepthAligner).
+     */
+    void IntegrateKeyframe(const MetricKeyframe& keyframe);
+
+    /**
+     * Extracts the raw zero-crossing iso-surface mesh via Marching Cubes.
+     */
+    std::shared_ptr<open3d::geometry::TriangleMesh> ExtractTriangleMesh();
+
+    /**
+     * Applies the 4-stage mesh post-processing pipeline (Phase 5.1) to a TriangleMesh:
+     *   Stage 1: Topology Cleanup (RemoveDuplicatedVertices, RemoveDegenerateTriangles, RemoveUnreferencedVertices).
+     *   Stage 2: Connected-Component Floating Island Removal (ClusterConnectedTriangles, retain largest cluster).
+     *   Stage 3: Volume-Preserving Taubin Smoothing (iterations = 8, lambda = 0.5, mu = -0.53).
+     *   Stage 4: Quadric Decimation (if triangles > max_triangles) & Vertex Normal Computation.
+     */
+    static std::shared_ptr<open3d::geometry::TriangleMesh> PostProcessMesh(
+        std::shared_ptr<open3d::geometry::TriangleMesh> mesh,
+        size_t max_triangles = kDefaultMaxMeshTriangles);
+
+    /**
+     * Extracts the zero-crossing iso-surface mesh via Marching Cubes and applies
+     * the 4-stage mesh post-processing pipeline.
+     */
+    std::shared_ptr<open3d::geometry::TriangleMesh> ExtractPostProcessedMesh(
+        size_t max_triangles = kDefaultMaxMeshTriangles);
+
+    /**
+     * Extracts all allocated voxels with weight > min_weight as 3D cubes.
+     * Each voxel is represented as an axis-aligned 3D box of size voxel_length_.
+     */
+    std::shared_ptr<open3d::geometry::TriangleMesh> ExtractVoxelMesh(
+        float min_weight = 0.0f) const;
+
+    /**
+     * Runs Marching Cubes extraction, 4-stage post-processing (topology cleanup,
+     * connected-component floating island removal, Taubin smoothing, and quadric
+     * decimation), and exports binary glTF 2.0 (.glb) and Wavefront (.obj) files.
+     */
+    MeshExportResult ExtractAndExportMesh(
+        const std::string& output_glb_path,
+        const std::string& output_obj_path,
+        size_t max_triangles = kDefaultMaxMeshTriangles);
+
+    /**
+     * Exports active TSDF voxels as a 3D mesh (.glb and .obj) representing the voxel grid.
+     */
+    MeshExportResult ExportVoxelMesh(
+        const std::string& output_glb_path,
+        const std::string& output_obj_path,
+        float min_weight = 0.0f);
+
+    /**
+     * Queries the TSDF value, cumulative weight, and RGB color at a 3D world point.
+     * Returns true if the containing voxel block is allocated and has weight > 0.
+     */
+    bool QueryTsdfAtWorldPoint(
+        const Eigen::Vector3f& p_w,
+        float& out_tsdf,
+        float& out_weight,
+        Eigen::Vector3f* out_color = nullptr) const;
+
+    int GetIntegratedKeyframeCount() const;
+    size_t GetAllocatedBlockCount() const;
+    size_t GetActiveVoxelCount(float min_weight = 0.0f) const;
+    size_t GetAllocatedBytesEstimate() const;
+    size_t GetSlidingWindowSize() const;
+    std::deque<MetricKeyframe> GetSlidingWindowSnapshot() const;
+
+    double GetLastIntegrationLatencyMs() const;
+    size_t GetLastConsistencyRejectedPixels() const;
+    size_t GetLastRoiAcceptedPixels() const;
+
+    float GetVoxelLength() const noexcept { return voxel_length_; }
+    float GetSdfTrunc() const noexcept { return sdf_trunc_; }
+
+private:
+    static float SampleReferenceDepth(
+        const float* depth_map,
+        int width,
+        int height,
+        float u,
+        float v);
+
+    float voxel_length_ = kDefaultVoxelLengthM;
+    float sdf_trunc_ = kDefaultSdfTruncM;
+    int volume_unit_resolution_ = kDefaultVolumeUnitResolution;
+    int depth_sampling_stride_ = kDefaultDepthSamplingStride;
+
+    mutable std::mutex volume_mutex_;
+    std::unique_ptr<open3d::pipelines::integration::ScalableTSDFVolume> volume_;
+
+    Eigen::AlignedBox3f roi_box_world_;
+    std::deque<MetricKeyframe> keyframe_window_;
+    bool multi_view_consistency_enabled_ = true;
+    size_t consistency_window_size_ = kDefaultConsistencyWindowSize;
+    float max_rel_depth_diff_ = kDefaultMaxRelativeDepthDiff;
+
+    int integrated_keyframe_count_ = 0;
+    double last_integration_latency_ms_ = 0.0;
+    size_t last_consistency_rejected_pixels_ = 0;
+    size_t last_roi_accepted_pixels_ = 0;
+};
+
+}  // namespace pocketscan

@@ -1,0 +1,592 @@
+package app.kiddos.pocketscan.ui.scanner
+
+import android.opengl.GLES11Ext
+import android.opengl.GLES30
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import app.kiddos.pocketscan.engine.NativeReconstructionEngine
+import app.kiddos.pocketscan.engine.RoiBoundingBox
+import app.kiddos.pocketscan.engine.ScanProgress
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Phase 5.3.2: OpenGL ES 3.0 `GLSurfaceView.Renderer` for the live AR 3D scanner.
+ *
+ * Responsibilities:
+ *  1. Allocates the `GL_TEXTURE_EXTERNAL_OES` camera texture passed to `ArSession_setCameraTextureName`.
+ *  2. Renders the live 60 FPS camera background quad (or a spatial AR grid background when running on
+ *     an emulator without hardware ARCore camera feed).
+ *  3. Renders the wireframe 3D Region-of-Interest (ROI) bounding box (`GL_LINES`).
+ *  4. Renders the sparse metric 3D feature points (`ArPointCloud` via `GL_POINTS`) colored by confidence.
+ *  5. Optionally renders a Picture-in-Picture (PiP) debug metric depth heatmap in the corner.
+ */
+class ScanOverlayRenderer(
+    private val engine: NativeReconstructionEngine,
+    private val displayRotationProvider: () -> Int,
+    private val onProgressUpdated: (ScanProgress) -> Unit
+) : GLSurfaceView.Renderer {
+
+    var cameraTextureId: Int = 0
+        private set
+
+    private var pipTextureId: Int = 0
+    private var viewportWidth: Int = 1
+    private var viewportHeight: Int = 1
+
+    private val showPipHeatmap = AtomicBoolean(true)
+    private val isHardwareArActive = AtomicBoolean(false)
+    private val activeRoiBox = AtomicReference(RoiBoundingBox())
+
+    private var bgExternalProgram = 0
+    private var bgGridProgram = 0
+    private var lineProgram = 0
+    private var pointProgram = 0
+    private var pipProgram = 0
+
+    private val projMatrix = FloatArray(16)
+    private val viewMatrix = FloatArray(16)
+    private val vpMatrix = FloatArray(16)
+    private var frameCount = 0L
+    private var lastDisplayRotation = -1
+
+    private val quadPositionsBuffer: FloatBuffer = createFloatBuffer(
+        floatArrayOf(
+            -1f, -1f,
+             1f, -1f,
+            -1f,  1f,
+             1f,  1f
+        )
+    )
+
+    private val cameraUvArray = FloatArray(8)
+    private val cameraUvBuffer: FloatBuffer = createFloatBuffer(
+        floatArrayOf(
+            0f, 1f,
+            1f, 1f,
+            0f, 0f,
+            1f, 0f
+        )
+    )
+
+    private val gridUvBuffer: FloatBuffer = createFloatBuffer(
+        floatArrayOf(
+            0f, 1f,
+            1f, 1f,
+            0f, 0f,
+            1f, 0f
+        )
+    )
+
+    private val pipQuadVertices: FloatBuffer = createFloatBuffer(
+        floatArrayOf(
+            // Upper-right corner PiP quad below top HUD in NDC: x in [0.40, 0.92], y in [0.28, 0.62]
+            0.40f, 0.28f, 0f, 1f,
+            0.92f, 0.28f, 1f, 1f,
+            0.40f, 0.62f, 0f, 0f,
+            0.92f, 0.62f, 1f, 0f
+        )
+    )
+
+    private var roiWireframeBuffer: FloatBuffer = createFloatBuffer(FloatArray(72))
+    private var sparsePointsBuffer: FloatBuffer = createFloatBuffer(FloatArray(256 * 4))
+    private var currentSparsePointCount = 0
+    private var hasValidPipTexture = false
+    private val pipHeatmapByteBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(PIP_TEX_DIM * PIP_TEX_DIM * 4).order(ByteOrder.nativeOrder())
+
+    fun setShowDepthPip(enabled: Boolean) {
+        showPipHeatmap.set(enabled)
+    }
+
+    fun setHardwareArActive(active: Boolean) {
+        isHardwareArActive.set(active)
+    }
+
+    fun updateRoiBoundingBox(roiBox: RoiBoundingBox) {
+        activeRoiBox.set(roiBox)
+    }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        GLES30.glClearColor(0.05f, 0.07f, 0.11f, 1.0f)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+
+        cameraTextureId = createExternalOesTexture()
+        pipTextureId = createPip2DTexture()
+
+        bgExternalProgram = buildShaderProgram(QUAD_VERTEX_SHADER, EXTERNAL_OES_FRAGMENT_SHADER)
+        bgGridProgram = buildShaderProgram(QUAD_VERTEX_SHADER, GRID_BG_FRAGMENT_SHADER)
+        lineProgram = buildShaderProgram(LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER)
+        pointProgram = buildShaderProgram(POINT_VERTEX_SHADER, POINT_FRAGMENT_SHADER)
+        pipProgram = buildShaderProgram(PIP_VERTEX_SHADER, PIP_HEATMAP_FRAGMENT_SHADER)
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        viewportWidth = width.coerceAtLeast(1)
+        viewportHeight = height.coerceAtLeast(1)
+        GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
+
+        val aspect = viewportWidth.toFloat() / viewportHeight.toFloat()
+        Matrix.perspectiveM(projMatrix, 0, 55.0f, aspect, 0.05f, 10.0f)
+
+        val rotation = displayRotationProvider()
+        engine.onSurfaceChanged(rotation, viewportWidth, viewportHeight)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        frameCount++
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+
+        val currentRotation = displayRotationProvider()
+        if (currentRotation != lastDisplayRotation) {
+            lastDisplayRotation = currentRotation
+            engine.onSurfaceChanged(currentRotation, viewportWidth, viewportHeight)
+        }
+
+        // 1. Step native pipeline on GL thread and broadcast lock-free telemetry
+        val progress = engine.onDrawFrame(cameraTextureId)
+        onProgressUpdated(progress)
+
+        // 2. Render 60 FPS background quad
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        if (isHardwareArActive.get()) {
+            drawExternalCameraBackground()
+        } else {
+            drawSpatialGridBackground()
+        }
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+
+        // 3. Compute view-projection matrix orbiting gently around ROI center for 3D overlay
+        val roi = activeRoiBox.get()
+        val cx = 0.5f * (roi.minX + roi.maxX)
+        val cy = 0.5f * (roi.minY + roi.maxY)
+        val cz = 0.5f * (roi.minZ + roi.maxZ)
+        val angle = (frameCount % 720L).toFloat() * (Math.PI.toFloat() / 360.0f)
+        val eyeX = cx + 2.15f * sin(angle * 0.35f)
+        val eyeY = cy + 0.95f
+        val eyeZ = cz + 2.95f * cos(angle * 0.35f)
+
+        Matrix.setLookAtM(
+            viewMatrix, 0,
+            eyeX, eyeY, eyeZ,
+            cx, cy, cz,
+            0f, 1f, 0f
+        )
+        Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+
+        // 4. Render wireframe 3D Region-of-Interest (ROI) bounding box
+        drawRoiWireframeBox(roi)
+
+        // 5. Render sparse metric 3D feature points (ArPointCloud)
+        drawSparseFeaturePoints()
+
+        // 6. Render Picture-in-Picture (PiP) debug metric depth heatmap in the corner
+        if (showPipHeatmap.get()) {
+            updateAndDrawPipDepthHeatmap()
+        }
+    }
+
+    private fun drawExternalCameraBackground() {
+        if (bgExternalProgram == 0 || cameraTextureId == 0) return
+        GLES30.glUseProgram(bgExternalProgram)
+
+        if (engine.getCameraTextureUvs(cameraUvArray)) {
+            cameraUvBuffer.clear()
+            cameraUvBuffer.put(cameraUvArray)
+            cameraUvBuffer.position(0)
+        }
+
+        quadPositionsBuffer.position(0)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 8, quadPositionsBuffer)
+
+        cameraUvBuffer.position(0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 8, cameraUvBuffer)
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTextureId)
+        val texLoc = GLES30.glGetUniformLocation(bgExternalProgram, "uCameraTex")
+        GLES30.glUniform1i(texLoc, 0)
+
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glDisableVertexAttribArray(1)
+    }
+
+    private fun drawSpatialGridBackground() {
+        if (bgGridProgram == 0) return
+        GLES30.glUseProgram(bgGridProgram)
+
+        quadPositionsBuffer.position(0)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 8, quadPositionsBuffer)
+
+        gridUvBuffer.position(0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 8, gridUvBuffer)
+
+        val timeLoc = GLES30.glGetUniformLocation(bgGridProgram, "uTime")
+        GLES30.glUniform1f(timeLoc, (frameCount % 1000L) * 0.016f)
+
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glDisableVertexAttribArray(1)
+    }
+
+    private fun drawRoiWireframeBox(roi: RoiBoundingBox) {
+        if (lineProgram == 0) return
+        val nativeVerts = engine.getRoiWireframeVertices()
+        val verts = if (nativeVerts != null && nativeVerts.size == 72) {
+            nativeVerts
+        } else {
+            buildLocalRoiWireframe(roi)
+        }
+
+        if (roiWireframeBuffer.capacity() < verts.size) {
+            roiWireframeBuffer = createFloatBuffer(verts)
+        } else {
+            roiWireframeBuffer.clear()
+            roiWireframeBuffer.put(verts)
+            roiWireframeBuffer.position(0)
+        }
+
+        GLES30.glUseProgram(lineProgram)
+        val mvpLoc = GLES30.glGetUniformLocation(lineProgram, "uMvp")
+        val colorLoc = GLES30.glGetUniformLocation(lineProgram, "uColor")
+        GLES30.glUniformMatrix4fv(mvpLoc, 1, false, vpMatrix, 0)
+        GLES30.glUniform4f(colorLoc, 0.0f, 0.90f, 0.78f, 0.95f) // Cyan-teal ROI wireframe
+
+        GLES30.glLineWidth(3.0f)
+        roiWireframeBuffer.position(0)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 12, roiWireframeBuffer)
+        GLES30.glDrawArrays(GLES30.GL_LINES, 0, 24)
+        GLES30.glDisableVertexAttribArray(0)
+    }
+
+    private fun drawSparseFeaturePoints() {
+        if (pointProgram == 0) return
+
+        // Poll native sparse feature points periodically
+        if (frameCount % 6L == 0L || currentSparsePointCount == 0) {
+            val pts = engine.getLatestSparsePoints(256)
+            if (pts != null && pts.size >= 4) {
+                if (sparsePointsBuffer.capacity() < pts.size) {
+                    sparsePointsBuffer = createFloatBuffer(pts)
+                } else {
+                    sparsePointsBuffer.clear()
+                    sparsePointsBuffer.put(pts)
+                    sparsePointsBuffer.position(0)
+                }
+                currentSparsePointCount = pts.size / 4
+            }
+        }
+
+        if (currentSparsePointCount <= 0) return
+
+        GLES30.glUseProgram(pointProgram)
+        val mvpLoc = GLES30.glGetUniformLocation(pointProgram, "uMvp")
+        GLES30.glUniformMatrix4fv(mvpLoc, 1, false, vpMatrix, 0)
+
+        sparsePointsBuffer.position(0)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 4, GLES30.GL_FLOAT, false, 16, sparsePointsBuffer)
+        GLES30.glDrawArrays(GLES30.GL_POINTS, 0, currentSparsePointCount)
+        GLES30.glDisableVertexAttribArray(0)
+    }
+
+    private fun updateAndDrawPipDepthHeatmap() {
+        if (pipProgram == 0 || pipTextureId == 0) return
+
+        if (frameCount % 6L == 0L || !hasValidPipTexture) {
+            val rgbaBytes = engine.getLatestDepthHeatmapRgba(PIP_TEX_DIM, PIP_TEX_DIM)
+            if (rgbaBytes != null && rgbaBytes.size == PIP_TEX_DIM * PIP_TEX_DIM * 4) {
+                pipHeatmapByteBuffer.clear()
+                pipHeatmapByteBuffer.put(rgbaBytes)
+                pipHeatmapByteBuffer.position(0)
+
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, pipTextureId)
+                GLES30.glTexSubImage2D(
+                    GLES30.GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    PIP_TEX_DIM,
+                    PIP_TEX_DIM,
+                    GLES30.GL_RGBA,
+                    GLES30.GL_UNSIGNED_BYTE,
+                    pipHeatmapByteBuffer
+                )
+                hasValidPipTexture = true
+            }
+        }
+
+        if (!hasValidPipTexture) return
+
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glUseProgram(pipProgram)
+
+        pipQuadVertices.position(0)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 16, pipQuadVertices)
+
+        pipQuadVertices.position(2)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 16, pipQuadVertices)
+
+        val texUvBuffer = if (isHardwareArActive.get()) cameraUvBuffer else gridUvBuffer
+        texUvBuffer.position(0)
+        GLES30.glEnableVertexAttribArray(2)
+        GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, 8, texUvBuffer)
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, pipTextureId)
+        val texLoc = GLES30.glGetUniformLocation(pipProgram, "uHeatmapTex")
+        GLES30.glUniform1i(texLoc, 0)
+
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glDisableVertexAttribArray(1)
+        GLES30.glDisableVertexAttribArray(2)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+    }
+
+    private fun createExternalOesTexture(): Int {
+        val textures = IntArray(1)
+        GLES30.glGenTextures(1, textures, 0)
+        val texId = textures[0]
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_WRAP_S,
+            GLES30.GL_CLAMP_TO_EDGE
+        )
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_WRAP_T,
+            GLES30.GL_CLAMP_TO_EDGE
+        )
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_MIN_FILTER,
+            GLES30.GL_LINEAR
+        )
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_MAG_FILTER,
+            GLES30.GL_LINEAR
+        )
+        return texId
+    }
+
+    private fun createPip2DTexture(): Int {
+        val textures = IntArray(1)
+        GLES30.glGenTextures(1, textures, 0)
+        val texId = textures[0]
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D,
+            0,
+            GLES30.GL_RGBA,
+            PIP_TEX_DIM,
+            PIP_TEX_DIM,
+            0,
+            GLES30.GL_RGBA,
+            GLES30.GL_UNSIGNED_BYTE,
+            null
+        )
+        return texId
+    }
+
+    private fun buildLocalRoiWireframe(roi: RoiBoundingBox): FloatArray {
+        val corners = arrayOf(
+            floatArrayOf(roi.minX, roi.minY, roi.minZ),
+            floatArrayOf(roi.maxX, roi.minY, roi.minZ),
+            floatArrayOf(roi.maxX, roi.maxY, roi.minZ),
+            floatArrayOf(roi.minX, roi.maxY, roi.minZ),
+            floatArrayOf(roi.minX, roi.minY, roi.maxZ),
+            floatArrayOf(roi.maxX, roi.minY, roi.maxZ),
+            floatArrayOf(roi.maxX, roi.maxY, roi.maxZ),
+            floatArrayOf(roi.minX, roi.maxY, roi.maxZ)
+        )
+        val edges = arrayOf(
+            intArrayOf(0, 1), intArrayOf(1, 2), intArrayOf(2, 3), intArrayOf(3, 0),
+            intArrayOf(4, 5), intArrayOf(5, 6), intArrayOf(6, 7), intArrayOf(7, 4),
+            intArrayOf(0, 4), intArrayOf(1, 5), intArrayOf(2, 6), intArrayOf(3, 7)
+        )
+        val out = FloatArray(72)
+        var offset = 0
+        for (e in edges) {
+            for (idx in e) {
+                val c = corners[idx]
+                out[offset++] = c[0]
+                out[offset++] = c[1]
+                out[offset++] = c[2]
+            }
+        }
+        return out
+    }
+
+    private fun buildShaderProgram(vertexSrc: String, fragmentSrc: String): Int {
+        val vs = compileShader(GLES30.GL_VERTEX_SHADER, vertexSrc)
+        val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentSrc)
+        if (vs == 0 || fs == 0) return 0
+
+        val prog = GLES30.glCreateProgram()
+        GLES30.glAttachShader(prog, vs)
+        GLES30.glAttachShader(prog, fs)
+        GLES30.glLinkProgram(prog)
+        GLES30.glDeleteShader(vs)
+        GLES30.glDeleteShader(fs)
+        return prog
+    }
+
+    private fun compileShader(type: Int, source: String): Int {
+        val shader = GLES30.glCreateShader(type)
+        GLES30.glShaderSource(shader, source)
+        GLES30.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES30.glGetShaderiv(shader, GLES30.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            GLES30.glDeleteShader(shader)
+            return 0
+        }
+        return shader
+    }
+
+    private fun createFloatBuffer(data: FloatArray): FloatBuffer {
+        return ByteBuffer.allocateDirect(data.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(data)
+                position(0)
+            }
+    }
+
+    companion object {
+        private const val PIP_TEX_DIM = 96
+
+        private const val QUAD_VERTEX_SHADER = """#version 300 es
+            layout(location = 0) in vec2 aPos;
+            layout(location = 1) in vec2 aUv;
+            out vec2 vUv;
+            void main() {
+                vUv = aUv;
+                gl_Position = vec4(aPos, 0.0, 1.0);
+            }
+        """
+
+        private const val EXTERNAL_OES_FRAGMENT_SHADER = """#version 300 es
+            #extension GL_OES_EGL_image_external_essl3 : require
+            precision mediump float;
+            in vec2 vUv;
+            uniform samplerExternalOES uCameraTex;
+            out vec4 fragColor;
+            void main() {
+                fragColor = texture(uCameraTex, vUv);
+            }
+        """
+
+        private const val GRID_BG_FRAGMENT_SHADER = """#version 300 es
+            precision mediump float;
+            in vec2 vUv;
+            uniform float uTime;
+            out vec4 fragColor;
+            void main() {
+                vec3 topCol = vec3(0.06, 0.09, 0.15);
+                vec3 botCol = vec3(0.03, 0.05, 0.09);
+                vec3 col = mix(topCol, botCol, vUv.y);
+                vec2 grid = abs(fract(vUv * 18.0 - 0.5) - 0.5) / fwidth(vUv * 18.0);
+                float line = min(grid.x, grid.y);
+                float gridAlpha = 1.0 - min(line, 1.0);
+                col += vec3(0.03, 0.14, 0.22) * gridAlpha * 0.45;
+                fragColor = vec4(col, 1.0);
+            }
+        """
+
+        private const val LINE_VERTEX_SHADER = """#version 300 es
+            layout(location = 0) in vec3 aPos;
+            uniform mat4 uMvp;
+            void main() {
+                gl_Position = uMvp * vec4(aPos, 1.0);
+            }
+        """
+
+        private const val LINE_FRAGMENT_SHADER = """#version 300 es
+            precision mediump float;
+            uniform vec4 uColor;
+            out vec4 fragColor;
+            void main() {
+                fragColor = uColor;
+            }
+        """
+
+        private const val POINT_VERTEX_SHADER = """#version 300 es
+            layout(location = 0) in vec4 aPointConf;
+            uniform mat4 uMvp;
+            out float vConf;
+            void main() {
+                gl_Position = uMvp * vec4(aPointConf.xyz, 1.0);
+                gl_PointSize = mix(12.0, 18.0, clamp(aPointConf.w, 0.0, 1.0));
+                vConf = aPointConf.w;
+            }
+        """
+
+        private const val POINT_FRAGMENT_SHADER = """#version 300 es
+            precision mediump float;
+            in float vConf;
+            out vec4 fragColor;
+            void main() {
+                vec2 c = gl_PointCoord - vec2(0.5);
+                if (dot(c, c) > 0.25) discard;
+                vec3 lowCol = vec3(1.0, 0.78, 0.18);
+                vec3 highCol = vec3(0.18, 0.98, 0.55);
+                fragColor = vec4(mix(lowCol, highCol, clamp(vConf, 0.0, 1.0)), 0.95);
+            }
+        """
+
+        private const val PIP_VERTEX_SHADER = """#version 300 es
+            layout(location = 0) in vec2 aPos;
+            layout(location = 1) in vec2 aQuadUv;
+            layout(location = 2) in vec2 aTexUv;
+            out vec2 vQuadUv;
+            out vec2 vTexUv;
+            void main() {
+                vQuadUv = aQuadUv;
+                vTexUv = aTexUv;
+                gl_Position = vec4(aPos, 0.0, 1.0);
+            }
+        """
+
+        private const val PIP_HEATMAP_FRAGMENT_SHADER = """#version 300 es
+            precision mediump float;
+            in vec2 vQuadUv;
+            in vec2 vTexUv;
+            uniform sampler2D uHeatmapTex;
+            out vec4 fragColor;
+            void main() {
+                float border = step(vQuadUv.x, 0.03) + step(0.97, vQuadUv.x) + step(vQuadUv.y, 0.03) + step(0.97, vQuadUv.y);
+                if (border > 0.0) {
+                    fragColor = vec4(0.0, 0.88, 0.76, 0.95);
+                } else {
+                    fragColor = texture(uHeatmapTex, vTexUv);
+                }
+            }
+        """
+    }
+}

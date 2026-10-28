@@ -1,0 +1,225 @@
+#pragma once
+
+#include <Eigen/Dense>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "keyframe_packet.h"
+
+namespace pocketscan {
+
+/**
+ * Single correspondence between predicted neural disparity d_pred and
+ * metric inverse depth d_metric = 1 / z_c with confidence weight.
+ */
+struct Correspondence {
+    float d_pred = 0.0f;
+    float d_metric = 0.0f;
+    float weight = 1.0f;
+};
+
+/**
+ * Result of per-keyframe affine inverse-depth alignment (d_metric = s * d_pred + t).
+ */
+struct ScaleShiftResult {
+    float scale = 1.0f;
+    float shift = 0.0f;
+    bool valid = false;
+    size_t num_correspondences = 0;
+};
+
+/**
+ * Step 3: Metric Scale & Shift Aligner (Fixing Monocular Scale/Shift Ambiguity).
+ *
+ * Responsibilities:
+ *   1. Projects ARCore 3D world feature points (ArPointCloud) into the current
+ *      CV camera frame, filters to z_c in [0.10m, 2.50m] and confidence >= 0.4,
+ *      and bilinearly samples predicted disparity d_hat(u, v).
+ *   2. Appends strided 16x16 high-confidence (>= 200/255) ArRawDepth 16-bit anchors
+ *      when available.
+ *   3. Solves for metric scale (s > 0) and shift (t) via a 2-Point RANSAC warm-start
+ *      followed by 5 iterations of 2x2 Weighted Huber IRLS (delta = 0.15 m^-1,
+ *      lambda_temp = 0.5) using Eigen::LDLT.
+ *   4. Enforces physical scale positivity (s > 1e-5) and rejects scale jumps > 2.5x
+ *      relative to the running median scale; allows up to 2 consecutive low-feature
+ *      keyframes (|C| < 12) to reuse a stable temporal prior.
+ *   5. Recovers metric depth Z_aligned = 1 / max(s * d_hat + t, 1 / 3.0m), masks
+ *      object boundary flying pixels via 3x3 Sobel silhouette gradient masking
+ *      (||grad Z||_2 > 0.04 m/px), and refines interior surfaces with an OpenMP-
+ *      parallelized 5x5 Joint Bilateral Filter.
+ */
+class MetricDepthAligner {
+public:
+    static constexpr float kMinPointConfidence = 0.4f;
+    static constexpr uint8_t kMinRawDepthConfidence = 200;
+    static constexpr int kRawDepthGridStride = 16;
+    static constexpr float kMinValidDepthM = 0.10f;
+    static constexpr float kMaxValidDepthM = 2.50f;
+    static constexpr float kMaxRecoveredDepthM = 3.00f;
+    static constexpr float kMinRecoveredInvDepthM = 1.0f / kMaxRecoveredDepthM;
+
+    static constexpr size_t kMinCorrespondences = 12;
+    static constexpr int kMaxConsecutivePriorFallbacks = 2;
+    static constexpr int kIrlsIterations = 5;
+    static constexpr float kHuberDeltaInvM = 0.15f;
+    static constexpr float kTemporalRegLambda = 0.5f;
+    static constexpr float kMinPhysicalScale = 1e-5f;
+    static constexpr float kMaxScaleJumpRatio = 2.5f;
+
+    static constexpr float kMaxSilhouetteGradientMetersPerPx = 0.04f;
+    static constexpr int kBilateralRadius = 2;  // 5x5 window
+    static constexpr float kBilateralSigmaSpatialPx = 2.0f;
+    static constexpr float kBilateralSigmaColor = 0.10f;
+    static constexpr float kBilateralSigmaDepthM = 0.03f;
+
+    MetricDepthAligner() = default;
+
+    /**
+     * Resets temporal prior and running scale history for a new scan session.
+     */
+    void Reset();
+
+    /**
+     * Bilinearly samples a single-channel float image at subpixel coordinates (u, v).
+     */
+    static float BilinearSample(
+        const float* img,
+        int width,
+        int height,
+        float u,
+        float v);
+
+    /**
+     * Extracts metric inverse-depth correspondences from sparse ArPointCloud world
+     * points and optional strided 16x16 high-confidence ArRawDepth anchors.
+     */
+    static std::vector<Correspondence> BuildCorrespondences(
+        const float* pred_disparity,
+        int width,
+        int height,
+        const Intrinsics& scaled_K,
+        const Eigen::Matrix4f& T_wc,
+        const std::vector<Eigen::Vector4f>& world_points,
+        const uint16_t* raw_depth_mm = nullptr,
+        const uint8_t* raw_depth_conf = nullptr,
+        int raw_depth_w = 0,
+        int raw_depth_h = 0);
+
+    /**
+     * Solves for optimal scale (s) and shift (t) from a correspondence set using
+     * a 2-Point RANSAC warm-start and 5-iteration 2x2 Weighted Huber IRLS solver,
+     * updating temporal prior and running median scale state.
+     */
+    ScaleShiftResult SolveScaleAndShift(const std::vector<Correspondence>& corrs);
+
+    /**
+     * Converts raw disparity map to metric depth in meters:
+     *   Z_aligned(u, v) = 1.0f / max(s * d_hat(u, v) + t, 1.0f / 3.0f)
+     */
+    static void RecoverMetricDepth(
+        const float* pred_disparity,
+        int width,
+        int height,
+        float scale,
+        float shift,
+        float* out_metric_depth);
+
+    /**
+     * Computes 3x3 Sobel depth gradients (grad_u Z, grad_v Z) and masks pixels
+     * (sets Z = 0) wherever ||grad Z||_2 > max_grad_m_per_px (default 0.04 m/px)
+     * to eliminate flying pixels at object silhouettes.
+     */
+    static void ApplySobelSilhouetteMask(
+        float* depth_map,
+        int width,
+        int height,
+        float max_grad_m_per_px = kMaxSilhouetteGradientMetersPerPx);
+
+    /**
+     * Applies a 5x5 Joint Bilateral Filter over valid interior depths (Z > 0)
+     * using spatial Gaussian sigma_s = 2.0 px, RGB range sigma_color = 0.1,
+     * and depth range sigma_depth = 0.03 m (parallelized with OpenMP).
+     *
+     * @param in_depth   Input metric depth buffer (width * height floats).
+     * @param guide_rgb  Optional RGB888 guide image (width * height * 3 bytes).
+     *                   If nullptr, color range weights default to 1.0.
+     * @param width      Image width in pixels.
+     * @param height     Image height in pixels.
+     * @param out_depth  Output filtered metric depth buffer (width * height floats).
+     */
+    static void ApplyJointBilateralFilter(
+        const float* in_depth,
+        const uint8_t* guide_rgb,
+        int width,
+        int height,
+        float* out_depth);
+
+    /**
+     * Combined helper: recovers metric depth from (s, t), applies 3x3 Sobel
+     * silhouette gradient masking, and refines interior depths with the 5x5
+     * Joint Bilateral Filter.
+     */
+    static void ApplyScaleShiftAndMaskEdges(
+        const float* pred_disparity,
+        int width,
+        int height,
+        float scale,
+        float shift,
+        float* out_metric_depth,
+        const uint8_t* guide_rgb = nullptr);
+
+    /**
+     * Full Step 3 pipeline matching DESIGN.md Section 3.3.4:
+     *   1. Builds correspondences from world_points (and optional raw_depth_mm).
+     *   2. Solves 2-point RANSAC + 5-iteration Huber IRLS for (s*, t*).
+     *   3. Recovers metric depth, masks silhouette edges, and applies the
+     *      5x5 Joint Bilateral Filter.
+     */
+    ScaleShiftResult AlignDisparityToMetricDepth(
+        const float* pred_disparity,
+        int width,
+        int height,
+        const Intrinsics& scaled_K,
+        const Eigen::Matrix4f& T_wc,
+        const std::vector<Eigen::Vector4f>& world_points,
+        float* out_metric_depth,
+        const uint8_t* guide_rgb = nullptr,
+        const uint16_t* raw_depth_mm = nullptr,
+        const uint8_t* raw_depth_conf = nullptr,
+        int raw_depth_w = 0,
+        int raw_depth_h = 0);
+
+    /**
+     * Aligns a KeyframePacket + predicted disparity map into a complete
+     * MetricKeyframe ready for Step 4 TSDF integration.
+     */
+    ScaleShiftResult AlignKeyframePacket(
+        const KeyframePacket& packet,
+        const float* pred_disparity,
+        const uint8_t* resized_rgb,
+        int depth_w,
+        int depth_h,
+        MetricKeyframe& out_metric_keyframe);
+
+    bool HasPrior() const noexcept { return has_prior_; }
+    float GetLastScale() const noexcept { return prev_s_; }
+    float GetLastShift() const noexcept { return prev_t_; }
+    int GetConsecutivePriorFallbacks() const noexcept { return consecutive_prior_fallbacks_; }
+    float GetRunningMedianScale() const;
+
+private:
+    static std::pair<float, float> ComputeRansacWarmStart(
+        const std::vector<Correspondence>& corrs,
+        bool has_prior,
+        float prior_s,
+        float prior_t);
+
+    bool has_prior_ = false;
+    float prev_s_ = 1.0f;
+    float prev_t_ = 0.0f;
+    int consecutive_prior_fallbacks_ = 0;
+    std::vector<float> scale_history_;
+};
+
+}  // namespace pocketscan
