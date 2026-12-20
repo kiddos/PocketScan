@@ -7,8 +7,8 @@ import kotlin.math.min
  * Voxel resolution presets for Open3D `ScalableTSDFVolume` integration (Phase 5.3.1).
  *
  * - [HIGH_DETAIL]: 1.5 mm voxel size, 6.0 mm truncation distance
- * - [BALANCED]: 2.5 mm voxel size, 10.0 mm truncation distance
- * - [FAST]: 4.0 mm voxel size, 16.0 mm truncation distance
+ * - [BALANCED]: 6.0 mm voxel size, 30.0 mm truncation distance
+ * - [FAST]: 10.0 mm voxel size, 50.0 mm truncation distance
  */
 enum class VoxelQualityPreset(
     val displayName: String,
@@ -21,14 +21,14 @@ enum class VoxelQualityPreset(
         sdfTruncMeters = 0.0060f
     ),
     BALANCED(
-        displayName = "Balanced (2.5 mm)",
-        voxelSizeMeters = 0.0025f,
-        sdfTruncMeters = 0.0100f
+        displayName = "Balanced (6.0 mm)",
+        voxelSizeMeters = 0.0060f,
+        sdfTruncMeters = 0.0300f
     ),
     FAST(
-        displayName = "Fast (4.0 mm)",
-        voxelSizeMeters = 0.0040f,
-        sdfTruncMeters = 0.0160f
+        displayName = "Fast (10.0 mm)",
+        voxelSizeMeters = 0.0100f,
+        sdfTruncMeters = 0.0500f
     );
 
     companion object {
@@ -59,11 +59,21 @@ enum class DepthModelType(
         displayName = "ARCore Native Depth (Hardware 30 FPS, ~0ms)",
         assetPath = "arcore_hardware_depth",
         inputResolution = 256
+    ),
+    DEPTH_ANYTHING_V2_SMALL_336(
+        displayName = "Depth Anything V2 Small (Balanced, 336px)",
+        assetPath = "models/depth_anything_v2_small_336_fp16.tflite",
+        inputResolution = 336
+    ),
+    DEPTH_ANYTHING_V2_SMALL_252(
+        displayName = "Depth Anything V2 Small (Fast, 252px)",
+        assetPath = "models/depth_anything_v2_small_252_fp16.tflite",
+        inputResolution = 252
     );
 
     companion object {
         fun fromOrdinal(index: Int): DepthModelType =
-            entries.getOrElse(index) { DEPTH_ANYTHING_V2_SMALL }
+            entries.getOrElse(index) { MIDAS_V21_SMALL }
     }
 }
 
@@ -71,18 +81,18 @@ enum class DepthModelType(
  * 3D Region-of-Interest (ROI) axis-aligned bounding box in world coordinates (meters).
  */
 data class RoiBoundingBox(
-    val minX: Float = -0.50f,
-    val minY: Float = -0.50f,
-    val minZ: Float = -1.00f,
-    val maxX: Float = 0.50f,
-    val maxY: Float = 0.50f,
-    val maxZ: Float = 1.00f
+    val minX: Float = -2.50f,
+    val minY: Float = -2.00f,
+    val minZ: Float = -1.50f,
+    val maxX: Float = 2.50f,
+    val maxY: Float = 2.00f,
+    val maxZ: Float = 4.50f
 ) {
     val widthMeters: Float get() = max(0.05f, maxX - minX)
     val heightMeters: Float get() = max(0.05f, maxY - minY)
     val depthMeters: Float get() = max(0.05f, maxZ - minZ)
 
-    fun scaledUniformly(scaleFactor: Float, minHalfExtent: Float = 0.15f, maxHalfExtent: Float = 1.50f): RoiBoundingBox {
+    fun scaledUniformly(scaleFactor: Float, minHalfExtent: Float = 0.25f, maxHalfExtent: Float = 3.50f): RoiBoundingBox {
         val cx = 0.5f * (minX + maxX)
         val cy = 0.5f * (minY + maxY)
         val cz = 0.5f * (minZ + maxZ)
@@ -124,14 +134,32 @@ data class RoiBoundingBox(
 }
 
 /**
+ * Runtime g2o Bundle Adjustment parameters editable from the scanner BA Settings panel.
+ */
+data class BaSettings(
+    val enabled: Boolean = true,
+    val enableGlobalBa: Boolean = true,
+    val lockDepthShift: Boolean = true,
+    val maxScaleDeviation: Float = 0.25f,
+    val surfaceWeightScale: Float = 1.0f,
+    val vioPriorScale: Float = 1.0f,
+    val slidingWindowInterval: Int = 5,
+    val slidingWindowSize: Int = 8,
+    val globalIterations: Int = 15
+)
+
+/**
  * Immutable scan configuration state holding the active voxel quality preset,
- * depth estimation model, 3D ROI bounding box, and PiP heatmap visibility flag.
+ * depth estimation model, 3D ROI bounding box, PiP heatmap visibility flag,
+ * and g2o Bundle Adjustment parameters.
  */
 data class ScanConfig(
     val qualityPreset: VoxelQualityPreset = VoxelQualityPreset.BALANCED,
-    val depthModel: DepthModelType = DepthModelType.DEPTH_ANYTHING_V2_SMALL,
+    val depthModel: DepthModelType = DepthModelType.MIDAS_V21_SMALL,
     val roiBox: RoiBoundingBox = RoiBoundingBox(),
-    val showDepthPip: Boolean = true
+    val showDepthPip: Boolean = true,
+    val showMeshPreview: Boolean = true,
+    val baSettings: BaSettings = BaSettings()
 ) {
     val voxelSizeMeters: Float get() = qualityPreset.voxelSizeMeters
     val sdfTruncMeters: Float get() = qualityPreset.sdfTruncMeters

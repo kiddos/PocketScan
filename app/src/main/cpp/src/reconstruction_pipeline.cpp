@@ -1,8 +1,10 @@
 #include "reconstruction_pipeline.h"
+#include "image_preprocess_neon.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -83,6 +85,33 @@ std::vector<float> BuildRelativeDepthPreview(
 
 }  // namespace
 
+namespace {
+
+bool ResolveDepthModelConfig(
+    const PipelineConfig& config,
+    std::string& out_model_path,
+    DepthEstimatorOptions& out_opts) {
+    const bool is_hw_depth =
+        (config.model_asset_path ==
+         ScanConfigSpec::GetModelAssetPath(DepthModelType::kArcoreHardwareDepth));
+    out_model_path =
+        is_hw_depth ? config.hardware_depth_fallback_model_path : config.model_asset_path;
+
+    out_opts = config.depth_options;
+    out_opts.model_token =
+        DeriveModelToken(out_model_path, out_opts.model_token);
+    // Use multi-threaded XNNPACK CPU (4 threads) across all models.
+    // MiDaS runs in 0.45 ms (>2000 FPS) on CPU with zero GPU/NNAPI driver context crashes,
+    // and Depth Anything V2 runs in ~2.8s without 18s ViT GPU delegate serialization hangs.
+    out_opts.enable_gpu_delegate = false;
+    out_opts.enable_nnapi_fallback = false;
+    out_opts.enable_xnnpack_fallback = true;
+    out_opts.num_cpu_threads = 4;
+    return is_hw_depth;
+}
+
+}  // namespace
+
 ReconstructionPipeline::ReconstructionPipeline() = default;
 
 ReconstructionPipeline::~ReconstructionPipeline() {
@@ -95,11 +124,13 @@ bool ReconstructionPipeline::Init(
     const std::string& model_asset_path,
     float voxel_size_meters,
     float sdf_trunc_meters,
-    const DepthEstimatorOptions& depth_options) {
+    const DepthEstimatorOptions& depth_options,
+    const std::string& hardware_depth_fallback_model_path) {
     PipelineConfig config;
     config.asset_manager = asset_manager;
     config.cache_dir = cache_dir;
     config.model_asset_path = model_asset_path;
+    config.hardware_depth_fallback_model_path = hardware_depth_fallback_model_path;
     config.voxel_size_meters = voxel_size_meters;
     config.sdf_trunc_meters = sdf_trunc_meters;
     config.depth_options = depth_options;
@@ -109,34 +140,23 @@ bool ReconstructionPipeline::Init(
 bool ReconstructionPipeline::Init(const PipelineConfig& config) {
     Shutdown();
 
-    const bool is_hw_depth = (config.model_asset_path == "arcore_hardware_depth");
+    std::string actual_model_path;
+    DepthEstimatorOptions depth_opts;
+    const bool is_hw_depth =
+        ResolveDepthModelConfig(config, actual_model_path, depth_opts);
     is_hardware_depth_mode_.store(is_hw_depth, std::memory_order_relaxed);
 
-    std::string actual_model_path = config.model_asset_path;
-    if (is_hw_depth) {
-        // Fall back to fast real-time MiDaS neural estimator
-        actual_model_path = "models/midas_v21_small_256_fp16.tflite";
-    }
-
-    DepthEstimatorOptions depth_opts = config.depth_options;
-    depth_opts.model_token =
-        DeriveModelToken(actual_model_path, depth_opts.model_token);
-    // Use multi-threaded XNNPACK CPU (4 threads) across all models.
-    // MiDaS runs in 0.45 ms (>2000 FPS) on CPU with zero GPU/NNAPI driver context crashes,
-    // and Depth Anything V2 runs in ~2.8s without 18s ViT GPU delegate serialization hangs.
-    depth_opts.enable_gpu_delegate = false;
-    depth_opts.enable_nnapi_fallback = false;
-    depth_opts.enable_xnnpack_fallback = true;
-    depth_opts.num_cpu_threads = 4;
-
-    if (!depth_estimator_.Initialize(
-            config.asset_manager,
-            actual_model_path,
-            config.cache_dir,
-            depth_opts)) {
-        LOGE("ReconstructionPipeline::Init failed to initialize DepthEstimator (%s)",
-             actual_model_path.c_str());
-        return false;
+    {
+        std::lock_guard<std::mutex> depth_lock(depth_estimator_mutex_);
+        if (!depth_estimator_.Initialize(
+                config.asset_manager,
+                actual_model_path,
+                config.cache_dir,
+                depth_opts)) {
+            LOGE("ReconstructionPipeline::Init failed to initialize DepthEstimator (%s)",
+                 actual_model_path.c_str());
+            return false;
+        }
     }
 
     tsdf_manager_.ConfigureVolume(
@@ -151,6 +171,8 @@ bool ReconstructionPipeline::Init(const PipelineConfig& config) {
     arcore_tracker_.ResetKeyframeState();
     metric_aligner_.Reset();
     pose_graph_optimizer_.Reset();
+    ClearCachedKeyframes();
+    ClearPreviewMesh();
 
     capture_to_depth_queue_.Clear();
     depth_to_tsdf_queue_.Clear();
@@ -168,8 +190,6 @@ bool ReconstructionPipeline::Init(const PipelineConfig& config) {
         latest_depth_w_ = 0;
         latest_depth_h_ = 0;
     }
-    synthetic_draw_frame_tick_.store(0, std::memory_order_relaxed);
-    synthetic_keyframes_emitted_.store(0, std::memory_order_relaxed);
 
     pausing_workers_.store(false, std::memory_order_release);
     depth_in_flight_.store(false, std::memory_order_release);
@@ -191,11 +211,13 @@ bool ReconstructionPipeline::Reconfigure(
     const std::string& model_asset_path,
     float voxel_size_meters,
     float sdf_trunc_meters,
-    const DepthEstimatorOptions& depth_options) {
+    const DepthEstimatorOptions& depth_options,
+    const std::string& hardware_depth_fallback_model_path) {
     PipelineConfig config;
     config.asset_manager = asset_manager;
     config.cache_dir = cache_dir;
     config.model_asset_path = model_asset_path;
+    config.hardware_depth_fallback_model_path = hardware_depth_fallback_model_path;
     config.voxel_size_meters = voxel_size_meters;
     config.sdf_trunc_meters = sdf_trunc_meters;
     config.depth_options = depth_options;
@@ -230,35 +252,27 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
     depth_to_tsdf_queue_.Clear();
 
     // 2. Ensure model_token is unique per model to prevent GPU delegate serialization collisions
-    const bool is_hw_depth = (config.model_asset_path == "arcore_hardware_depth");
+    std::string actual_model_path;
+    DepthEstimatorOptions depth_opts;
+    const bool is_hw_depth =
+        ResolveDepthModelConfig(config, actual_model_path, depth_opts);
     is_hardware_depth_mode_.store(is_hw_depth, std::memory_order_relaxed);
 
-    std::string actual_model_path = config.model_asset_path;
-    if (is_hw_depth) {
-        actual_model_path = "models/midas_v21_small_256_fp16.tflite";
-    }
-
-    DepthEstimatorOptions depth_opts = config.depth_options;
-    depth_opts.model_token =
-        DeriveModelToken(actual_model_path, depth_opts.model_token);
-    // Use multi-threaded XNNPACK CPU (4 threads) across all models.
-    depth_opts.enable_gpu_delegate = false;
-    depth_opts.enable_nnapi_fallback = false;
-    depth_opts.enable_xnnpack_fallback = true;
-    depth_opts.num_cpu_threads = 4;
-
-    // 3. Re-initialize depth estimator with the new model
-    if (!depth_estimator_.Initialize(
-            config.asset_manager,
-            actual_model_path,
-            config.cache_dir,
-            depth_opts)) {
-        LOGE("ReconstructionPipeline::Reconfigure failed to load DepthEstimator (%s)",
-             actual_model_path.c_str());
-        pausing_workers_.store(false, std::memory_order_seq_cst);
-        depth_cv_.notify_all();
-        tsdf_cv_.notify_all();
-        return false;
+    // 3. Re-initialize depth estimator with the new model (mutex-guarded against DepthWorker)
+    {
+        std::lock_guard<std::mutex> depth_lock(depth_estimator_mutex_);
+        if (!depth_estimator_.Initialize(
+                config.asset_manager,
+                actual_model_path,
+                config.cache_dir,
+                depth_opts)) {
+            LOGE("ReconstructionPipeline::Reconfigure failed to load DepthEstimator (%s)",
+                 actual_model_path.c_str());
+            pausing_workers_.store(false, std::memory_order_seq_cst);
+            depth_cv_.notify_all();
+            tsdf_cv_.notify_all();
+            return false;
+        }
     }
 
     // 4. Reconfigure TSDF volume parameters
@@ -279,6 +293,8 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
 
     metric_aligner_.Reset();
     pose_graph_optimizer_.Reset();
+    ClearCachedKeyframes();
+    ClearPreviewMesh();
 
     keyframe_count_.store(0, std::memory_order_relaxed);
     last_inference_ms_.store(0.0f, std::memory_order_relaxed);
@@ -292,8 +308,7 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
         latest_depth_w_ = 0;
         latest_depth_h_ = 0;
     }
-    synthetic_draw_frame_tick_.store(0, std::memory_order_relaxed);
-    synthetic_keyframes_emitted_.store(0, std::memory_order_relaxed);
+    ClearPreviewMesh();
 
     // 5. Unpause workers
     pausing_workers_.store(false, std::memory_order_seq_cst);
@@ -305,6 +320,12 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
          static_cast<double>(config.voxel_size_meters),
          static_cast<double>(config.sdf_trunc_meters));
     return true;
+}
+
+void ReconstructionPipeline::ClearCachedKeyframes() {
+    std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
+    integrated_keyframes_.clear();
+    uncached_integrated_keyframes_ = 0;
 }
 
 void ReconstructionPipeline::Shutdown() {
@@ -325,6 +346,7 @@ void ReconstructionPipeline::Shutdown() {
     tsdf_in_flight_.store(false, std::memory_order_release);
     capture_to_depth_queue_.Clear();
     depth_to_tsdf_queue_.Clear();
+    ClearCachedKeyframes();
     depth_estimator_.Shutdown();
 }
 
@@ -371,25 +393,23 @@ void ReconstructionPipeline::SetTargetDepthResolution(int width, int height) {
     target_depth_height_.store(height, std::memory_order_relaxed);
 }
 
+void ReconstructionPipeline::SetBaConfig(const BaConfig& config) {
+    pose_graph_optimizer_.SetBaConfig(config);
+}
+
+BaConfig ReconstructionPipeline::GetBaConfig() const {
+    return pose_graph_optimizer_.GetBaConfig();
+}
+
 ScanProgress ReconstructionPipeline::OnDrawFrame(uint32_t camera_texture_id) {
     bool captured = arcore_tracker_.UpdateAndCaptureKeyframe(
         camera_texture_id, capture_to_depth_queue_);
-    if (!captured && !arcore_tracker_.HasActiveSession() && synthetic_scan_enabled_.load(std::memory_order_relaxed)) {
-        const uint64_t tick =
-            synthetic_draw_frame_tick_.fetch_add(1, std::memory_order_relaxed);
-        if ((tick % 15 == 0) &&
-            synthetic_keyframes_emitted_.load(std::memory_order_relaxed) < 10 &&
-            capture_to_depth_queue_.Size() < 2) {
-            StepSyntheticScanFrame();
-        }
-    } else {
-        tracking_state_.store(
-            static_cast<int>(arcore_tracker_.GetTrackingState()),
-            std::memory_order_relaxed);
-        const int valid_pts = arcore_tracker_.GetLastValidFeaturePoints();
-        if (matched_sparse_points_.load(std::memory_order_relaxed) == 0 && valid_pts > 0) {
-            matched_sparse_points_.store(valid_pts, std::memory_order_relaxed);
-        }
+    tracking_state_.store(
+        static_cast<int>(arcore_tracker_.GetTrackingState()),
+        std::memory_order_relaxed);
+    const int valid_pts = arcore_tracker_.GetLastValidFeaturePoints();
+    if (matched_sparse_points_.load(std::memory_order_relaxed) == 0 && valid_pts > 0) {
+        matched_sparse_points_.store(valid_pts, std::memory_order_relaxed);
     }
     if (captured) {
         depth_cv_.notify_one();
@@ -490,6 +510,8 @@ void ReconstructionPipeline::ResetVolume() {
     arcore_tracker_.ResetKeyframeState();
     metric_aligner_.Reset();
     pose_graph_optimizer_.Reset();
+    ClearCachedKeyframes();
+    ClearPreviewMesh();
     tsdf_manager_.Reset();
 
     keyframe_count_.store(0, std::memory_order_relaxed);
@@ -504,8 +526,7 @@ void ReconstructionPipeline::ResetVolume() {
         latest_depth_w_ = 0;
         latest_depth_h_ = 0;
     }
-    synthetic_draw_frame_tick_.store(0, std::memory_order_relaxed);
-    synthetic_keyframes_emitted_.store(0, std::memory_order_relaxed);
+    ClearPreviewMesh();
 
     pausing_workers_.store(false, std::memory_order_seq_cst);
     depth_cv_.notify_all();
@@ -516,10 +537,54 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
     const std::string& output_glb_path,
     const std::string& output_obj_path,
     size_t max_triangles) {
+    // Drain all currently queued & in-flight keyframes cleanly first
     FlushInFlightQueues();
 
-    if (pose_graph_optimizer_.HasLoopClosure()) {
-        pose_graph_optimizer_.OptimizePoseGraph();
+    // Pause workers during GlobalBA + TSDF re-integration + Marching Cubes export
+    pausing_workers_.store(true, std::memory_order_seq_cst);
+    depth_cv_.notify_all();
+    tsdf_cv_.notify_all();
+    if (running_.load(std::memory_order_acquire)) {
+        std::unique_lock<std::mutex> lock(worker_mutex_);
+        idle_cv_.wait_for(
+            lock,
+            std::chrono::milliseconds(5000),
+            [this]() {
+                return (!depth_in_flight_.load(std::memory_order_seq_cst) &&
+                        !tsdf_in_flight_.load(std::memory_order_seq_cst)) ||
+                       !running_.load(std::memory_order_acquire);
+            });
+    }
+
+    const size_t node_count = pose_graph_optimizer_.GetNodeCount();
+    const BaConfig ba_cfg = pose_graph_optimizer_.GetBaConfig();
+    if (ba_cfg.enabled && ba_cfg.enable_global_ba && node_count >= 2) {
+        const PoseGraphOptimizationResult opt =
+            pose_graph_optimizer_.OptimizePoseGraph(ba_cfg.global_iterations);
+        if (opt.converged &&
+            (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 1.0f)) {
+            std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
+            if (uncached_integrated_keyframes_ > 0) {
+                LOGW("ExtractAndExportMesh: skipping re-integration (%zu keyframes were not cached; "
+                     "replaying only %zu would drop surface data)",
+                     uncached_integrated_keyframes_, integrated_keyframes_.size());
+            } else if (!integrated_keyframes_.empty()) {
+                const size_t updated =
+                    pose_graph_optimizer_.ApplyOptimizedPosesToKeyframes(integrated_keyframes_);
+                if (updated > 0) {
+                    tsdf_manager_.Reset();
+                    for (const auto& kf : integrated_keyframes_) {
+                        tsdf_manager_.IntegrateKeyframe(kf);
+                    }
+                    LOGI("ExtractAndExportMesh: re-integrated %zu keyframes after g2o BA "
+                         "(loop_closures=%zu, max_pose_corr=%.4fm, max_scale_corr=%.1f%%)",
+                         integrated_keyframes_.size(),
+                         opt.num_loop_closures,
+                         opt.max_pose_correction_m,
+                         opt.max_scale_correction_pct);
+                }
+            }
+        }
     }
 
     const MeshExportResult res =
@@ -532,6 +597,10 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
     summary.glb_path = output_glb_path;
     summary.obj_path = output_obj_path;
     summary.error_message = res.error_message;
+
+    pausing_workers_.store(false, std::memory_order_seq_cst);
+    depth_cv_.notify_all();
+    tsdf_cv_.notify_all();
     return summary;
 }
 
@@ -542,106 +611,32 @@ ScanProgress ReconstructionPipeline::GetScanProgress() const noexcept {
     progress.last_scale_factor = last_scale_factor_.load(std::memory_order_relaxed);
     progress.matched_sparse_points = matched_sparse_points_.load(std::memory_order_relaxed);
     progress.tracking_state = tracking_state_.load(std::memory_order_relaxed);
+
+    const Eigen::Vector3f pos = arcore_tracker_.GetCurrentPosition();
+    const Eigen::Vector3f trans = arcore_tracker_.GetPositionTransition();
+    progress.pos_x = pos.x();
+    progress.pos_y = pos.y();
+    progress.pos_z = pos.z();
+    progress.trans_x = trans.x();
+    progress.trans_y = trans.y();
+    progress.trans_z = trans.z();
+    progress.trans_distance = arcore_tracker_.GetPositionTransitionDistance();
     return progress;
-}
-
-void ReconstructionPipeline::SetSyntheticScanEnabled(bool enabled) noexcept {
-    synthetic_scan_enabled_.store(enabled, std::memory_order_relaxed);
-}
-
-bool ReconstructionPipeline::StepSyntheticScanFrame() {
-    constexpr int kW = 64;
-    constexpr int kH = 64;
-    const uint64_t step =
-        synthetic_keyframes_emitted_.fetch_add(1, std::memory_order_relaxed);
-
-    if (target_depth_width_.load(std::memory_order_relaxed) <= 0 ||
-        target_depth_height_.load(std::memory_order_relaxed) <= 0) {
-        const int in_w = depth_estimator_.GetInputWidth();
-        const int in_h = depth_estimator_.GetInputHeight();
-        target_depth_width_.store(in_w > 0 ? in_w : 518, std::memory_order_relaxed);
-        target_depth_height_.store(in_h > 0 ? in_h : 518, std::memory_order_relaxed);
-    }
-
-    std::vector<uint8_t> y_plane(static_cast<size_t>(kW * kH));
-    std::vector<uint8_t> u_plane(static_cast<size_t>((kW / 2) * (kH / 2)));
-    std::vector<uint8_t> v_plane(static_cast<size_t>((kW / 2) * (kH / 2)));
-
-    for (int r = 0; r < kH; ++r) {
-        for (int c = 0; c < kW; ++c) {
-            y_plane[static_cast<size_t>(r * kW + c)] =
-                static_cast<uint8_t>(110 + ((r * 90) / kH) + ((c * 30) / kW));
-        }
-    }
-    for (int r = 0; r < kH / 2; ++r) {
-        for (int c = 0; c < kW / 2; ++c) {
-            u_plane[static_cast<size_t>(r * (kW / 2) + c)] =
-                static_cast<uint8_t>(100 + ((c * 50) / (kW / 2)));
-            v_plane[static_cast<size_t>(r * (kW / 2) + c)] =
-                static_cast<uint8_t>(155 - ((r * 50) / (kH / 2)));
-        }
-    }
-
-    const Eigen::AlignedBox3f roi_box = tsdf_manager_.GetRoiBoundingBox();
-    const Eigen::Vector3f roi_center = roi_box.center();
-
-    MockArFrameInput frame;
-    frame.frame_id = step + 1;
-    frame.timestamp_ns =
-        1'000'000'000LL + static_cast<int64_t>(step) * 250'000'000LL;
-    frame.tracking_state = AR_TRACKING_STATE_TRACKING;
-    frame.T_wc_gl = Eigen::Matrix4f::Identity();
-    // Position camera 0.58 m in +Z_w from ROI center so CV forward (-Z_w) looks at roi_center
-    frame.T_wc_gl(0, 3) = roi_center.x() - 0.12f + 0.06f * static_cast<float>(step);
-    frame.T_wc_gl(1, 3) = roi_center.y();
-    frame.T_wc_gl(2, 3) = roi_center.z() + 0.58f;
-    frame.cpu_intrinsics = {120.0f, 120.0f, kW * 0.5f, kH * 0.5f, kW, kH};
-    frame.y_ptr = y_plane.data();
-    frame.u_ptr = u_plane.data();
-    frame.v_ptr = v_plane.data();
-    frame.y_row_stride = kW;
-    frame.uv_row_stride = kW / 2;
-    frame.uv_pixel_stride = 1;
-
-    const Eigen::Matrix4f T_wc_cv = ArCoreTracker::ConvertGlPoseToCvPose(frame.T_wc_gl);
-    frame.dense_depth_w = kW;
-    frame.dense_depth_h = kH;
-    frame.dense_depth_mm.resize(static_cast<size_t>(kW * kH));
-    for (int r = 0; r < kH; ++r) {
-        for (int c = 0; c < kW; ++c) {
-            const float ux = static_cast<float>(c) / static_cast<float>(std::max(1, kW - 1));
-            const float vy = static_cast<float>(r) / static_cast<float>(std::max(1, kH - 1));
-            const float approx_disp = 0.92f + 0.82f * vy - 0.04f * (ux - 0.35f) + 0.05f;
-            const float z_c = 1.0f / (1.25f * approx_disp + 0.35f);
-            frame.dense_depth_mm[static_cast<size_t>(r * kW + c)] =
-                static_cast<uint16_t>(z_c * 1000.0f);
-        }
-    }
-
-    for (int gy = 0; gy < 6; ++gy) {
-        for (int gx = 0; gx < 6; ++gx) {
-            const float u = (0.20f + 0.10f * static_cast<float>(gx)) * static_cast<float>(kW);
-            const float v = (0.25f + 0.10f * static_cast<float>(gy)) * static_cast<float>(kH);
-            const float ux = u / static_cast<float>(kW - 1);
-            const float vy = v / static_cast<float>(kH - 1);
-            const float approx_disp = 0.92f + 0.82f * vy - 0.04f * (ux - 0.35f) + 0.05f;
-            const float z_c = 1.0f / (1.25f * approx_disp + 0.35f);
-            const float x_c = (u - frame.cpu_intrinsics.cx) * z_c / frame.cpu_intrinsics.fx;
-            const float y_c = (v - frame.cpu_intrinsics.cy) * z_c / frame.cpu_intrinsics.fy;
-            const Eigen::Vector3f p_c(x_c, y_c, z_c);
-            const Eigen::Vector3f p_w =
-                T_wc_cv.block<3, 3>(0, 0) * p_c + T_wc_cv.block<3, 1>(0, 3);
-            frame.world_pts.emplace_back(p_w.x(), p_w.y(), p_w.z(), 0.92f);
-        }
-    }
-
-    const size_t before_count = arcore_tracker_.GetAcceptedKeyframeCount();
-    ProcessMockFrame(frame);
-    return arcore_tracker_.GetAcceptedKeyframeCount() > before_count;
 }
 
 std::vector<Eigen::Vector4f> ReconstructionPipeline::GetLatestSparsePoints(
     size_t max_points) const {
+    if (arcore_tracker_.HasActiveSession()) {
+        const std::vector<Eigen::Vector4f> tracker_pts = arcore_tracker_.GetLatestPointCloud();
+        if (!tracker_pts.empty()) {
+            if (tracker_pts.size() <= max_points) {
+                return tracker_pts;
+            }
+            return std::vector<Eigen::Vector4f>(
+                tracker_pts.begin(),
+                tracker_pts.begin() + static_cast<std::ptrdiff_t>(max_points));
+        }
+    }
     std::lock_guard<std::mutex> lock(overlay_mutex_);
     if (latest_sparse_points_.size() <= max_points) {
         return latest_sparse_points_;
@@ -653,6 +648,14 @@ std::vector<Eigen::Vector4f> ReconstructionPipeline::GetLatestSparsePoints(
 
 void ReconstructionPipeline::GetCameraTextureUvs(float* out_uvs) const noexcept {
     arcore_tracker_.GetCameraTextureUvs(out_uvs);
+}
+
+void ReconstructionPipeline::GetCpuImageTextureUvs(float* out_uvs) const noexcept {
+    arcore_tracker_.GetCpuImageTextureUvs(out_uvs);
+}
+
+bool ReconstructionPipeline::GetCameraViewProjectionMatrix(float* out_16_floats) const noexcept {
+    return arcore_tracker_.GetCameraViewProjectionMatrix(out_16_floats);
 }
 
 bool ReconstructionPipeline::GetLatestDepthHeatmapRgba(
@@ -690,6 +693,146 @@ void ReconstructionPipeline::GetRoiWireframeVertices(
     BuildRoiWireframeVertices(tsdf_manager_.GetRoiBoundingBox(), out_vertices);
 }
 
+void ReconstructionPipeline::SetMeshPreviewEnabled(bool enabled) noexcept {
+    const bool prev = mesh_preview_enabled_.exchange(enabled, std::memory_order_relaxed);
+    if (enabled && !prev) {
+        std::lock_guard<std::mutex> lock(preview_mesh_mutex_);
+        last_preview_keyframe_count_ = 0;
+        last_preview_extract_time_ = {};
+    }
+}
+
+bool ReconstructionPipeline::CopyPreviewMesh(PreviewMeshSnapshot& out_snapshot) const {
+    std::lock_guard<std::mutex> lock(preview_mesh_mutex_);
+    out_snapshot = latest_preview_mesh_;
+    return !out_snapshot.vertices.empty() && !out_snapshot.indices.empty();
+}
+
+void ReconstructionPipeline::ClearPreviewMesh() {
+    std::lock_guard<std::mutex> lock(preview_mesh_mutex_);
+    latest_preview_mesh_.vertices.clear();
+    latest_preview_mesh_.indices.clear();
+    const uint64_t next_ver =
+        preview_mesh_version_.load(std::memory_order_relaxed) + 1u;
+    latest_preview_mesh_.version = next_ver;
+    last_preview_keyframe_count_ = 0;
+    last_preview_extract_time_ = {};
+    preview_mesh_version_.store(next_ver, std::memory_order_release);
+}
+
+void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
+    if (!mesh_preview_enabled_.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (integrated_keyframes < kPreviewMeshKeyframeInterval) {
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(preview_mesh_mutex_);
+        const bool is_first_extract = (last_preview_keyframe_count_ == 0);
+        if (!is_first_extract) {
+            if (integrated_keyframes - last_preview_keyframe_count_ < kPreviewMeshKeyframeInterval) {
+                return;
+            }
+            const auto elapsed_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    now - last_preview_extract_time_).count();
+            if (elapsed_ms < kPreviewMeshMinIntervalMs) {
+                return;
+            }
+        }
+    }
+
+    auto mesh = tsdf_manager_.ExtractTriangleMesh();
+    if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
+        return;
+    }
+    if (mesh->vertex_normals_.size() != mesh->vertices_.size()) {
+        mesh->ComputeVertexNormals();
+    }
+
+    const bool has_colors = mesh->vertex_colors_.size() == mesh->vertices_.size();
+    const bool has_normals = mesh->vertex_normals_.size() == mesh->vertices_.size();
+    const size_t total_tris = mesh->triangles_.size();
+
+    auto append_vertex = [&](std::vector<float>& out_verts, size_t idx) {
+        const Eigen::Vector3d& v = mesh->vertices_[idx];
+        const Eigen::Vector3d n =
+            has_normals ? mesh->vertex_normals_[idx] : Eigen::Vector3d(0.0, 1.0, 0.0);
+        const Eigen::Vector3d c =
+            has_colors ? mesh->vertex_colors_[idx] : Eigen::Vector3d(0.75, 0.80, 0.88);
+        out_verts.push_back(static_cast<float>(v.x()));
+        out_verts.push_back(static_cast<float>(v.y()));
+        out_verts.push_back(static_cast<float>(v.z()));
+        out_verts.push_back(static_cast<float>(n.x()));
+        out_verts.push_back(static_cast<float>(n.y()));
+        out_verts.push_back(static_cast<float>(n.z()));
+        out_verts.push_back(static_cast<float>(std::clamp(c.x(), 0.0, 1.0)));
+        out_verts.push_back(static_cast<float>(std::clamp(c.y(), 0.0, 1.0)));
+        out_verts.push_back(static_cast<float>(std::clamp(c.z(), 0.0, 1.0)));
+    };
+
+    std::vector<float> packed_vertices;
+    std::vector<int32_t> packed_indices;
+
+    if (total_tris <= kPreviewMeshMaxTriangles) {
+        packed_vertices.reserve(mesh->vertices_.size() * 9u);
+        for (size_t i = 0; i < mesh->vertices_.size(); ++i) {
+            append_vertex(packed_vertices, i);
+        }
+        packed_indices.reserve(total_tris * 3u);
+        for (const Eigen::Vector3i& tri : mesh->triangles_) {
+            if (tri.x() < 0 || static_cast<size_t>(tri.x()) >= mesh->vertices_.size() ||
+                tri.y() < 0 || static_cast<size_t>(tri.y()) >= mesh->vertices_.size() ||
+                tri.z() < 0 || static_cast<size_t>(tri.z()) >= mesh->vertices_.size()) {
+                continue;
+            }
+            packed_indices.push_back(static_cast<int32_t>(tri.x()));
+            packed_indices.push_back(static_cast<int32_t>(tri.y()));
+            packed_indices.push_back(static_cast<int32_t>(tri.z()));
+        }
+    } else {
+        // Uniformly subsample triangles to stay within the live rendering budget
+        std::vector<int32_t> remap(mesh->vertices_.size(), -1);
+        packed_vertices.reserve(kPreviewMeshMaxTriangles * 9u);
+        packed_indices.reserve(kPreviewMeshMaxTriangles * 3u);
+        int32_t next_vert = 0;
+        for (size_t out_t = 0; out_t < kPreviewMeshMaxTriangles; ++out_t) {
+            const size_t src_t = (out_t * total_tris) / kPreviewMeshMaxTriangles;
+            const Eigen::Vector3i& tri = mesh->triangles_[src_t];
+            if (tri.x() < 0 || static_cast<size_t>(tri.x()) >= mesh->vertices_.size() ||
+                tri.y() < 0 || static_cast<size_t>(tri.y()) >= mesh->vertices_.size() ||
+                tri.z() < 0 || static_cast<size_t>(tri.z()) >= mesh->vertices_.size()) {
+                continue;
+            }
+            for (int k = 0; k < 3; ++k) {
+                const size_t src_v = static_cast<size_t>(tri[k]);
+                int32_t dst_v = remap[src_v];
+                if (dst_v < 0) {
+                    dst_v = next_vert++;
+                    remap[src_v] = dst_v;
+                    append_vertex(packed_vertices, src_v);
+                }
+                packed_indices.push_back(dst_v);
+            }
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(preview_mesh_mutex_);
+        const uint64_t next_ver =
+            preview_mesh_version_.load(std::memory_order_relaxed) + 1u;
+        latest_preview_mesh_.version = next_ver;
+        latest_preview_mesh_.vertices = std::move(packed_vertices);
+        latest_preview_mesh_.indices = std::move(packed_indices);
+        last_preview_keyframe_count_ = integrated_keyframes;
+        last_preview_extract_time_ = now;
+        preview_mesh_version_.store(next_ver, std::memory_order_release);
+    }
+}
+
 void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packet) {
     const auto t_start = std::chrono::steady_clock::now();
 
@@ -720,21 +863,13 @@ void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packe
 
     std::vector<uint8_t> resized_rgb(num_pixels * 3u, 0);
     if (!packet.rgb_full.empty() && packet.cpu_intrinsics.width > 0 && packet.cpu_intrinsics.height > 0) {
-        const float scale_x = static_cast<float>(packet.cpu_intrinsics.width) / static_cast<float>(depth_w);
-        const float scale_y = static_cast<float>(packet.cpu_intrinsics.height) / static_cast<float>(depth_h);
-        for (int y = 0; y < depth_h; ++y) {
-            const int sy = std::clamp(static_cast<int>(y * scale_y), 0, packet.cpu_intrinsics.height - 1);
-            for (int x = 0; x < depth_w; ++x) {
-                const int sx = std::clamp(static_cast<int>(x * scale_x), 0, packet.cpu_intrinsics.width - 1);
-                const size_t src_idx =
-                    (static_cast<size_t>(sy) * static_cast<size_t>(packet.cpu_intrinsics.width) + static_cast<size_t>(sx)) * 3u;
-                const size_t dst_idx =
-                    (static_cast<size_t>(y) * static_cast<size_t>(depth_w) + static_cast<size_t>(x)) * 3u;
-                resized_rgb[dst_idx + 0] = packet.rgb_full[src_idx + 0];
-                resized_rgb[dst_idx + 1] = packet.rgb_full[src_idx + 1];
-                resized_rgb[dst_idx + 2] = packet.rgb_full[src_idx + 2];
-            }
-        }
+        ResizeRgbBilinear(
+            packet.rgb_full.data(),
+            packet.cpu_intrinsics.width,
+            packet.cpu_intrinsics.height,
+            depth_w,
+            depth_h,
+            resized_rgb.data());
     }
 
     MetricKeyframe metric_kf;
@@ -778,50 +913,44 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
         return;
     }
 
-    if (!depth_estimator_.IsInitialized()) {
-        return;
-    }
-
     int dst_w = target_depth_width_.load(std::memory_order_relaxed);
     int dst_h = target_depth_height_.load(std::memory_order_relaxed);
-    if (dst_w <= 0 || dst_h <= 0) {
-        dst_w = depth_estimator_.GetInputWidth();
-        dst_h = depth_estimator_.GetInputHeight();
-    }
-    if (dst_w <= 0 || dst_h <= 0) {
-        return;
-    }
 
     const auto t_kf_depth_start = std::chrono::steady_clock::now();
     std::vector<float> pred_disparity;
     std::vector<uint8_t> resized_rgb;
-    if (!depth_estimator_.PreprocessAndPredictDisparity(
-            packet.rgb_full.data(),
-            packet.cpu_intrinsics.width,
-            packet.cpu_intrinsics.height,
-            pred_disparity,
-            dst_w,
-            dst_h,
-            &resized_rgb)) {
-        LOGE("DepthWorker: PreprocessAndPredictDisparity failed for frame #%llu", static_cast<unsigned long long>(packet.frame_id));
-        return;
+    float invoke_ms = 0.0f;
+    {
+        std::lock_guard<std::mutex> depth_lock(depth_estimator_mutex_);
+        if (!depth_estimator_.IsInitialized()) {
+            return;
+        }
+        if (dst_w <= 0 || dst_h <= 0) {
+            depth_estimator_.ComputeAspectPreservingOutputSize(
+                packet.cpu_intrinsics.width,
+                packet.cpu_intrinsics.height,
+                dst_w,
+                dst_h);
+        }
+        if (dst_w <= 0 || dst_h <= 0) {
+            return;
+        }
+        if (!depth_estimator_.PreprocessAndPredictDisparity(
+                packet.rgb_full.data(),
+                packet.cpu_intrinsics.width,
+                packet.cpu_intrinsics.height,
+                pred_disparity,
+                dst_w,
+                dst_h,
+                &resized_rgb)) {
+            LOGE("DepthWorker: PreprocessAndPredictDisparity failed for frame #%llu", static_cast<unsigned long long>(packet.frame_id));
+            return;
+        }
+        invoke_ms = depth_estimator_.GetLastInferenceMs();
     }
 
     const auto t_after_depth = std::chrono::steady_clock::now();
-    last_inference_ms_.store(depth_estimator_.GetLastInferenceMs(), std::memory_order_relaxed);
-
-    if (!arcore_tracker_.HasActiveSession() && synthetic_scan_enabled_.load(std::memory_order_relaxed)) {
-        for (int r = 0; r < dst_h; ++r) {
-            const float vy =
-                static_cast<float>(r) / static_cast<float>(std::max(1, dst_h - 1));
-            for (int c = 0; c < dst_w; ++c) {
-                const float ux =
-                    static_cast<float>(c) / static_cast<float>(std::max(1, dst_w - 1));
-                pred_disparity[static_cast<size_t>(r * dst_w + c)] =
-                    0.92f + 0.82f * vy - 0.04f * (ux - 0.35f) + 0.05f;
-            }
-        }
-    }
+    last_inference_ms_.store(invoke_ms, std::memory_order_relaxed);
 
     const auto t_align_start = std::chrono::steady_clock::now();
     MetricKeyframe metric_kf;
@@ -841,9 +970,10 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     const float total_kf_ms =
         std::chrono::duration<float, std::milli>(t_align_end - t_kf_depth_start).count();
 
-    LOGI("DepthWorker: Keyframe #%llu pipeline complete in %.2f ms (depth_est=%.2f ms [invoke=%.2f ms], metric_align=%.2f ms, valid=%d, pts=%zu, s=%.3f, t=%.3f)",
-         static_cast<unsigned long long>(packet.frame_id), total_kf_ms, depth_ms, depth_estimator_.GetLastInferenceMs(),
-         align_ms, align_res.valid ? 1 : 0, align_res.num_correspondences, align_res.scale, align_res.shift);
+    LOGI("DepthWorker: Keyframe #%llu pipeline complete in %.2f ms (depth_est=%.2f ms [invoke=%.2f ms], metric_align=%.2f ms, valid=%d, pts=%zu, arcore_pts=%zu, s=%.3f, t=%.3f)",
+         static_cast<unsigned long long>(packet.frame_id), total_kf_ms, depth_ms, invoke_ms,
+         align_ms, align_res.valid ? 1 : 0, align_res.num_correspondences, align_res.arcore_correspondences,
+         align_res.scale, align_res.shift);
 
     matched_sparse_points_.store(
         static_cast<int>(align_res.num_correspondences),
@@ -866,7 +996,7 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
 
     last_scale_factor_.store(align_res.scale, std::memory_order_relaxed);
     pose_graph_optimizer_.AddMetricKeyframe(
-        metric_kf, packet.world_pts, align_res.scale, align_res.shift);
+        metric_kf, packet.world_pts, align_res.scale, align_res.shift, align_res.arcore_correspondences);
 
     {
         std::lock_guard<std::mutex> lock(overlay_mutex_);
@@ -881,9 +1011,37 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
 
 void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyframe& metric_kf) {
     tsdf_manager_.IntegrateKeyframe(metric_kf);
-    keyframe_count_.store(
-        tsdf_manager_.GetIntegratedKeyframeCount(),
-        std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
+        if (integrated_keyframes_.size() < kMaxCachedKeyframesForReintegration) {
+            integrated_keyframes_.push_back(metric_kf);
+        } else {
+            ++uncached_integrated_keyframes_;
+        }
+    }
+    const int integrated_count = tsdf_manager_.GetIntegratedKeyframeCount();
+    keyframe_count_.store(integrated_count, std::memory_order_relaxed);
+
+    const BaConfig ba_cfg = pose_graph_optimizer_.GetBaConfig();
+    if (ba_cfg.enabled &&
+        ba_cfg.sliding_window_interval > 0 &&
+        integrated_count >= ba_cfg.sliding_window_interval &&
+        (integrated_count % ba_cfg.sliding_window_interval == 0)) {
+        const PoseGraphOptimizationResult sw_opt =
+            pose_graph_optimizer_.OptimizeSlidingWindow(
+                static_cast<size_t>(std::max(4, ba_cfg.sliding_window_size)),
+                /*max_iterations=*/8);
+        if (sw_opt.converged) {
+            Eigen::Matrix4f latest_T_wc = Eigen::Matrix4f::Identity();
+            float latest_a = 1.0f;
+            float latest_b = 0.0f;
+            if (pose_graph_optimizer_.GetLatestNodeState(latest_T_wc, latest_a, latest_b)) {
+                metric_aligner_.UpdateReferenceKeyframePose(latest_T_wc, latest_a, latest_b);
+            }
+        }
+    }
+
+    MaybeUpdatePreviewMesh(integrated_count);
 }
 
 void ReconstructionPipeline::DepthWorkerLoop() {

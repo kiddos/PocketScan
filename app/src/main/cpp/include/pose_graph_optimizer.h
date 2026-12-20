@@ -16,6 +16,43 @@ namespace pocketscan {
  * pose (T_wc in CV convention), affine inverse-depth parameters (scale, shift),
  * and observed 3D world landmarks for covisibility / loop-closure verification.
  */
+struct OrganizedSurfaceCloud {
+    Intrinsics intrinsics{};
+    std::vector<Eigen::Vector3f> points_c;
+    std::vector<Eigen::Vector3f> normals_c;
+    int valid_count = 0;
+};
+
+struct IcpRefinementResult {
+    bool converged = false;
+    Eigen::Matrix4f T_ij = Eigen::Matrix4f::Identity();
+    int inlier_count = 0;
+    int well_constrained_dofs = 0;
+    float initial_rmse_m = 0.0f;
+    float rmse_m = 0.0f;
+    float same_gate_rmse_ratio = 1.0f;
+    float delta_translation_m = 0.0f;
+    float delta_rotation_deg = 0.0f;
+};
+
+struct BaConfig {
+    bool enabled = true;
+    bool enable_global_ba = true;
+    bool lock_depth_shift = true;
+    float max_scale_deviation = 0.25f;
+    float surface_weight_scale = 1.0f;
+    float vio_prior_scale = 1.0f;
+    int sliding_window_interval = 5;
+    int sliding_window_size = 8;
+    int global_iterations = 15;
+};
+
+struct MetricDepthAnchor {
+    float z_kf_m = 0.0f;
+    float z_arcore_m = 0.0f;
+    float weight = 1.0f;
+};
+
 struct PoseGraphNode {
     uint64_t frame_id = 0;
     int64_t timestamp_ns = 0;
@@ -24,7 +61,12 @@ struct PoseGraphNode {
     Intrinsics intrinsics{};
     float depth_scale = 1.0f;
     float depth_shift = 0.0f;
+    float affine_a = 1.0f;
+    float affine_b = 0.0f;
+    size_t arcore_anchor_count = 0;
+    std::vector<MetricDepthAnchor> metric_anchors;
     std::vector<Eigen::Vector3f> world_landmarks;
+    OrganizedSurfaceCloud icp_cloud;
 };
 
 /**
@@ -52,6 +94,8 @@ struct PoseGraphOptimizationResult {
     double initial_cost = 0.0;
     double final_cost = 0.0;
     float max_pose_correction_m = 0.0f;
+    float max_scale_correction_pct = 0.0f;
+    double solve_time_ms = 0.0;
 };
 
 /**
@@ -71,7 +115,7 @@ struct PoseGraphOptimizationResult {
  */
 class PoseGraphOptimizer {
 public:
-    static constexpr size_t kDefaultMinLoopSeparation = 5;
+    static constexpr size_t kDefaultMinLoopSeparation = 15;
     static constexpr float kDefaultMaxLoopTranslationM = 0.25f;
     static constexpr float kDefaultMaxLoopAngleDeg = 35.0f;
     static constexpr float kDefaultMinCovisibilityRatio = 0.30f;
@@ -117,7 +161,8 @@ public:
         const MetricKeyframe& keyframe,
         const std::vector<Eigen::Vector4f>& world_pts_4d = {},
         float depth_scale = 1.0f,
-        float depth_shift = 0.0f);
+        float depth_shift = 0.0f,
+        size_t arcore_anchor_count = 0);
 
     /**
      * Explicitly adds a loop-closure constraint edge between source_idx and target_idx
@@ -138,6 +183,22 @@ public:
     PoseGraphOptimizationResult OptimizePoseGraph(int max_iterations = 15);
 
     /**
+     * Optimizes a sliding window of the most recent `window_size` keyframes
+     * (anchoring the oldest keyframe in the window fixed) using g2o Levenberg-Marquardt.
+     */
+    PoseGraphOptimizationResult OptimizeSlidingWindow(
+        size_t window_size = 15,
+        int max_iterations = 8);
+
+    /**
+     * Returns the latest keyframe's optimized pose and affine inverse-depth correction.
+     */
+    bool GetLatestNodeState(
+        Eigen::Matrix4f& out_T_wc,
+        float& out_affine_a,
+        float& out_affine_b) const;
+
+    /**
      * Applies the optimized T_wc poses from the pose graph back onto a sequence
      * of MetricKeyframes (matched by frame_id).
      *
@@ -149,6 +210,28 @@ public:
     size_t GetEdgeCount() const;
     size_t GetLoopClosureCount() const;
     bool HasLoopClosure() const;
+    bool HasRefinedEdges() const;
+
+    /**
+     * Builds a compact organized camera-space surface point + normal cloud from a
+     * metric keyframe for projective point-to-plane ICP registration.
+     */
+    static OrganizedSurfaceCloud BuildOrganizedSurfaceCloud(
+        const MetricKeyframe& keyframe,
+        int max_dim = 80);
+
+    /**
+     * VIO-regularized 6-DoF SE(3) projective point-to-plane ICP estimating
+     * T_ij = (T_wc_i)^-1 * T_wc_j around T_ij_prior with Huber loss.
+     */
+    static IcpRefinementResult RefineRelativePoseProjectiveIcp(
+        const OrganizedSurfaceCloud& target_i,
+        const OrganizedSurfaceCloud& source_j,
+        const Eigen::Matrix4f& T_ij_prior,
+        float max_correspondence_dist_m = 0.08f,
+        float prior_translation_reg = 0.02f,
+        float prior_rotation_reg = 0.02f,
+        int max_iterations = 8);
 
     std::vector<PoseGraphNode> GetNodesSnapshot() const;
     std::vector<PoseGraphEdge> GetEdgesSnapshot() const;
@@ -158,6 +241,9 @@ public:
     void SetMaxLoopTranslationM(float max_trans_m);
     void SetMaxLoopAngleDeg(float max_angle_deg);
     void SetMinCovisibilityRatio(float min_covis);
+
+    void SetBaConfig(const BaConfig& config);
+    BaConfig GetBaConfig() const;
 
     /**
      * Exponential map exp(xi) from se(3) [tx, ty, tz, rx, ry, rz]^T to SE(3) (4x4 double).
@@ -171,16 +257,33 @@ public:
 
 private:
     static Eigen::Matrix4f OrthonormalizePose(const Eigen::Matrix4f& T);
+    size_t AddKeyframeImpl(
+        uint64_t frame_id,
+        int64_t timestamp_ns,
+        const Eigen::Matrix4f& T_wc,
+        const Intrinsics& intrinsics,
+        const std::vector<Eigen::Vector3f>& world_landmarks,
+        float depth_scale,
+        float depth_shift,
+        size_t arcore_anchor_count,
+        OrganizedSurfaceCloud* surface_cloud);
+    PoseGraphOptimizationResult OptimizeRangeG2o(
+        size_t start_idx,
+        size_t end_idx,
+        int max_iterations,
+        const char* mode_label);
 
     mutable std::mutex mutex_;
     std::vector<PoseGraphNode> nodes_;
     std::vector<PoseGraphEdge> edges_;
     size_t loop_closure_count_ = 0;
+    bool has_refined_edges_ = false;
 
     size_t min_loop_separation_ = kDefaultMinLoopSeparation;
     float max_loop_translation_m_ = kDefaultMaxLoopTranslationM;
     float max_loop_angle_deg_ = kDefaultMaxLoopAngleDeg;
     float min_covisibility_ratio_ = kDefaultMinCovisibilityRatio;
+    BaConfig ba_config_{};
 };
 
 }  // namespace pocketscan

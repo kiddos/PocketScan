@@ -19,8 +19,11 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import app.kiddos.pocketscan.MainActivity
+import app.kiddos.pocketscan.databinding.BottomSheetBaSettingsBinding
 import app.kiddos.pocketscan.databinding.FragmentArScanBinding
+import app.kiddos.pocketscan.engine.BaSettings
 import app.kiddos.pocketscan.engine.DepthModelType
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import app.kiddos.pocketscan.engine.MeshExportSummary
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
 import app.kiddos.pocketscan.engine.RoiBoundingBox
@@ -54,7 +57,7 @@ class ArScanFragment : Fragment() {
 
     private val engine = NativeReconstructionEngine()
     // Default to fast real-time model (MiDaS v2.1, ~15-30ms) for responsive 3D scanning
-    private var scanConfig = ScanConfig(depthModel = DepthModelType.DEPTH_ANYTHING_V2_SMALL)
+    private var scanConfig = ScanConfig(depthModel = DepthModelType.MIDAS_V21_SMALL)
     private var overlayRenderer: ScanOverlayRenderer? = null
     private var isHardwareArSessionActive = false
     private var suppressSpinnerCallback = false
@@ -134,6 +137,8 @@ class ArScanFragment : Fragment() {
                 "Failed to initialize native reconstruction engine",
                 Toast.LENGTH_LONG
             ).show()
+        } else {
+            engine.setMeshPreviewEnabled(config.showMeshPreview)
         }
     }
 
@@ -145,8 +150,6 @@ class ArScanFragment : Fragment() {
         }
         isHardwareArSessionActive = engine.onResume(ctx.applicationContext, act)
         overlayRenderer?.setHardwareArActive(isHardwareArSessionActive)
-        // Enable automatic synthetic keyframe stream when hardware ARCore is unavailable (e.g., emulator)
-        engine.setSyntheticScanEnabled(!isHardwareArSessionActive)
         binding.glSurfaceView.onResume()
     }
 
@@ -166,6 +169,7 @@ class ArScanFragment : Fragment() {
         )
         renderer.updateRoiBoundingBox(scanConfig.roiBox)
         renderer.setShowDepthPip(scanConfig.showDepthPip)
+        renderer.setShowMeshPreview(scanConfig.showMeshPreview)
         overlayRenderer = renderer
 
         binding.glSurfaceView.apply {
@@ -234,6 +238,13 @@ class ArScanFragment : Fragment() {
             scanConfig = scanConfig.copy(showDepthPip = isChecked)
             overlayRenderer?.setShowDepthPip(isChecked)
         }
+
+        binding.cbShowMeshPreview.isChecked = scanConfig.showMeshPreview
+        binding.cbShowMeshPreview.setOnCheckedChangeListener { _, isChecked ->
+            scanConfig = scanConfig.copy(showMeshPreview = isChecked)
+            overlayRenderer?.setShowMeshPreview(isChecked)
+            engine.setMeshPreviewEnabled(isChecked)
+        }
     }
 
     private fun reconfigureEngineOnIo() {
@@ -251,7 +262,6 @@ class ArScanFragment : Fragment() {
                         ).show()
                     }
                     overlayRenderer?.setHardwareArActive(isHardwareArSessionActive)
-                    engine.setSyntheticScanEnabled(!isHardwareArSessionActive)
                 }
             } else {
                 val act = activity ?: return@launch
@@ -260,7 +270,6 @@ class ArScanFragment : Fragment() {
                 withContext(Dispatchers.Main) {
                     isHardwareArSessionActive = arActive
                     overlayRenderer?.setHardwareArActive(arActive)
-                    engine.setSyntheticScanEnabled(!arActive)
                 }
             }
         }
@@ -327,11 +336,6 @@ class ArScanFragment : Fragment() {
         binding.btnStartResetScan.setOnClickListener {
             viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                 engine.resetVolume()
-                if (!isHardwareArSessionActive) {
-                    engine.setSyntheticScanEnabled(true)
-                } else {
-                    engine.setSyntheticScanEnabled(false)
-                }
                 withContext(Dispatchers.Main) {
                     if (_binding != null) {
                         binding.tvTrackingBanner.text =
@@ -349,6 +353,95 @@ class ArScanFragment : Fragment() {
         binding.btnFinishReconstruct.setOnClickListener {
             finishAndReconstructMesh()
         }
+
+        binding.btnBaSettings.setOnClickListener {
+            showBaSettingsBottomSheet()
+        }
+    }
+
+    private fun showBaSettingsBottomSheet() {
+        val ctx = context ?: return
+        val dialog = BottomSheetDialog(ctx)
+        val sheet = BottomSheetBaSettingsBinding.inflate(layoutInflater)
+        dialog.setContentView(sheet.root)
+
+        fun bindUi(s: BaSettings) {
+            sheet.switchBaEnabled.isChecked = s.enabled
+            sheet.switchEnableGlobalBa.isChecked = s.enableGlobalBa
+            sheet.switchLockDepthShift.isChecked = s.lockDepthShift
+            sheet.seekMaxScaleDev.progress = (s.maxScaleDeviation * 100f).toInt().coerceIn(0, 60)
+            sheet.seekSurfaceWeight.progress = ((s.surfaceWeightScale - 0.1f) * 10f).toInt().coerceIn(0, 29)
+            sheet.seekVioPrior.progress = ((s.vioPriorScale - 0.2f) * 10f).toInt().coerceIn(0, 48)
+            sheet.seekSlidingInterval.progress = s.slidingWindowInterval.coerceIn(0, 30)
+            sheet.seekSlidingSize.progress = (s.slidingWindowSize - 4).coerceIn(0, 16)
+            sheet.seekGlobalIters.progress = (s.globalIterations - 5).coerceIn(0, 25)
+
+            sheet.tvMaxScaleDevValue.text = String.format(Locale.US, "±%d%%", (s.maxScaleDeviation * 100f).toInt())
+            sheet.tvSurfaceWeightValue.text = String.format(Locale.US, "%.1fx", s.surfaceWeightScale)
+            sheet.tvVioPriorValue.text = String.format(Locale.US, "%.1fx", s.vioPriorScale)
+            sheet.tvSlidingIntervalValue.text =
+                if (s.slidingWindowInterval <= 0) "Off" else "Every ${s.slidingWindowInterval} KFs"
+            sheet.tvSlidingSizeValue.text = "${s.slidingWindowSize} KFs"
+            sheet.tvGlobalItersValue.text = "${s.globalIterations}"
+        }
+
+        fun readAndApplyFromUi() {
+            val updated = BaSettings(
+                enabled = sheet.switchBaEnabled.isChecked,
+                enableGlobalBa = sheet.switchEnableGlobalBa.isChecked,
+                lockDepthShift = sheet.switchLockDepthShift.isChecked,
+                maxScaleDeviation = sheet.seekMaxScaleDev.progress / 100f,
+                surfaceWeightScale = 0.1f + sheet.seekSurfaceWeight.progress / 10f,
+                vioPriorScale = 0.2f + sheet.seekVioPrior.progress / 10f,
+                slidingWindowInterval = sheet.seekSlidingInterval.progress,
+                slidingWindowSize = 4 + sheet.seekSlidingSize.progress,
+                globalIterations = 5 + sheet.seekGlobalIters.progress
+            )
+            scanConfig = scanConfig.copy(baSettings = updated)
+            engine.setBaConfig(updated)
+
+            sheet.tvMaxScaleDevValue.text = String.format(Locale.US, "±%d%%", sheet.seekMaxScaleDev.progress)
+            sheet.tvSurfaceWeightValue.text = String.format(Locale.US, "%.1fx", updated.surfaceWeightScale)
+            sheet.tvVioPriorValue.text = String.format(Locale.US, "%.1fx", updated.vioPriorScale)
+            sheet.tvSlidingIntervalValue.text =
+                if (updated.slidingWindowInterval <= 0) "Off" else "Every ${updated.slidingWindowInterval} KFs"
+            sheet.tvSlidingSizeValue.text = "${updated.slidingWindowSize} KFs"
+            sheet.tvGlobalItersValue.text = "${updated.globalIterations}"
+        }
+
+        bindUi(scanConfig.baSettings)
+
+        val seekListener = object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) readAndApplyFromUi()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        }
+
+        sheet.switchBaEnabled.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.switchEnableGlobalBa.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.switchLockDepthShift.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.seekMaxScaleDev.setOnSeekBarChangeListener(seekListener)
+        sheet.seekSurfaceWeight.setOnSeekBarChangeListener(seekListener)
+        sheet.seekVioPrior.setOnSeekBarChangeListener(seekListener)
+        sheet.seekSlidingInterval.setOnSeekBarChangeListener(seekListener)
+        sheet.seekSlidingSize.setOnSeekBarChangeListener(seekListener)
+        sheet.seekGlobalIters.setOnSeekBarChangeListener(seekListener)
+
+        sheet.btnResetBaDefaults.setOnClickListener {
+            val defaults = BaSettings()
+            scanConfig = scanConfig.copy(baSettings = defaults)
+            engine.setBaConfig(defaults)
+            bindUi(defaults)
+        }
+
+        sheet.btnCloseBaSettings.setOnClickListener {
+            readAndApplyFromUi()
+            dialog.dismiss()
+        }
+
+        dialog.show()
     }
 
     private fun finishAndReconstructMesh() {
@@ -366,20 +459,6 @@ class ArScanFragment : Fragment() {
         val objFile = File(scanDir, "model.obj")
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            // If running in simulated/emulator mode and the user tapped Finish immediately
-            // before enough keyframes finished integrating, wait briefly so the TSDF volume
-            // contains a multi-view surface.
-            if (!isHardwareArSessionActive) {
-                engine.setSyntheticScanEnabled(true)
-                var waitAttempts = 0
-                while (waitAttempts < 25) {
-                    val snap = engine.onDrawFrame(overlayRenderer?.cameraTextureId ?: 1)
-                    if (snap.keyframeCount >= 3) break
-                    delay(120)
-                    waitAttempts++
-                }
-            }
-
             val summary: MeshExportSummary = engine.extractAndExportMesh(
                 outputGlbPath = glbFile.absolutePath,
                 outputObjPath = objFile.absolutePath
@@ -423,26 +502,48 @@ class ArScanFragment : Fragment() {
             "Points: %d",
             progress.matchedSparsePoints
         )
+        binding.tvCameraPos.text = String.format(
+            Locale.US,
+            "Pos: (%.2f, %.2f, %.2f)m",
+            progress.posX,
+            progress.posY,
+            progress.posZ
+        )
+        binding.tvPosTransition.text = String.format(
+            Locale.US,
+            "ΔPos: (%.2f, %.2f, %.2f) |Δ|: %.2fm",
+            progress.transX,
+            progress.transY,
+            progress.transZ,
+            progress.transDistance
+        )
+        val scaleStr = if (progress.lastScaleFactor in 0.00001f..0.05f) {
+            String.format(Locale.US, "Scale: %.4fx", progress.lastScaleFactor)
+        } else {
+            String.format(Locale.US, "Scale: %.2fx", progress.lastScaleFactor)
+        }
         binding.tvScaleAndConfig.text = String.format(
             Locale.US,
-            "Scale: %.2fx | %s | %s",
-            progress.lastScaleFactor,
+            "%s | %s | %s",
+            scaleStr,
             scanConfig.qualityPreset.displayName,
             when (scanConfig.depthModel) {
                 DepthModelType.ARCORE_HARDWARE_DEPTH -> "ARCore Hardware Depth (30 FPS)"
                 DepthModelType.MIDAS_V21_SMALL -> "MiDaS v2.1 (Real-Time)"
-                DepthModelType.DEPTH_ANYTHING_V2_SMALL -> "Depth Anything V2 (Slow)"
+                DepthModelType.DEPTH_ANYTHING_V2_SMALL -> "Depth Anything V2 (518px)"
+                DepthModelType.DEPTH_ANYTHING_V2_SMALL_336 -> "Depth Anything V2 (336px)"
+                DepthModelType.DEPTH_ANYTHING_V2_SMALL_252 -> "Depth Anything V2 (252px)"
             }
         )
 
         val bannerText = when {
             progress.trackingState == ScanProgress.TRACKING_STATE_TRACKING &&
-                progress.matchedSparsePoints in 1..11 -> {
-                "Low Texture (< 12 pts) — Aim at textured surfaces"
+                progress.matchedSparsePoints in 1..3 -> {
+                "Low Texture (< 4 pts) — Aim at textured surfaces"
             }
             progress.trackingState == ScanProgress.TRACKING_STATE_TRACKING -> {
                 if (isHardwareArSessionActive) {
-                    "Tracking Active — Orbit smoothly around object (>5cm or >10°)"
+                    "Tracking Active — Orbit smoothly around object (>3cm or >5°)"
                 } else {
                     "Tracking Active (Simulated AR Orbit) — Integrating 3D TSDF Volume"
                 }
@@ -455,11 +556,11 @@ class ArScanFragment : Fragment() {
     }
 
     private fun progressToHalfExtent(progress: Int): Float {
-        // Maps [0..100] -> [0.15 m .. 1.35 m] half-extent
-        return 0.15f + (progress.coerceIn(0, 100) / 100.0f) * 1.20f
+        // Maps [0..100] -> [0.25 m .. 3.50 m] half-extent
+        return 0.25f + (progress.coerceIn(0, 100) / 100.0f) * 3.25f
     }
 
     private fun halfExtentToProgress(halfExtent: Float): Int {
-        return (((halfExtent - 0.15f) / 1.20f) * 100.0f).toInt().coerceIn(0, 100)
+        return (((halfExtent - 0.25f) / 3.25f) * 100.0f).toInt().coerceIn(0, 100)
     }
 }

@@ -42,6 +42,7 @@ class ScanOverlayRenderer(
     private var viewportHeight: Int = 1
 
     private val showPipHeatmap = AtomicBoolean(true)
+    private val showMeshPreview = AtomicBoolean(true)
     private val isHardwareArActive = AtomicBoolean(false)
     private val activeRoiBox = AtomicReference(RoiBoundingBox())
 
@@ -50,6 +51,16 @@ class ScanOverlayRenderer(
     private var lineProgram = 0
     private var pointProgram = 0
     private var pipProgram = 0
+    private var meshProgram = 0
+
+    private var meshVboId = 0
+    private var meshEboId = 0
+    private var uploadedPreviewMeshVersion = -1L
+    private var previewMeshIndexCount = 0
+    private var meshVertexByteBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(4096).order(ByteOrder.nativeOrder())
+    private var meshIndexByteBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(4096).order(ByteOrder.nativeOrder())
 
     private val projMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
@@ -67,6 +78,8 @@ class ScanOverlayRenderer(
     )
 
     private val cameraUvArray = FloatArray(8)
+    private val cameraVpMatrix = FloatArray(16)
+    private val pipUvArray = FloatArray(8)
     private val cameraUvBuffer: FloatBuffer = createFloatBuffer(
         floatArrayOf(
             0f, 1f,
@@ -77,6 +90,15 @@ class ScanOverlayRenderer(
     )
 
     private val gridUvBuffer: FloatBuffer = createFloatBuffer(
+        floatArrayOf(
+            0f, 1f,
+            1f, 1f,
+            0f, 0f,
+            1f, 0f
+        )
+    )
+
+    private val pipUvBuffer: FloatBuffer = createFloatBuffer(
         floatArrayOf(
             0f, 1f,
             1f, 1f,
@@ -106,6 +128,10 @@ class ScanOverlayRenderer(
         showPipHeatmap.set(enabled)
     }
 
+    fun setShowMeshPreview(enabled: Boolean) {
+        showMeshPreview.set(enabled)
+    }
+
     fun setHardwareArActive(active: Boolean) {
         isHardwareArActive.set(active)
     }
@@ -128,6 +154,14 @@ class ScanOverlayRenderer(
         lineProgram = buildShaderProgram(LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER)
         pointProgram = buildShaderProgram(POINT_VERTEX_SHADER, POINT_FRAGMENT_SHADER)
         pipProgram = buildShaderProgram(PIP_VERTEX_SHADER, PIP_HEATMAP_FRAGMENT_SHADER)
+        meshProgram = buildShaderProgram(MESH_VERTEX_SHADER, MESH_FRAGMENT_SHADER)
+
+        val buffers = IntArray(2)
+        GLES30.glGenBuffers(2, buffers, 0)
+        meshVboId = buffers[0]
+        meshEboId = buffers[1]
+        uploadedPreviewMeshVersion = -1L
+        previewMeshIndexCount = 0
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -165,23 +199,33 @@ class ScanOverlayRenderer(
         }
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
 
-        // 3. Compute view-projection matrix orbiting gently around ROI center for 3D overlay
+        // 3. Compute view-projection matrix (AR camera VP matrix when tracking, gentle orbit in simulated mode)
         val roi = activeRoiBox.get()
-        val cx = 0.5f * (roi.minX + roi.maxX)
-        val cy = 0.5f * (roi.minY + roi.maxY)
-        val cz = 0.5f * (roi.minZ + roi.maxZ)
-        val angle = (frameCount % 720L).toFloat() * (Math.PI.toFloat() / 360.0f)
-        val eyeX = cx + 2.15f * sin(angle * 0.35f)
-        val eyeY = cy + 0.95f
-        val eyeZ = cz + 2.95f * cos(angle * 0.35f)
+        val hasRealCameraPose = isHardwareArActive.get() && engine.getCameraViewProjectionMatrix(cameraVpMatrix)
+        if (hasRealCameraPose) {
+            System.arraycopy(cameraVpMatrix, 0, vpMatrix, 0, 16)
+        } else {
+            val cx = 0.5f * (roi.minX + roi.maxX)
+            val cy = 0.5f * (roi.minY + roi.maxY)
+            val cz = 0.5f * (roi.minZ + roi.maxZ)
+            val angle = (frameCount % 720L).toFloat() * (Math.PI.toFloat() / 360.0f)
+            val eyeX = cx + 2.15f * sin(angle * 0.35f)
+            val eyeY = cy + 0.95f
+            val eyeZ = cz + 2.95f * cos(angle * 0.35f)
 
-        Matrix.setLookAtM(
-            viewMatrix, 0,
-            eyeX, eyeY, eyeZ,
-            cx, cy, cz,
-            0f, 1f, 0f
-        )
-        Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+            Matrix.setLookAtM(
+                viewMatrix, 0,
+                eyeX, eyeY, eyeZ,
+                cx, cy, cz,
+                0f, 1f, 0f
+            )
+            Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+        }
+
+        // 3.5. Render live semi-transparent 3D preview mesh in AR world space
+        if (showMeshPreview.get()) {
+            updateAndDrawPreviewMesh()
+        }
 
         // 4. Render wireframe 3D Region-of-Interest (ROI) bounding box
         drawRoiWireframeBox(roi)
@@ -277,23 +321,23 @@ class ScanOverlayRenderer(
     private fun drawSparseFeaturePoints() {
         if (pointProgram == 0) return
 
-        // Poll native sparse feature points periodically
-        if (frameCount % 6L == 0L || currentSparsePointCount == 0) {
-            val pts = engine.getLatestSparsePoints(256)
-            if (pts != null && pts.size >= 4) {
-                if (sparsePointsBuffer.capacity() < pts.size) {
-                    sparsePointsBuffer = createFloatBuffer(pts)
-                } else {
-                    sparsePointsBuffer.clear()
-                    sparsePointsBuffer.put(pts)
-                    sparsePointsBuffer.position(0)
-                }
-                currentSparsePointCount = pts.size / 4
+        // Poll live sparse feature points on every frame for immediate visual feedback
+        val pts = engine.getLatestSparsePoints(512)
+        if (pts != null && pts.size >= 4) {
+            if (sparsePointsBuffer.capacity() < pts.size) {
+                sparsePointsBuffer = createFloatBuffer(pts)
+            } else {
+                sparsePointsBuffer.clear()
+                sparsePointsBuffer.put(pts)
+                sparsePointsBuffer.position(0)
             }
+            currentSparsePointCount = pts.size / 4
         }
 
         if (currentSparsePointCount <= 0) return
 
+        // Render keypoints directly on top of camera feed without depth occlusion
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glUseProgram(pointProgram)
         val mvpLoc = GLES30.glGetUniformLocation(pointProgram, "uMvp")
         GLES30.glUniformMatrix4fv(mvpLoc, 1, false, vpMatrix, 0)
@@ -303,32 +347,142 @@ class ScanOverlayRenderer(
         GLES30.glVertexAttribPointer(0, 4, GLES30.GL_FLOAT, false, 16, sparsePointsBuffer)
         GLES30.glDrawArrays(GLES30.GL_POINTS, 0, currentSparsePointCount)
         GLES30.glDisableVertexAttribArray(0)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+    }
+
+    private fun updateAndDrawPreviewMesh() {
+        if (meshProgram == 0 || meshVboId == 0 || meshEboId == 0) return
+
+        val version = engine.getPreviewMeshVersion()
+        if (version != uploadedPreviewMeshVersion) {
+            val vertices = engine.getPreviewMeshVertices()
+            val indices = engine.getPreviewMeshIndices()
+            if (vertices == null || indices == null ||
+                vertices.isEmpty() || indices.isEmpty() ||
+                vertices.size % 9 != 0 || indices.size % 3 != 0
+            ) {
+                previewMeshIndexCount = 0
+                uploadedPreviewMeshVersion = version
+            } else {
+                val vertexBytes = vertices.size * 4
+                if (meshVertexByteBuffer.capacity() < vertexBytes) {
+                    meshVertexByteBuffer =
+                        ByteBuffer.allocateDirect(vertexBytes).order(ByteOrder.nativeOrder())
+                }
+                meshVertexByteBuffer.clear()
+                meshVertexByteBuffer.asFloatBuffer().put(vertices)
+                meshVertexByteBuffer.limit(vertexBytes)
+                meshVertexByteBuffer.position(0)
+
+                val indexBytes = indices.size * 4
+                if (meshIndexByteBuffer.capacity() < indexBytes) {
+                    meshIndexByteBuffer =
+                        ByteBuffer.allocateDirect(indexBytes).order(ByteOrder.nativeOrder())
+                }
+                meshIndexByteBuffer.clear()
+                meshIndexByteBuffer.asIntBuffer().put(indices)
+                meshIndexByteBuffer.limit(indexBytes)
+                meshIndexByteBuffer.position(0)
+
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, meshVboId)
+                GLES30.glBufferData(
+                    GLES30.GL_ARRAY_BUFFER,
+                    vertexBytes,
+                    meshVertexByteBuffer,
+                    GLES30.GL_DYNAMIC_DRAW
+                )
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+
+                GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, meshEboId)
+                GLES30.glBufferData(
+                    GLES30.GL_ELEMENT_ARRAY_BUFFER,
+                    indexBytes,
+                    meshIndexByteBuffer,
+                    GLES30.GL_DYNAMIC_DRAW
+                )
+                GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
+
+                previewMeshIndexCount = indices.size
+                uploadedPreviewMeshVersion = version
+            }
+        }
+
+        if (previewMeshIndexCount <= 0) return
+
+        GLES30.glUseProgram(meshProgram)
+        val mvpLoc = GLES30.glGetUniformLocation(meshProgram, "uMvp")
+        val alphaLoc = GLES30.glGetUniformLocation(meshProgram, "uAlpha")
+        GLES30.glUniformMatrix4fv(mvpLoc, 1, false, vpMatrix, 0)
+        GLES30.glUniform1f(alphaLoc, 0.60f)
+
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, meshVboId)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, meshEboId)
+
+        val strideBytes = 9 * 4
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, strideBytes, 0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, strideBytes, 3 * 4)
+        GLES30.glEnableVertexAttribArray(2)
+        GLES30.glVertexAttribPointer(2, 3, GLES30.GL_FLOAT, false, strideBytes, 6 * 4)
+
+        // Pass 1: Depth pre-pass prevents internal triangle self-overdraw in the transparent mesh
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(true)
+        GLES30.glDepthFunc(GLES30.GL_LESS)
+        GLES30.glColorMask(false, false, false, false)
+        GLES30.glDrawElements(
+            GLES30.GL_TRIANGLES,
+            previewMeshIndexCount,
+            GLES30.GL_UNSIGNED_INT,
+            0
+        )
+
+        // Pass 2: Semi-transparent lit color pass against the pre-populated depth buffer
+        GLES30.glColorMask(true, true, true, true)
+        GLES30.glDepthMask(false)
+        GLES30.glDepthFunc(GLES30.GL_LEQUAL)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glDrawElements(
+            GLES30.GL_TRIANGLES,
+            previewMeshIndexCount,
+            GLES30.GL_UNSIGNED_INT,
+            0
+        )
+
+        // Restore default GL state for subsequent wireframe, point cloud, and PiP passes
+        GLES30.glDepthMask(true)
+        GLES30.glDepthFunc(GLES30.GL_LESS)
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glDisableVertexAttribArray(1)
+        GLES30.glDisableVertexAttribArray(2)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
     }
 
     private fun updateAndDrawPipDepthHeatmap() {
         if (pipProgram == 0 || pipTextureId == 0) return
 
-        if (frameCount % 6L == 0L || !hasValidPipTexture) {
-            val rgbaBytes = engine.getLatestDepthHeatmapRgba(PIP_TEX_DIM, PIP_TEX_DIM)
-            if (rgbaBytes != null && rgbaBytes.size == PIP_TEX_DIM * PIP_TEX_DIM * 4) {
-                pipHeatmapByteBuffer.clear()
-                pipHeatmapByteBuffer.put(rgbaBytes)
-                pipHeatmapByteBuffer.position(0)
+        val rgbaBytes = engine.getLatestDepthHeatmapRgba(PIP_TEX_DIM, PIP_TEX_DIM)
+        if (rgbaBytes != null && rgbaBytes.size == PIP_TEX_DIM * PIP_TEX_DIM * 4) {
+            pipHeatmapByteBuffer.clear()
+            pipHeatmapByteBuffer.put(rgbaBytes)
+            pipHeatmapByteBuffer.position(0)
 
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, pipTextureId)
-                GLES30.glTexSubImage2D(
-                    GLES30.GL_TEXTURE_2D,
-                    0,
-                    0,
-                    0,
-                    PIP_TEX_DIM,
-                    PIP_TEX_DIM,
-                    GLES30.GL_RGBA,
-                    GLES30.GL_UNSIGNED_BYTE,
-                    pipHeatmapByteBuffer
-                )
-                hasValidPipTexture = true
-            }
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, pipTextureId)
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D,
+                0,
+                0,
+                0,
+                PIP_TEX_DIM,
+                PIP_TEX_DIM,
+                GLES30.GL_RGBA,
+                GLES30.GL_UNSIGNED_BYTE,
+                pipHeatmapByteBuffer
+            )
+            hasValidPipTexture = true
         }
 
         if (!hasValidPipTexture) return
@@ -344,7 +498,14 @@ class ScanOverlayRenderer(
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 16, pipQuadVertices)
 
-        val texUvBuffer = if (isHardwareArActive.get()) cameraUvBuffer else gridUvBuffer
+        val texUvBuffer = if (isHardwareArActive.get() && engine.getCpuImageTextureUvs(pipUvArray)) {
+            pipUvBuffer.clear()
+            pipUvBuffer.put(pipUvArray)
+            pipUvBuffer.position(0)
+            pipUvBuffer
+        } else {
+            gridUvBuffer
+        }
         texUvBuffer.position(0)
         GLES30.glEnableVertexAttribArray(2)
         GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, 8, texUvBuffer)
@@ -542,7 +703,7 @@ class ScanOverlayRenderer(
             out float vConf;
             void main() {
                 gl_Position = uMvp * vec4(aPointConf.xyz, 1.0);
-                gl_PointSize = mix(12.0, 18.0, clamp(aPointConf.w, 0.0, 1.0));
+                gl_PointSize = mix(14.0, 22.0, clamp(aPointConf.w, 0.0, 1.0));
                 vConf = aPointConf.w;
             }
         """
@@ -553,10 +714,25 @@ class ScanOverlayRenderer(
             out vec4 fragColor;
             void main() {
                 vec2 c = gl_PointCoord - vec2(0.5);
-                if (dot(c, c) > 0.25) discard;
+                float distSq = dot(c, c);
+                if (distSq > 0.25) discard;
+                
+                float dist = sqrt(distSq);
                 vec3 lowCol = vec3(1.0, 0.78, 0.18);
                 vec3 highCol = vec3(0.18, 0.98, 0.55);
-                fragColor = vec4(mix(lowCol, highCol, clamp(vConf, 0.0, 1.0)), 0.95);
+                vec3 coreCol = mix(lowCol, highCol, clamp(vConf, 0.0, 1.0));
+                
+                // Crisp multi-ring marker for high contrast against camera feed:
+                if (dist > 0.40) {
+                    // Dark navy border for contrast
+                    fragColor = vec4(0.04, 0.06, 0.10, 0.95);
+                } else if (dist < 0.15) {
+                    // Bright specular center
+                    fragColor = vec4(1.0, 1.0, 1.0, 1.0);
+                } else {
+                    // Confidence-graded core
+                    fragColor = vec4(coreCol, 0.95);
+                }
             }
         """
 
@@ -586,6 +762,38 @@ class ScanOverlayRenderer(
                 } else {
                     fragColor = texture(uHeatmapTex, vTexUv);
                 }
+            }
+        """
+
+        private const val MESH_VERTEX_SHADER = """#version 300 es
+            layout(location = 0) in vec3 aPos;
+            layout(location = 1) in vec3 aNormal;
+            layout(location = 2) in vec3 aColor;
+            uniform mat4 uMvp;
+            out vec3 vNormal;
+            out vec3 vColor;
+            void main() {
+                gl_Position = uMvp * vec4(aPos, 1.0);
+                vNormal = aNormal;
+                vColor = aColor;
+            }
+        """
+
+        private const val MESH_FRAGMENT_SHADER = """#version 300 es
+            precision mediump float;
+            in vec3 vNormal;
+            in vec3 vColor;
+            uniform float uAlpha;
+            out vec4 fragColor;
+            void main() {
+                float lenSq = dot(vNormal, vNormal);
+                vec3 n = (lenSq > 1e-6) ? (vNormal * inversesqrt(lenSq)) : vec3(0.0, 1.0, 0.0);
+                vec3 keyDir = normalize(vec3(0.45, 0.80, 0.40));
+                vec3 fillDir = normalize(vec3(-0.55, 0.25, -0.75));
+                float diffKey = abs(dot(n, keyDir));
+                float diffFill = abs(dot(n, fillDir));
+                float lighting = 0.35 + 0.50 * diffKey + 0.15 * diffFill;
+                fragColor = vec4(clamp(vColor * lighting, 0.0, 1.0), uAlpha);
             }
         """
     }

@@ -347,8 +347,9 @@ std::shared_ptr<TriangleMesh> TriangleMesh::SimplifyQuadricDecimation(
                 }
             }
         }
-        // Slight tie-breaking regularization by squared edge length for uniform triangle sizing
-        cand.cost += 1e-7 * (pv - pu).squaredNorm();
+        // Regularize by squared edge length so planar regions decimate uniformly
+        // instead of collapsing into oversized slivers before shorter flat edges.
+        cand.cost += 1e-4 * (pv - pu).squaredNorm();
         return cand;
     };
 
@@ -389,6 +390,40 @@ std::shared_ptr<TriangleMesh> TriangleMesh::SimplifyQuadricDecimation(
         const int v = cand.v;
         if (!vert_alive[u] || !vert_alive[v]) continue;
         if (vert_version[u] != cand.ver_u || vert_version[v] != cand.ver_v) continue;
+
+        // Guard against triangle normal inversion / fold-over on surviving incident faces
+        auto causes_normal_flip = [&](int moved_vert) -> bool {
+            for (size_t ti : vert_tris[moved_vert]) {
+                if (!tri_alive[ti]) continue;
+                const auto& t = out->triangles_[ti];
+                const bool has_u = (t.x() == u || t.y() == u || t.z() == u);
+                const bool has_v = (t.x() == v || t.y() == v || t.z() == v);
+                if (has_u && has_v) continue;  // Triangle will be removed by this collapse
+
+                const Eigen::Vector3d& p0 = out->vertices_[t.x()];
+                const Eigen::Vector3d& p1 = out->vertices_[t.y()];
+                const Eigen::Vector3d& p2 = out->vertices_[t.z()];
+                const Eigen::Vector3d n_old = (p1 - p0).cross(p2 - p0);
+                const double old_norm2 = n_old.squaredNorm();
+                if (old_norm2 <= 1e-18) continue;
+
+                const Eigen::Vector3d& q0 = (t.x() == u || t.x() == v) ? cand.opt_pos : p0;
+                const Eigen::Vector3d& q1 = (t.y() == u || t.y() == v) ? cand.opt_pos : p1;
+                const Eigen::Vector3d& q2 = (t.z() == u || t.z() == v) ? cand.opt_pos : p2;
+                const Eigen::Vector3d n_new = (q1 - q0).cross(q2 - q0);
+                const double new_norm2 = n_new.squaredNorm();
+                if (new_norm2 <= 1e-18) {
+                    return true;
+                }
+                if (n_old.dot(n_new) <= 0.2 * std::sqrt(old_norm2 * new_norm2)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (causes_normal_flip(u) || causes_normal_flip(v)) {
+            continue;
+        }
 
         // Collapse v into u
         out->vertices_[u] = cand.opt_pos;
@@ -547,14 +582,135 @@ void ScalableTSDFVolume::Integrate(
     const int res = volume_unit_resolution_;
     const size_t block_size = static_cast<size_t>(res) * res * res;
 
+    // Precompute per-pixel confidence weights (smooth frontal interior = 1.0f;
+    // grazing incidence theta > 60 deg, steep depth edges, and outer image borders
+    // attenuated smoothly to suppress monocular border bowing and frustum seams).
+    std::vector<float> weight_map(static_cast<size_t>(width) * static_cast<size_t>(height), 0.25f);
+    const double inv_fx = (intrinsic.fx_ > 1e-6) ? (1.0 / intrinsic.fx_) : 0.0;
+    const double inv_fy = (intrinsic.fy_ > 1e-6) ? (1.0 / intrinsic.fy_) : 0.0;
+    const float half_w = 0.5f * static_cast<float>(width);
+    const float half_h = 0.5f * static_cast<float>(height);
+    for (int py = 0; py < height; ++py) {
+        const float ny_border = std::abs((static_cast<float>(py) + 0.5f - half_h) / std::max(1.0f, half_h));
+        for (int px = 0; px < width; ++px) {
+            const size_t idx = static_cast<size_t>(py * width + px);
+            const float d = depth_data[idx];
+            if (d <= 0.05f || !std::isfinite(d)) {
+                weight_map[idx] = 0.0f;
+                continue;
+            }
+            const bool interior = (px > 0 && px < width - 1 && py > 0 && py < height - 1);
+            float w_obs = 1.0f;
+            if (interior) {
+                const float dl = depth_data[idx - 1];
+                const float dr = depth_data[idx + 1];
+                const float du = depth_data[idx - width];
+                const float dd = depth_data[idx + width];
+
+                float dz_du = 0.0f;
+                bool has_u = false;
+                if (dl > 0.05f && dr > 0.05f) {
+                    dz_du = 0.5f * (dr - dl);
+                    has_u = true;
+                } else if (dr > 0.05f) {
+                    dz_du = dr - d;
+                    has_u = true;
+                } else if (dl > 0.05f) {
+                    dz_du = d - dl;
+                    has_u = true;
+                }
+
+                float dz_dv = 0.0f;
+                bool has_v = false;
+                if (du > 0.05f && dd > 0.05f) {
+                    dz_dv = 0.5f * (dd - du);
+                    has_v = true;
+                } else if (dd > 0.05f) {
+                    dz_dv = dd - d;
+                    has_v = true;
+                } else if (du > 0.05f) {
+                    dz_dv = d - du;
+                    has_v = true;
+                }
+
+                if (has_u && has_v && inv_fx > 0.0 && inv_fy > 0.0) {
+                    const float rel_grad = std::max(std::abs(dz_du), std::abs(dz_dv)) / d;
+                    if (rel_grad > 0.025f) {
+                        const float excess = (rel_grad - 0.025f) / 0.05f;
+                        w_obs *= std::clamp(1.0f - 0.80f * excess, 0.20f, 1.0f);
+                    }
+
+                    const double nx = (static_cast<double>(px) - intrinsic.cx_) * inv_fx;
+                    const double ny = (static_cast<double>(py) - intrinsic.cy_) * inv_fy;
+                    const double gx = static_cast<double>(dz_du) * intrinsic.fx_ / static_cast<double>(d);
+                    const double gy = static_cast<double>(dz_dv) * intrinsic.fy_ / static_cast<double>(d);
+                    const double nz = 1.0 + nx * gx + ny * gy;
+                    const double n_len = std::sqrt(gx * gx + gy * gy + nz * nz);
+                    const double v_len = std::sqrt(nx * nx + ny * ny + 1.0);
+                    const double cos_theta = std::abs(nz) / std::max(1e-9, n_len * v_len);
+                    if (cos_theta < 0.50) {
+                        const float angle_factor = static_cast<float>(std::clamp(cos_theta / 0.50, 0.15, 1.0));
+                        w_obs *= angle_factor;
+                    }
+                }
+            }
+
+            // Smooth outer-border vignette (central 70% full weight 1.0; outer 15%
+            // tapers smoothly down to 0.25 so central views dominate overlapping borders).
+            const float nx_border = std::abs((static_cast<float>(px) + 0.5f - half_w) / std::max(1.0f, half_w));
+            const float border_dist = std::max(nx_border, ny_border);
+            if (border_dist > 0.70f) {
+                const float t = std::clamp((border_dist - 0.70f) / 0.30f, 0.0f, 1.0f);
+                const float smooth_t = t * t * (3.0f - 2.0f * t);
+                w_obs *= (1.0f - 0.75f * smooth_t);
+            }
+
+            // Depth noise of monocular / ToF depth grows ~z^2: down-weight far
+            // observations relative to close-range ones (full weight at <= 0.6 m,
+            // the typical handheld object-scan range).
+            const float z_ratio = 0.60f / d;
+            w_obs *= std::clamp(z_ratio * z_ratio, 0.25f, 1.0f);
+            weight_map[idx] = std::max(0.10f, w_obs);
+        }
+    }
+
+    // Collect newly allocated surface-band blocks plus existing allocated frustum
+    // blocks (for free-space carving of transient foreground blobs without
+    // allocating blocks in empty space).
     std::vector<std::pair<BlockCoord, std::vector<Voxel>*>> active_blocks;
-    active_blocks.reserve(touched_blocks.size());
+    active_blocks.reserve(touched_blocks.size() + 64);
     for (const auto& bc : touched_blocks) {
         auto& voxels = blocks_[bc];
         if (voxels.empty()) {
             voxels.resize(block_size);
         }
         active_blocks.emplace_back(bc, &voxels);
+    }
+
+    const double half_diag = 0.5 * std::sqrt(3.0) * unit_len;
+    for (auto& kv : blocks_) {
+        const BlockCoord& bc = kv.first;
+        if (kv.second.empty() || touched_blocks.find(bc) != touched_blocks.end()) {
+            continue;
+        }
+        const Eigen::Vector3d c_w(
+            (bc.x + 0.5) * unit_len,
+            (bc.y + 0.5) * unit_len,
+            (bc.z + 0.5) * unit_len);
+        const Eigen::Vector3d c_c = R_cw * c_w + t_cw;
+        if (c_c.z() + half_diag <= 0.05 || c_c.z() - half_diag >= 2.2) {
+            continue;
+        }
+        const double z_safe = std::max(0.10, c_c.z());
+        const double uc = c_c.x() * intrinsic.fx_ / z_safe + intrinsic.cx_;
+        const double vc = c_c.y() * intrinsic.fy_ / z_safe + intrinsic.cy_;
+        const double um = half_diag * intrinsic.fx_ / z_safe + 2.0;
+        const double vm = half_diag * intrinsic.fy_ / z_safe + 2.0;
+        if (uc + um < 0.0 || uc - um >= static_cast<double>(width) ||
+            vc + vm < 0.0 || vc - vm >= static_cast<double>(height)) {
+            continue;
+        }
+        active_blocks.emplace_back(bc, &kv.second);
     }
 
 #pragma omp parallel for schedule(dynamic)
@@ -574,29 +730,69 @@ void ScalableTSDFVolume::Integrate(
                     Eigen::Vector3d x_c = R_cw * x_w + t_cw;
                     if (x_c.z() <= 0.05) continue;
 
-                    const int u = static_cast<int>(std::round(x_c.x() * intrinsic.fx_ / x_c.z() + intrinsic.cx_));
-                    const int v = static_cast<int>(std::round(x_c.y() * intrinsic.fy_ / x_c.z() + intrinsic.cy_));
+                    const double uf = x_c.x() * intrinsic.fx_ / x_c.z() + intrinsic.cx_;
+                    const double vf = x_c.y() * intrinsic.fy_ / x_c.z() + intrinsic.cy_;
+                    const int u = static_cast<int>(std::round(uf));
+                    const int v = static_cast<int>(std::round(vf));
                     if (u < 0 || u >= width || v < 0 || v >= height) continue;
 
-                    const float d = depth_data[v * width + u];
-                    if (d <= 0.05f) continue;
+                    const float d_nn = depth_data[v * width + u];
+                    if (d_nn <= 0.05f) continue;
+
+                    // Smoothness-guarded bilinear depth lookup to prevent staircase aliasing
+                    // while avoiding foreground-background blending across depth discontinuities.
+                    float d = d_nn;
+                    const int u0 = static_cast<int>(std::floor(uf));
+                    const int v0 = static_cast<int>(std::floor(vf));
+                    if (u0 >= 0 && u0 + 1 < width && v0 >= 0 && v0 + 1 < height) {
+                        const float d00 = depth_data[v0 * width + u0];
+                        const float d01 = depth_data[v0 * width + (u0 + 1)];
+                        const float d10 = depth_data[(v0 + 1) * width + u0];
+                        const float d11 = depth_data[(v0 + 1) * width + (u0 + 1)];
+                        if (d00 > 0.05f && d01 > 0.05f && d10 > 0.05f && d11 > 0.05f) {
+                            const float d_min = std::min(std::min(d00, d01), std::min(d10, d11));
+                            const float d_max = std::max(std::max(d00, d01), std::max(d10, d11));
+                            if ((d_max - d_min) <= 0.03f * d_nn) {
+                                const float tx = static_cast<float>(uf - u0);
+                                const float ty = static_cast<float>(vf - v0);
+                                d = (1.0f - ty) * ((1.0f - tx) * d00 + tx * d01) +
+                                    ty * ((1.0f - tx) * d10 + tx * d11);
+                            }
+                        }
+                    }
 
                     const double sdf = static_cast<double>(d) - x_c.z();
                     if (sdf < -sdf_trunc_) continue;
 
-                    const float tsdf_val = static_cast<float>(std::min(1.0, sdf / sdf_trunc_));
-                    const float w_obs = 1.0f;
-
                     Voxel& vox = voxels[(vz * res + vy) * res + vx];
+                    // Free-space carving only updates previously observed occupied voxels
+                    if (sdf > sdf_trunc_ && vox.weight <= 0.0f) {
+                        continue;
+                    }
+
+                    const float tsdf_val = static_cast<float>(std::min(1.0, sdf / sdf_trunc_));
+                    const float w_obs = weight_map[static_cast<size_t>(v * width + u)];
+                    if (w_obs <= 0.0f) continue;
+
                     const float w_new = std::min(vox.weight + w_obs, 100.0f);
                     vox.tsdf = (vox.tsdf * vox.weight + tsdf_val * w_obs) / (vox.weight + w_obs);
-                    if (color_data && color_type_ == TSDFVolumeColorType::RGB8) {
-                        const int c_idx = (v * width + u) * 3;
-                        Eigen::Vector3f c_obs(
-                            color_data[c_idx] / 255.0f,
-                            color_data[c_idx + 1] / 255.0f,
-                            color_data[c_idx + 2] / 255.0f);
-                        vox.color = (vox.color * vox.weight + c_obs * w_obs) / (vox.weight + w_obs);
+                    if (color_data && color_type_ == TSDFVolumeColorType::RGB8 &&
+                        std::abs(sdf) <= sdf_trunc_) {
+                        // Track color_weight independently from TSDF weight (so free-space carving
+                        // never dilutes color) and weight near-surface rays highest to limit color bleed.
+                        const float norm_sdf = static_cast<float>(sdf / sdf_trunc_);
+                        const float w_band = std::exp(-2.0f * norm_sdf * norm_sdf);
+                        const float w_col = w_obs * w_band;
+                        if (w_col > 1e-4f) {
+                            const int c_idx = (v * width + u) * 3;
+                            Eigen::Vector3f c_obs(
+                                color_data[c_idx] / 255.0f,
+                                color_data[c_idx + 1] / 255.0f,
+                                color_data[c_idx + 2] / 255.0f);
+                            const float cw_sum = vox.color_weight + w_col;
+                            vox.color = (vox.color * vox.color_weight + c_obs * w_col) / cw_sum;
+                            vox.color_weight = std::min(cw_sum, 100.0f);
+                        }
                     }
                     vox.weight = w_new;
                 }
@@ -652,6 +848,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
         return d;
     };
 
+    constexpr float kMinExtractVoxelWeight = 0.50f;
     auto get_voxel = [&](int gx, int gy, int gz) -> const Voxel* {
         const int bx = floor_div(gx, res);
         const int by = floor_div(gy, res);
@@ -662,7 +859,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
         const int ly = gy - by * res;
         const int lz = gz - bz * res;
         const Voxel& v = it->second[static_cast<size_t>((lz * res + ly) * res + lx)];
-        return (v.weight > 0.0f) ? &v : nullptr;
+        return (v.weight >= kMinExtractVoxelWeight) ? &v : nullptr;
     };
 
     struct DualCellAccum {
@@ -695,7 +892,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
             for (int vy = 0; vy < res; ++vy) {
                 for (int vx = 0; vx < res; ++vx) {
                     const Voxel& v0 = voxels[static_cast<size_t>((vz * res + vy) * res + vx)];
-                    if (v0.weight <= 0.0f) continue;
+                    if (v0.weight < kMinExtractVoxelWeight) continue;
 
                     const int gx = base_gx + vx;
                     const int gy = base_gy + vy;
@@ -725,8 +922,15 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                                 (ngy + 0.5) * voxel_length_,
                                 (ngz + 0.5) * voxel_length_);
                             const Eigen::Vector3d crossing_pos = p0 + mu * (p1 - p0);
-                            const Eigen::Vector3d crossing_col =
-                                (v0.color + static_cast<float>(mu) * (v1.color - v0.color)).cast<double>();
+                            Eigen::Vector3d crossing_col;
+                            if (v0.color_weight > 0.0f && v1.color_weight > 0.0f) {
+                                crossing_col =
+                                    (v0.color + static_cast<float>(mu) * (v1.color - v0.color)).cast<double>();
+                            } else if (v0.color_weight > 0.0f) {
+                                crossing_col = v0.color.cast<double>();
+                            } else {
+                                crossing_col = v1.color.cast<double>();
+                            }
 
                             CrossingQuad quad;
                             quad.flip_winding = (v0.tsdf >= 0.0f);
@@ -975,11 +1179,17 @@ bool WriteTriangleMesh(
     std::vector<float> col_buf;
     if (has_colors) {
         col_buf.resize(n_verts * 3);
+        auto srgb_to_linear = [](float c) -> float {
+            c = std::clamp(c, 0.0f, 1.0f);
+            return (c <= 0.04045f)
+                       ? (c / 12.92f)
+                       : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        };
         for (size_t i = 0; i < n_verts; ++i) {
             Eigen::Vector3f c = mesh.vertex_colors_[i].cast<float>();
-            col_buf[i * 3 + 0] = std::clamp(c.x(), 0.0f, 1.0f);
-            col_buf[i * 3 + 1] = std::clamp(c.y(), 0.0f, 1.0f);
-            col_buf[i * 3 + 2] = std::clamp(c.z(), 0.0f, 1.0f);
+            col_buf[i * 3 + 0] = srgb_to_linear(c.x());
+            col_buf[i * 3 + 1] = srgb_to_linear(c.y());
+            col_buf[i * 3 + 2] = srgb_to_linear(c.z());
         }
     }
 
@@ -1044,7 +1254,7 @@ bool WriteTriangleMesh(
         "{\"asset\":{\"version\":\"2.0\",\"generator\":\"PocketScan\"},"
         "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
         "\"nodes\":[{\"mesh\":0}],"
-        "\"materials\":[{\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":[1.0,1.0,1.0,1.0],\"metallicFactor\":0.05,\"roughnessFactor\":0.65}}],"
+        "\"materials\":[{\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":[1.0,1.0,1.0,1.0],\"metallicFactor\":0.0,\"roughnessFactor\":0.85}}],"
         "\"meshes\":[{\"primitives\":[{\"attributes\":{" + attrs_json + "},\"indices\":" + std::to_string(indices_accessor_idx) + ",\"material\":0}]}],"
         "\"buffers\":[{\"byteLength\":" + std::to_string(bin_bytes) + "}],"
         "\"bufferViews\":[" + views_json + "],"

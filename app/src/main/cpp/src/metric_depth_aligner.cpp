@@ -1,5 +1,16 @@
 #include "metric_depth_aligner.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanAligner", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanAligner", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketScanAligner", __VA_ARGS__)
+#else
+#define LOGI(...)
+#define LOGW(...)
+#define LOGE(...)
+#endif
+
 #include <Eigen/Cholesky>
 #include <algorithm>
 #include <cmath>
@@ -14,7 +25,35 @@ void MetricDepthAligner::Reset() {
     prev_s_ = 1.0f;
     prev_t_ = 0.0f;
     consecutive_prior_fallbacks_ = 0;
+    consecutive_scale_jump_rejects_ = 0;
     scale_history_.clear();
+
+    std::lock_guard<std::mutex> lock(ref_mutex_);
+    has_ref_keyframe_ = false;
+    ref_T_wc_ = Eigen::Matrix4f::Identity();
+    ref_K_ = {};
+    ref_depth_m_.clear();
+}
+
+void MetricDepthAligner::UpdateReferenceKeyframePose(
+    const Eigen::Matrix4f& T_wc,
+    float affine_a,
+    float affine_b) {
+    std::lock_guard<std::mutex> lock(ref_mutex_);
+    if (!has_ref_keyframe_) {
+        return;
+    }
+    ref_T_wc_ = T_wc;
+    if (std::abs(affine_a - 1.0f) > 1e-4f || std::abs(affine_b) > 1e-4f) {
+        for (float& z : ref_depth_m_) {
+            if (z >= kMinValidDepthM && z <= kMaxRecoveredDepthM) {
+                const float d_new = affine_a * (1.0f / z) + affine_b;
+                z = (d_new > kMinRecoveredInvDepthM)
+                        ? std::clamp(1.0f / d_new, kMinValidDepthM, kMaxRecoveredDepthM)
+                        : 0.0f;
+            }
+        }
+    }
 }
 
 float MetricDepthAligner::GetRunningMedianScale() const {
@@ -88,18 +127,21 @@ std::vector<Correspondence> MetricDepthAligner::BuildCorrespondences(
     const Eigen::Vector3f t_cw = -R_cw * t_wc;
 
     // 1. Project ARCore 3D world feature points into current CV camera frame
+    int rej_conf = 0, rej_depth = 0, rej_bounds = 0;
     for (const auto& pt_w : world_points) {
         const float confidence = pt_w.w();
         if (confidence < kMinPointConfidence ||
             !std::isfinite(pt_w.x()) ||
             !std::isfinite(pt_w.y()) ||
             !std::isfinite(pt_w.z())) {
+            ++rej_conf;
             continue;
         }
 
         const Eigen::Vector3f p_c = R_cw * pt_w.head<3>() + t_cw;
         const float z_c = p_c.z();
         if (z_c < kMinValidDepthM || z_c > kMaxValidDepthM) {
+            ++rej_depth;
             continue;
         }
 
@@ -112,7 +154,15 @@ std::vector<Correspondence> MetricDepthAligner::BuildCorrespondences(
             if (std::isfinite(d_pred) && d_pred > 1e-6f) {
                 corrs.push_back({d_pred, 1.0f / z_c, confidence});
             }
+        } else {
+            ++rej_bounds;
         }
+    }
+
+    if (corrs.empty() && !world_points.empty()) {
+        LOGW("BuildCorrespondences: %zu world_points -> 0 corrs (rej_conf=%d, rej_depth=%d, rej_bounds=%d, K={fx=%.1f, fy=%.1f, cx=%.1f, cy=%.1f, %dx%d})",
+             world_points.size(), rej_conf, rej_depth, rej_bounds,
+             scaled_K.fx, scaled_K.fy, scaled_K.cx, scaled_K.cy, width, height);
     }
 
     // 2. Append strided 16x16 high-confidence (>= 200/255) ArRawDepth 16-bit anchors
@@ -222,51 +272,139 @@ ScaleShiftResult MetricDepthAligner::SolveScaleAndShift(
         return {1.0f, 0.0f, false, corrs.size()};
     }
 
-    // 1. 2-Point RANSAC warm-start to resist >= 25% gross outliers
-    auto [s, t] = ComputeRansacWarmStart(corrs, has_prior_, prev_s_, prev_t_);
-
-    // 2. 5-Iteration 2x2 Weighted IRLS with Huber Loss (delta = 0.15 m^-1)
-    for (int iter = 0; iter < kIrlsIterations; ++iter) {
-        Eigen::Matrix2f A = Eigen::Matrix2f::Zero();
-        Eigen::Vector2f b = Eigen::Vector2f::Zero();
-
+    // Check for degenerate zero-variance disparity before 2-DOF IRLS when no temporal prior exists
+    if (!has_prior_) {
+        float d_min = std::numeric_limits<float>::infinity();
+        float d_max = -std::numeric_limits<float>::infinity();
         for (const auto& c : corrs) {
-            float w = c.weight;
-            const float residual = std::abs(s * c.d_pred + t - c.d_metric);
-            if (residual > 3.0f * kHuberDeltaInvM) {
-                // Gross outlier beyond 3*delta from RANSAC/IRLS consensus
-                const float ratio = kHuberDeltaInvM / residual;
-                w *= ratio * ratio * ratio;
-            } else if (residual > kHuberDeltaInvM) {
-                w *= (kHuberDeltaInvM / residual);
+            d_min = std::min(d_min, c.d_pred);
+            d_max = std::max(d_max, c.d_pred);
+        }
+        if ((d_max - d_min) < 1e-5f) {
+            // 1 equation, 2 unknowns: fit pure scale (t = 0) instead of unstable rank-1 LDLT
+            double num = 0.0;
+            double den = 0.0;
+            for (const auto& c : corrs) {
+                const double w = static_cast<double>(c.weight);
+                const double dp = static_cast<double>(c.d_pred);
+                num += w * dp * static_cast<double>(c.d_metric);
+                den += w * dp * dp;
             }
-
-            A(0, 0) += w * c.d_pred * c.d_pred;
-            A(0, 1) += w * c.d_pred;
-            A(1, 0) += w * c.d_pred;
-            A(1, 1) += w;
-
-            b(0) += w * c.d_pred * c.d_metric;
-            b(1) += w * c.d_metric;
+            const float s_only = (den > 1e-12) ? static_cast<float>(num / den) : 0.0f;
+            if (!std::isfinite(s_only) || s_only <= kMinPhysicalScale) {
+                return {s_only, 0.0f, false, corrs.size()};
+            }
+            prev_s_ = s_only;
+            prev_t_ = 0.0f;
+            has_prior_ = true;
+            consecutive_prior_fallbacks_ = 0;
+            scale_history_.push_back(s_only);
+            return {s_only, 0.0f, true, corrs.size()};
         }
-
-        // Weak temporal regularization (lambda_temp = 0.5) when a valid prior exists
-        if (has_prior_) {
-            A(0, 0) += kTemporalRegLambda;
-            A(1, 1) += kTemporalRegLambda;
-            b(0) += kTemporalRegLambda * prev_s_;
-            b(1) += kTemporalRegLambda * prev_t_;
-        }
-
-        const Eigen::Vector2f sol = A.ldlt().solve(b);
-        s = sol(0);
-        t = sol(1);
     }
 
-    // 3. Validate physical scale constraints:
+    // 1. Compute weighted disparity mean and spread for scale-invariant standardized IRLS
+    double sum_w0 = 0.0;
+    double sum_wd = 0.0;
+    for (const auto& c : corrs) {
+        const double w = std::max(0.0, static_cast<double>(c.weight));
+        sum_w0 += w;
+        sum_wd += w * static_cast<double>(c.d_pred);
+    }
+    if (sum_w0 <= 1e-12) {
+        return {1.0f, 0.0f, false, corrs.size()};
+    }
+    const double mu_d = sum_wd / sum_w0;
+    double sum_wvar = 0.0;
+    for (const auto& c : corrs) {
+        const double w = std::max(0.0, static_cast<double>(c.weight));
+        const double dd = static_cast<double>(c.d_pred) - mu_d;
+        sum_wvar += w * dd * dd;
+    }
+    double sigma_d = std::sqrt(std::max(0.0, sum_wvar / sum_w0));
+    const double min_sigma = 1e-3 * std::max(1.0, std::abs(mu_d));
+    if (sigma_d < min_sigma) {
+        sigma_d = min_sigma;
+    }
+
+    // 2. 2-Point RANSAC warm-start to resist >= 25% gross outliers
+    auto [s, t] = ComputeRansacWarmStart(corrs, has_prior_, prev_s_, prev_t_);
+    double alpha = static_cast<double>(s) * sigma_d;
+    double beta = static_cast<double>(s) * mu_d + static_cast<double>(t);
+    const double alpha_prev = static_cast<double>(prev_s_) * sigma_d;
+    const double beta_prev = static_cast<double>(prev_s_) * mu_d + static_cast<double>(prev_t_);
+
+    // 3. 5-Iteration 2x2 Weighted IRLS with Huber Loss (delta = 0.15 m^-1) in
+    //    standardized disparity coordinates u = (d_pred - mu_d) / sigma_d (double precision).
+    //    This makes temporal regularization strictly invariant to model disparity scale
+    //    (e.g. MiDaS ~500 vs Depth Anything V2 ~2.5) and numerically well-conditioned.
+    const double lambda_alpha = 3.0 * static_cast<double>(kTemporalRegLambda);
+    const double lambda_beta = 0.5 * static_cast<double>(kTemporalRegLambda);
+    for (int iter = 0; iter < kIrlsIterations; ++iter) {
+        Eigen::Matrix2d A = Eigen::Matrix2d::Zero();
+        Eigen::Vector2d b = Eigen::Vector2d::Zero();
+
+        for (const auto& c : corrs) {
+            const double u = (static_cast<double>(c.d_pred) - mu_d) / sigma_d;
+            const double d_m = static_cast<double>(c.d_metric);
+            double w = std::max(0.0, static_cast<double>(c.weight));
+            const double residual = std::abs(alpha * u + beta - d_m);
+            if (residual > 3.0 * static_cast<double>(kHuberDeltaInvM)) {
+                // Gross outlier beyond 3*delta from RANSAC/IRLS consensus
+                const double ratio = static_cast<double>(kHuberDeltaInvM) / residual;
+                w *= ratio * ratio * ratio;
+            } else if (residual > static_cast<double>(kHuberDeltaInvM)) {
+                w *= (static_cast<double>(kHuberDeltaInvM) / residual);
+            }
+
+            A(0, 0) += w * u * u;
+            A(0, 1) += w * u;
+            A(1, 0) += w * u;
+            A(1, 1) += w;
+
+            b(0) += w * u * d_m;
+            b(1) += w * d_m;
+        }
+
+        // Scale-invariant temporal regularization in inverse-depth (m^-1) units
+        if (has_prior_) {
+            A(0, 0) += lambda_alpha;
+            A(1, 1) += lambda_beta;
+            b(0) += lambda_alpha * alpha_prev;
+            b(1) += lambda_beta * beta_prev;
+        } else {
+            A(0, 0) += 1e-9;
+            A(1, 1) += 1e-9;
+        }
+
+        const Eigen::Vector2d sol = A.ldlt().solve(b);
+        alpha = sol(0);
+        beta = sol(1);
+    }
+
+    const double s_d = alpha / sigma_d;
+    const double t_d = beta - s_d * mu_d;
+    s = static_cast<float>(s_d);
+    t = static_cast<float>(t_d);
+
+    // 4. Validate physical scale constraints and consensus inlier quality:
     //    - Reject if s <= 1e-5 or non-finite
+    //    - Reject if weighted inlier fraction is below threshold (corrupted/uncorrelated depth)
     //    - Reject if s jumps by > 2.5x relative to the running median scale
     if (!std::isfinite(s) || !std::isfinite(t) || s <= kMinPhysicalScale) {
+        return {s, t, false, corrs.size()};
+    }
+
+    double inlier_w = 0.0;
+    const double inlier_tol = 3.0 * static_cast<double>(kHuberDeltaInvM);
+    for (const auto& c : corrs) {
+        const double res = std::abs(s_d * static_cast<double>(c.d_pred) + t_d - static_cast<double>(c.d_metric));
+        if (res <= inlier_tol) {
+            inlier_w += std::max(0.0, static_cast<double>(c.weight));
+        }
+    }
+    const double inlier_frac = inlier_w / sum_w0;
+    if (inlier_frac < static_cast<double>(kMinInlierWeightFraction)) {
         return {s, t, false, corrs.size()};
     }
 
@@ -274,7 +412,21 @@ ScaleShiftResult MetricDepthAligner::SolveScaleAndShift(
         const float median_s = GetRunningMedianScale();
         if (median_s > kMinPhysicalScale) {
             if (s > kMaxScaleJumpRatio * median_s || s < (median_s / kMaxScaleJumpRatio)) {
-                return {s, t, false, corrs.size()};
+                const bool high_consensus = (corrs.size() >= 25 && inlier_frac >= 0.70);
+                if (high_consensus) {
+                    // Strong self-consistent metric anchor consensus: adapt history instead of locking out
+                    scale_history_.clear();
+                    consecutive_scale_jump_rejects_ = 0;
+                } else {
+                    ++consecutive_scale_jump_rejects_;
+                    // Recover cleanly after 3 consecutive rejects even if history was poisoned earlier
+                    if (consecutive_scale_jump_rejects_ >= 3) {
+                        scale_history_.clear();
+                        consecutive_scale_jump_rejects_ = 0;
+                    } else {
+                        return {s, t, false, corrs.size()};
+                    }
+                }
             }
         }
     }
@@ -283,7 +435,11 @@ ScaleShiftResult MetricDepthAligner::SolveScaleAndShift(
     prev_t_ = t;
     has_prior_ = true;
     consecutive_prior_fallbacks_ = 0;
+    consecutive_scale_jump_rejects_ = 0;
     scale_history_.push_back(s);
+    if (scale_history_.size() > kScaleHistoryWindow) {
+        scale_history_.erase(scale_history_.begin());
+    }
 
     return {s, t, true, corrs.size()};
 }
@@ -330,25 +486,25 @@ void MetricDepthAligner::ApplySobelSilhouetteMask(
     for (int v = 1; v < height - 1; ++v) {
         for (int u = 1; u < width - 1; ++u) {
             const int idx = v * width + u;
-            if (src[idx] <= 0.0f) {
-                continue;
-            }
-
-            const float z00 = src[(v - 1) * width + (u - 1)];
-            const float z10 = src[(v - 1) * width + u];
-            const float z20 = src[(v - 1) * width + (u + 1)];
-            const float z01 = src[v * width + (u - 1)];
-            const float z21 = src[v * width + (u + 1)];
-            const float z02 = src[(v + 1) * width + (u - 1)];
-            const float z12 = src[(v + 1) * width + u];
-            const float z22 = src[(v + 1) * width + (u + 1)];
-
-            if (z00 <= 0.0f || z10 <= 0.0f || z20 <= 0.0f ||
-                z01 <= 0.0f || z21 <= 0.0f ||
-                z02 <= 0.0f || z12 <= 0.0f || z22 <= 0.0f) {
+            const float center = src[idx];
+            if (center <= 0.0f || !std::isfinite(center)) {
                 depth_map[idx] = 0.0f;
                 continue;
             }
+
+            // Substitute missing/zero neighbors with center depth instead of eroding
+            // valid object boundaries next to pre-masked holes.
+            auto sample_or_center = [center](float z) -> float {
+                return (z > 0.0f && std::isfinite(z)) ? z : center;
+            };
+            const float z00 = sample_or_center(src[(v - 1) * width + (u - 1)]);
+            const float z10 = sample_or_center(src[(v - 1) * width + u]);
+            const float z20 = sample_or_center(src[(v - 1) * width + (u + 1)]);
+            const float z01 = sample_or_center(src[v * width + (u - 1)]);
+            const float z21 = sample_or_center(src[v * width + (u + 1)]);
+            const float z02 = sample_or_center(src[(v + 1) * width + (u - 1)]);
+            const float z12 = sample_or_center(src[(v + 1) * width + u]);
+            const float z22 = sample_or_center(src[(v + 1) * width + (u + 1)]);
 
             // Normalized 3x3 Sobel gradient in meters/pixel
             const float grad_u = 0.125f * ((z20 + 2.0f * z21 + z22) - (z00 + 2.0f * z01 + z02));
@@ -397,9 +553,9 @@ void MetricDepthAligner::ApplyJointBilateralFilter(
 
     constexpr float kInvTwoSigmaDepthSq =
         1.0f / (2.0f * kBilateralSigmaDepthM * kBilateralSigmaDepthM);
-    constexpr float kInvTwoSigmaColorSq =
-        1.0f / (2.0f * kBilateralSigmaColor * kBilateralSigmaColor);
     constexpr float kInv255 = 1.0f / 255.0f;
+    constexpr float kInvTwoSigmaColorSqNorm =
+        (1.0f / (2.0f * kBilateralSigmaColor * kBilateralSigmaColor)) * kInv255 * kInv255;
 
 #pragma omp parallel for schedule(static)
     for (int v = 0; v < height; ++v) {
@@ -411,14 +567,14 @@ void MetricDepthAligner::ApplyJointBilateralFilter(
                 continue;
             }
 
-            float r0 = 0.0f;
-            float g0 = 0.0f;
-            float b0 = 0.0f;
+            int r0_i = 0;
+            int g0_i = 0;
+            int b0_i = 0;
             if (guide_rgb != nullptr) {
                 const uint8_t* rgb_c = guide_rgb + center_idx * 3;
-                r0 = static_cast<float>(rgb_c[0]) * kInv255;
-                g0 = static_cast<float>(rgb_c[1]) * kInv255;
-                b0 = static_cast<float>(rgb_c[2]) * kInv255;
+                r0_i = static_cast<int>(rgb_c[0]);
+                g0_i = static_cast<int>(rgb_c[1]);
+                b0_i = static_cast<int>(rgb_c[2]);
             }
 
             float weighted_sum = 0.0f;
@@ -446,11 +602,11 @@ void MetricDepthAligner::ApplyJointBilateralFilter(
 
                     if (guide_rgb != nullptr) {
                         const uint8_t* rgb_n = guide_rgb + n_idx * 3;
-                        const float dr = static_cast<float>(rgb_n[0]) * kInv255 - r0;
-                        const float dg = static_cast<float>(rgb_n[1]) * kInv255 - g0;
-                        const float db = static_cast<float>(rgb_n[2]) * kInv255 - b0;
-                        const float color_dist_sq = dr * dr + dg * dg + db * db;
-                        exp_arg -= color_dist_sq * kInvTwoSigmaColorSq;
+                        const int dr = static_cast<int>(rgb_n[0]) - r0_i;
+                        const int dg = static_cast<int>(rgb_n[1]) - g0_i;
+                        const int db = static_cast<int>(rgb_n[2]) - b0_i;
+                        const float color_dist_sq = static_cast<float>(dr * dr + dg * dg + db * db);
+                        exp_arg -= color_dist_sq * kInvTwoSigmaColorSqNorm;
                     }
 
                     if (exp_arg < -9.0f) {
@@ -502,7 +658,7 @@ ScaleShiftResult MetricDepthAligner::AlignDisparityToMetricDepth(
         return {1.0f, 0.0f, false, 0};
     }
 
-    const std::vector<Correspondence> corrs = BuildCorrespondences(
+    std::vector<Correspondence> corrs = BuildCorrespondences(
         pred_disparity,
         width,
         height,
@@ -513,8 +669,63 @@ ScaleShiftResult MetricDepthAligner::AlignDisparityToMetricDepth(
         raw_depth_conf,
         raw_depth_w,
         raw_depth_h);
+    const size_t arcore_corr_count = corrs.size();
 
-    const ScaleShiftResult res = SolveScaleAndShift(corrs);
+    // Only propagate dense metric depth from the previous keyframe as a fallback when
+    // ARCore provides fewer than kMinCorrespondences real anchors; chaining prev-KF
+    // fits on top of dense real anchors causes errors-in-variables slope collapse.
+    if (arcore_corr_count < kMinCorrespondences) {
+        std::lock_guard<std::mutex> lock(ref_mutex_);
+        if (has_ref_keyframe_ &&
+            ref_K_.width > 2 && ref_K_.height > 2 &&
+            ref_K_.fx > 0.0f && ref_K_.fy > 0.0f &&
+            scaled_K.fx > 0.0f && scaled_K.fy > 0.0f &&
+            ref_depth_m_.size() == static_cast<size_t>(ref_K_.width) * static_cast<size_t>(ref_K_.height)) {
+            const Eigen::Matrix3f R_wc = T_wc.block<3, 3>(0, 0);
+            const Eigen::Vector3f t_wc = T_wc.block<3, 1>(0, 3);
+            const Eigen::Matrix3f R_cw = R_wc.transpose();
+            const Eigen::Vector3f t_cw = -R_cw * t_wc;
+
+            const Eigen::Matrix3f R_rel = R_cw * ref_T_wc_.block<3, 3>(0, 0);
+            const Eigen::Vector3f t_rel = R_cw * ref_T_wc_.block<3, 1>(0, 3) + t_cw;
+
+            const int step_x = std::max(1, ref_K_.width / 12);
+            const int step_y = std::max(1, ref_K_.height / 8);
+            size_t added = 0;
+            constexpr size_t kMaxPropagatedCorrs = 64;
+            constexpr float kFallbackWeight = 0.25f;
+
+            for (int r = step_y / 2; r < ref_K_.height && added < kMaxPropagatedCorrs; r += step_y) {
+                for (int c = step_x / 2; c < ref_K_.width && added < kMaxPropagatedCorrs; c += step_x) {
+                    const float z_ref = ref_depth_m_[static_cast<size_t>(r) * static_cast<size_t>(ref_K_.width) + static_cast<size_t>(c)];
+                    if (!std::isfinite(z_ref) || z_ref < kMinValidDepthM || z_ref > kMaxValidDepthM) {
+                        continue;
+                    }
+                    const Eigen::Vector3f p_ref(
+                        (static_cast<float>(c) - ref_K_.cx) * z_ref / ref_K_.fx,
+                        (static_cast<float>(r) - ref_K_.cy) * z_ref / ref_K_.fy,
+                        z_ref);
+                    const Eigen::Vector3f p_curr = R_rel * p_ref + t_rel;
+                    if (p_curr.z() < kMinValidDepthM || p_curr.z() > kMaxValidDepthM) {
+                        continue;
+                    }
+                    const float u = (scaled_K.fx * p_curr.x() / p_curr.z()) + scaled_K.cx;
+                    const float v = (scaled_K.fy * p_curr.y() / p_curr.z()) + scaled_K.cy;
+                    if (u >= 1.0f && u < static_cast<float>(width - 2) &&
+                        v >= 1.0f && v < static_cast<float>(height - 2)) {
+                        const float d_pred = BilinearSample(pred_disparity, width, height, u, v);
+                        if (std::isfinite(d_pred) && d_pred > 1e-6f) {
+                            corrs.push_back({d_pred, 1.0f / p_curr.z(), kFallbackWeight});
+                            ++added;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ScaleShiftResult res = SolveScaleAndShift(corrs);
+    res.arcore_correspondences = arcore_corr_count;
     if (!res.valid) {
         std::fill(
             out_metric_depth,
@@ -531,6 +742,16 @@ ScaleShiftResult MetricDepthAligner::AlignDisparityToMetricDepth(
         res.shift,
         out_metric_depth,
         guide_rgb);
+
+    {
+        std::lock_guard<std::mutex> lock(ref_mutex_);
+        has_ref_keyframe_ = true;
+        ref_T_wc_ = T_wc;
+        ref_K_ = scaled_K;
+        ref_depth_m_.assign(
+            out_metric_depth,
+            out_metric_depth + static_cast<size_t>(width) * static_cast<size_t>(height));
+    }
 
     return res;
 }

@@ -197,6 +197,8 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
     struct RefCameraData {
         Eigen::Matrix3f R_cw;
         Eigen::Vector3f t_cw;
+        Eigen::Matrix3f R_wc;
+        Eigen::Vector3f t_wc;
         Intrinsics K;
         const float* depth_ptr = nullptr;
     };
@@ -216,6 +218,8 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
             refs.push_back({
                 T_cw_ref.block<3, 3>(0, 0),
                 T_cw_ref.block<3, 1>(0, 3),
+                ref_kf.T_wc.block<3, 3>(0, 0),
+                ref_kf.T_wc.block<3, 1>(0, 3),
                 ref_kf.depth_intrinsics,
                 ref_kf.metric_depth_m.data()
             });
@@ -226,6 +230,14 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
     const Eigen::Vector3f t_wc = T_wc.block<3, 1>(0, 3);
     const float inv_fx = 1.0f / K.fx;
     const float inv_fy = 1.0f / K.fy;
+    const Eigen::Matrix3f R_cw = R_wc.transpose();
+    const Eigen::Vector3f t_cw = -R_cw * t_wc;
+    // Max pixel distance (in the current image) between pixel (u, v) and the reprojection
+    // of the reference surface point for a "behind the reference surface" observation to
+    // count as a genuine conflict rather than an occlusion (scaled from a 256 px base).
+    const float occlusion_px_thresh =
+        std::max(1.5f, 2.0f * static_cast<float>(width) / 256.0f);
+    const float occlusion_px_thresh_sq = occlusion_px_thresh * occlusion_px_thresh;
 
     size_t consistency_rejected = 0;
     size_t roi_accepted = 0;
@@ -257,7 +269,8 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
 
             // 4. Multi-View Geometric Consistency Check against sliding window (k-1, k-2)
             bool is_consistent = true;
-            for (const auto& ref : refs) {
+            if (enable_consistency_check && !refs.empty()) {
+                for (const auto& ref : refs) {
                 const Eigen::Vector3f X_c_ref = ref.R_cw * X_w + ref.t_cw;
                 const float z_proj = X_c_ref.z();
                 if (z_proj <= 0.05f) {
@@ -277,11 +290,35 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
                     continue;
                 }
 
-                const float rel_diff = std::abs(z_proj - d_ref) / d_ref;
-                if (rel_diff > max_rel_depth_diff) {
+                const float rel_diff = (z_proj - d_ref) / d_ref;
+                if (rel_diff < -max_rel_depth_diff) {
+                    // X_w lies in front of the surface the reference camera observed:
+                    // a free-space violation, which occlusion cannot explain.
                     is_consistent = false;
                     break;
                 }
+                if (rel_diff > max_rel_depth_diff) {
+                    // X_w lies behind the reference surface. That is either a depth
+                    // error or a surface that was simply occluded in the reference view
+                    // (e.g. table revealed past an object's silhouette while orbiting).
+                    // Disambiguate by reprojecting the reference surface point into the
+                    // current view: only if it lands on this same pixel does the current
+                    // camera "see through" an observed surface.
+                    const Eigen::Vector3f p_ref_c(
+                        (u_ref - ref.K.cx) * d_ref / ref.K.fx,
+                        (v_ref - ref.K.cy) * d_ref / ref.K.fy,
+                        d_ref);
+                    const Eigen::Vector3f p_cur_c = R_cw * (ref.R_wc * p_ref_c + ref.t_wc) + t_cw;
+                    if (p_cur_c.z() > 0.05f) {
+                        const float du = (K.fx * p_cur_c.x() / p_cur_c.z() + K.cx) - static_cast<float>(u);
+                        const float dv = (K.fy * p_cur_c.y() / p_cur_c.z() + K.cy) - static_cast<float>(v);
+                        if (du * du + dv * dv <= occlusion_px_thresh_sq) {
+                            is_consistent = false;
+                            break;
+                        }
+                    }
+                }
+            }
             }
 
             if (!is_consistent) {
@@ -452,13 +489,14 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
         mesh->ClusterConnectedTriangles();
 
     if (!cluster_n_triangles.empty()) {
-        const size_t largest_cluster_idx = static_cast<size_t>(std::distance(
-            cluster_n_triangles.begin(),
-            std::max_element(cluster_n_triangles.begin(), cluster_n_triangles.end())));
+        const size_t max_tri = *std::max_element(cluster_n_triangles.begin(), cluster_n_triangles.end());
+        // Remove tiny floating debris (< 10% of largest cluster AND < 150 triangles)
+        const size_t min_cluster_triangles = std::max<size_t>(50, max_tri / 10);
 
         std::vector<size_t> triangles_to_remove;
         for (size_t i = 0; i < cluster_indices.size(); ++i) {
-            if (static_cast<size_t>(cluster_indices[i]) != largest_cluster_idx) {
+            const size_t cluster_id = static_cast<size_t>(cluster_indices[i]);
+            if (cluster_n_triangles[cluster_id] < min_cluster_triangles) {
                 triangles_to_remove.push_back(i);
             }
         }
@@ -506,61 +544,17 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
     const std::string& output_glb_path,
     const std::string& output_obj_path,
     size_t max_triangles) {
-    std::lock_guard<std::mutex> lock(volume_mutex_);
-    if (!volume_) {
-        return {false, 0, 0, "TSDF volume is not initialized"};
+    {
+        std::lock_guard<std::mutex> lock(volume_mutex_);
+        if (!volume_) {
+            return {false, 0, 0, "TSDF volume is not initialized"};
+        }
     }
-
-    // 1. Extract raw triangle mesh via Marching Cubes
-    auto mesh = volume_->ExtractTriangleMesh();
+    // 1. Extract raw triangle mesh via Surface Nets & run unified cleanup
+    auto mesh = ExtractPostProcessedMesh(max_triangles);
     if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
         return {false, 0, 0, "Empty TSDF volume"};
     }
-
-    // 2. Stage 1 — Topology Cleanup
-    mesh->RemoveDuplicatedVertices();
-    mesh->RemoveDegenerateTriangles();
-    mesh->RemoveUnreferencedVertices();
-    if (mesh->vertices_.empty() || mesh->triangles_.empty()) {
-        return {false, 0, 0, "Mesh became empty after topology cleanup"};
-    }
-
-    // 3. Stage 2 — Connected-Component Floating Island Removal
-    auto [cluster_indices, cluster_n_triangles, cluster_area] =
-        mesh->ClusterConnectedTriangles();
-
-    if (!cluster_n_triangles.empty()) {
-        const size_t largest_cluster_idx = static_cast<size_t>(std::distance(
-            cluster_n_triangles.begin(),
-            std::max_element(cluster_n_triangles.begin(), cluster_n_triangles.end())));
-
-        std::vector<size_t> triangles_to_remove;
-        for (size_t i = 0; i < cluster_indices.size(); ++i) {
-            if (static_cast<size_t>(cluster_indices[i]) != largest_cluster_idx) {
-                triangles_to_remove.push_back(i);
-            }
-        }
-        if (!triangles_to_remove.empty()) {
-            mesh->RemoveTrianglesByIndex(triangles_to_remove);
-            mesh->RemoveUnreferencedVertices();
-        }
-    }
-    if (mesh->vertices_.empty() || mesh->triangles_.empty()) {
-        return {false, 0, 0, "Mesh became empty after connected-component filtering"};
-    }
-
-    // 4. Stage 3 — Volume-Preserving Taubin Smoothing
-    mesh = mesh->FilterSmoothTaubin(
-        /*number_of_iterations=*/kDefaultTaubinIterations,
-        /*lambda=*/kDefaultTaubinLambda,
-        /*mu=*/kDefaultTaubinMu);
-
-    // 5. Stage 4 — Quadric Decimation & Normal Computation
-    if (max_triangles > 0 && mesh->triangles_.size() > max_triangles) {
-        mesh = mesh->SimplifyQuadricDecimation(
-            /*target_number_of_triangles=*/static_cast<int>(max_triangles));
-    }
-    mesh->ComputeVertexNormals();
 
     // 6. Export .glb and .obj files if non-empty paths are supplied
     auto ensure_parent_dir = [](const std::string& file_path) {

@@ -150,6 +150,7 @@ private:
     struct Voxel {
         float tsdf = 0.0f;
         float weight = 0.0f;
+        float color_weight = 0.0f;
         Eigen::Vector3f color = Eigen::Vector3f::Zero();
     };
 

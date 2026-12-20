@@ -285,6 +285,9 @@ void ArCoreTracker::ResetKeyframeState() {
     prev_frame_timestamp_ns_ = 0;
     prev_frame_T_wc_ = Eigen::Matrix4f::Identity();
     last_angular_velocity_rad_s_ = 0.0f;
+    last_linear_velocity_m_s_ = 0.0f;
+    last_sharpness_score_ = 0.0f;
+    running_sharpness_baseline_ = 0.0f;
 
     has_previous_keyframe_ = false;
     last_keyframe_T_wc_ = Eigen::Matrix4f::Identity();
@@ -293,6 +296,15 @@ void ArCoreTracker::ResetKeyframeState() {
     was_tracking_paused_ = false;
     T_reloc_world_ = Eigen::Matrix4f::Identity();
     last_valid_feature_points_ = 0;
+
+    std::lock_guard<std::mutex> lock(telemetry_mutex_);
+    has_initial_pos_ = false;
+    current_camera_pos_.setZero();
+    current_pos_transition_.setZero();
+    current_trans_distance_ = 0.0f;
+    latest_point_cloud_.clear();
+    has_camera_vp_matrix_ = false;
+    camera_vp_matrix_ = Eigen::Matrix4f::Identity();
 }
 
 Eigen::Matrix4f ArCoreTracker::ConvertGlPoseToCvPose(const Eigen::Matrix4f& T_wc_gl) {
@@ -329,6 +341,41 @@ void ArCoreTracker::GetCameraTextureUvs(float* out_uvs) const noexcept {
     }
 }
 
+void ArCoreTracker::GetCpuImageTextureUvs(float* out_uvs) const noexcept {
+    if (out_uvs != nullptr) {
+        std::lock_guard<std::mutex> lock(telemetry_mutex_);
+        std::memcpy(out_uvs, cpu_image_uvs_, sizeof(float) * 8);
+    }
+}
+
+bool ArCoreTracker::GetCameraViewProjectionMatrix(float* out_16_floats) const noexcept {
+    if (out_16_floats == nullptr) return false;
+    std::lock_guard<std::mutex> lock(telemetry_mutex_);
+    if (!has_camera_vp_matrix_) return false;
+    std::memcpy(out_16_floats, camera_vp_matrix_.data(), sizeof(float) * 16);
+    return true;
+}
+
+std::vector<Eigen::Vector4f> ArCoreTracker::GetLatestPointCloud() const {
+    std::lock_guard<std::mutex> lock(telemetry_mutex_);
+    return latest_point_cloud_;
+}
+
+Eigen::Vector3f ArCoreTracker::GetCurrentPosition() const noexcept {
+    std::lock_guard<std::mutex> lock(telemetry_mutex_);
+    return current_camera_pos_;
+}
+
+Eigen::Vector3f ArCoreTracker::GetPositionTransition() const noexcept {
+    std::lock_guard<std::mutex> lock(telemetry_mutex_);
+    return current_pos_transition_;
+}
+
+float ArCoreTracker::GetPositionTransitionDistance() const noexcept {
+    std::lock_guard<std::mutex> lock(telemetry_mutex_);
+    return current_trans_distance_;
+}
+
 Eigen::Matrix4f ArCoreTracker::ComputeAnchorRelocalizationDelta(
     const Eigen::Matrix4f& T_wa_initial,
     const Eigen::Matrix4f& T_wa_current) {
@@ -361,16 +408,98 @@ bool ArCoreTracker::ShouldSelectKeyframe(const Eigen::Matrix4f& T_wc_curr) const
     return angle_rad > kMinRotationDeltaRad;
 }
 
+float ArCoreTracker::ComputeLuminanceSharpnessScore(
+    const uint8_t* y_ptr,
+    int width,
+    int height,
+    int y_row_stride) {
+    if (y_ptr == nullptr || width < 8 || height < 8) {
+        return -1.0f;
+    }
+    const int stride = (y_row_stride >= width) ? y_row_stride : width;
+    // Scale Laplacian offset with resolution (~2 px at 1080p, 1 px at <=480p) so sensor
+    // noise does not dominate high-res captures while motion blur attenuates sharply.
+    const int d = std::max(1, std::min(width, height) / 480);
+    const int step = std::max(1, std::min(width, height) / 120);
+    if (width <= 2 * d || height <= 2 * d) {
+        return -1.0f;
+    }
+
+    double sum = 0.0;
+    double sum_sq = 0.0;
+    size_t count = 0;
+    for (int r = d; r < height - d; r += step) {
+        const uint8_t* row_c = y_ptr + static_cast<size_t>(r) * static_cast<size_t>(stride);
+        const uint8_t* row_u = y_ptr + static_cast<size_t>(r - d) * static_cast<size_t>(stride);
+        const uint8_t* row_d = y_ptr + static_cast<size_t>(r + d) * static_cast<size_t>(stride);
+        for (int c = d; c < width - d; c += step) {
+            const int lap =
+                static_cast<int>(row_u[c]) +
+                static_cast<int>(row_d[c]) +
+                static_cast<int>(row_c[c - d]) +
+                static_cast<int>(row_c[c + d]) -
+                4 * static_cast<int>(row_c[c]);
+            const double lf = static_cast<double>(lap);
+            sum += lf;
+            sum_sq += lf * lf;
+            ++count;
+        }
+    }
+    if (count < 16) {
+        return -1.0f;
+    }
+    const double mean = sum / static_cast<double>(count);
+    const double var = std::max(0.0, (sum_sq / static_cast<double>(count)) - mean * mean);
+    return static_cast<float>(var);
+}
+
+bool ArCoreTracker::EvaluateAndUpdateSharpnessGate(float frame_sharpness) {
+    if (frame_sharpness < 0.0f || !std::isfinite(frame_sharpness)) {
+        return false;
+    }
+    last_sharpness_score_ = frame_sharpness;
+
+    if (running_sharpness_baseline_ <= 0.0f) {
+        running_sharpness_baseline_ = frame_sharpness;
+        return false;
+    }
+
+    bool rejected = false;
+    const bool fast_motion =
+        (last_linear_velocity_m_s_ >= kMotionBlurLinearVelocityThresholdMps) ||
+        (last_angular_velocity_rad_s_ >= kMotionBlurAngularVelocityThresholdRadPs);
+    if (running_sharpness_baseline_ >= kMinTexturedSharpnessBaseline) {
+        const float ratio = frame_sharpness / running_sharpness_baseline_;
+        if ((fast_motion && ratio < kMotionBlurSharpnessRatio) ||
+            (ratio < kSevereBlurSharpnessRatio && (fast_motion || frame_sharpness < 15.0f))) {
+            rejected = true;
+        }
+    }
+
+    // Asymmetric peak-tracking baseline: tracks crisp frames upward quickly, and adapts
+    // downward smoothly during slow/steady motion so smooth object sides do not stall.
+    if (frame_sharpness >= running_sharpness_baseline_) {
+        running_sharpness_baseline_ =
+            0.35f * frame_sharpness + 0.65f * running_sharpness_baseline_;
+    } else if (!rejected && !fast_motion) {
+        running_sharpness_baseline_ =
+            0.15f * frame_sharpness + 0.85f * running_sharpness_baseline_;
+    }
+
+    return rejected;
+}
+
 bool ArCoreTracker::EvaluateKeyframeGates(
     ArTrackingState tracking_state,
     const Eigen::Matrix4f& T_wc_curr,
     int64_t timestamp_ns,
     const std::vector<Eigen::Vector4f>& world_pts,
-    int min_valid_points) {
+    int min_valid_points,
+    float frame_sharpness) {
     last_tracking_state_ = tracking_state;
     last_valid_feature_points_ = CountValidFeaturePoints(world_pts, kMinPointConfidence);
 
-    // Update instantaneous frame-to-frame angular velocity before evaluating gates
+    // Update instantaneous frame-to-frame angular and linear velocity before evaluating gates
     bool blur_rejected = false;
     if (tracking_state == AR_TRACKING_STATE_TRACKING) {
         if (has_previous_frame_ && timestamp_ns > prev_frame_timestamp_ns_) {
@@ -380,20 +509,29 @@ bool ArCoreTracker::EvaluateKeyframeGates(
                 const float dtheta_frame = ComputeRotationAngleRad(
                     prev_frame_T_wc_.block<3, 3>(0, 0),
                     T_wc_curr.block<3, 3>(0, 0));
+                const float dtrans_frame =
+                    (T_wc_curr.block<3, 1>(0, 3) - prev_frame_T_wc_.block<3, 1>(0, 3)).norm();
                 last_angular_velocity_rad_s_ = dtheta_frame / dt_sec;
+                last_linear_velocity_m_s_ = dtrans_frame / dt_sec;
                 if (last_angular_velocity_rad_s_ >= kMaxAngularVelocityRadPerSec) {
                     blur_rejected = true;
                 }
             }
         } else {
             last_angular_velocity_rad_s_ = 0.0f;
+            last_linear_velocity_m_s_ = 0.0f;
         }
         prev_frame_T_wc_ = T_wc_curr;
         prev_frame_timestamp_ns_ = timestamp_ns;
         has_previous_frame_ = true;
+
+        if (frame_sharpness >= 0.0f && EvaluateAndUpdateSharpnessGate(frame_sharpness)) {
+            blur_rejected = true;
+        }
     } else {
         has_previous_frame_ = false;
         last_angular_velocity_rad_s_ = 0.0f;
+        last_linear_velocity_m_s_ = 0.0f;
     }
 
     // Gate 1: Tracking state and sparse 3D feature density
@@ -496,11 +634,37 @@ bool ArCoreTracker::ProcessMockFrame(
         aligned_world_pts.emplace_back(p_w.x(), p_w.y(), p_w.z(), pt.w());
     }
 
+    {
+        std::lock_guard<std::mutex> lock(telemetry_mutex_);
+        latest_point_cloud_ = aligned_world_pts;
+        const Eigen::Vector3f curr_pos = T_wc_cv.block<3, 1>(0, 3);
+        current_camera_pos_ = curr_pos;
+        if (!has_initial_pos_) {
+            has_initial_pos_ = true;
+            initial_camera_pos_ = curr_pos;
+        }
+        if (has_previous_keyframe_) {
+            const Eigen::Vector3f prev_pos = last_keyframe_T_wc_.block<3, 1>(0, 3);
+            current_pos_transition_ = curr_pos - prev_pos;
+        } else {
+            current_pos_transition_ = curr_pos - initial_camera_pos_;
+        }
+        current_trans_distance_ = current_pos_transition_.norm();
+    }
+
+    const float frame_sharpness = ComputeLuminanceSharpnessScore(
+        mock_frame.y_ptr,
+        mock_frame.cpu_intrinsics.width,
+        mock_frame.cpu_intrinsics.height,
+        mock_frame.y_row_stride > 0 ? mock_frame.y_row_stride : mock_frame.cpu_intrinsics.width);
+
     if (!EvaluateKeyframeGates(
             mock_frame.tracking_state,
             T_wc_cv,
             mock_frame.timestamp_ns,
-            aligned_world_pts)) {
+            aligned_world_pts,
+            kMinValidFeaturePoints,
+            frame_sharpness)) {
         return false;
     }
 
@@ -583,6 +747,16 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
         AR_COORDINATES_2D_TEXTURE_NORMALIZED,
         camera_texture_uvs_);
 
+    float temp_cpu_uvs[8] = {0.0f};
+    ArFrame_transformCoordinates2d(
+        session_,
+        frame_,
+        AR_COORDINATES_2D_OPENGL_NORMALIZED_DEVICE_COORDINATES,
+        4,
+        kQuadNdc,
+        AR_COORDINATES_2D_IMAGE_NORMALIZED,
+        temp_cpu_uvs);
+
     int64_t timestamp_ns = 0;
     ArFrame_getTimestamp(session_, frame_, &timestamp_ns);
     if (timestamp_ns <= 0) {
@@ -609,12 +783,19 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
 
     Eigen::Matrix4f T_wc_gl = Eigen::Matrix4f::Identity();
     Intrinsics cpu_intrinsics{};
+    Eigen::Matrix4f camera_view_gl = Eigen::Matrix4f::Identity();
+    Eigen::Matrix4f camera_proj_gl = Eigen::Matrix4f::Identity();
+    bool has_camera_matrices = false;
     if (tracking_state == AR_TRACKING_STATE_TRACKING) {
         ArPose* camera_pose = nullptr;
         ArPose_create(session_, nullptr, &camera_pose);
         ArCamera_getPose(session_, camera, camera_pose);
         ArPose_getMatrix(session_, camera_pose, T_wc_gl.data());
         ArPose_destroy(camera_pose);
+
+        ArCamera_getViewMatrix(session_, camera, camera_view_gl.data());
+        ArCamera_getProjectionMatrix(session_, camera, 0.05f, 50.0f, camera_proj_gl.data());
+        has_camera_matrices = true;
 
         ArCameraIntrinsics* ar_intrinsics = nullptr;
         ArCameraIntrinsics_create(session_, &ar_intrinsics);
@@ -667,12 +848,47 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
     const Eigen::Matrix4f T_wc_gl_aligned = T_reloc_world_ * T_wc_gl;
     const Eigen::Matrix4f T_wc_cv = ConvertGlPoseToCvPose(T_wc_gl_aligned);
 
+    {
+        std::lock_guard<std::mutex> lock(telemetry_mutex_);
+        std::memcpy(cpu_image_uvs_, temp_cpu_uvs, sizeof(float) * 8);
+        latest_point_cloud_ = world_pts;
+        if (has_camera_matrices) {
+            const Eigen::Matrix4f V_aligned = camera_view_gl * T_reloc_world_.inverse();
+            camera_vp_matrix_ = camera_proj_gl * V_aligned;
+            has_camera_vp_matrix_ = true;
+
+            const Eigen::Vector3f curr_pos = T_wc_cv.block<3, 1>(0, 3);
+            current_camera_pos_ = curr_pos;
+            if (!has_initial_pos_) {
+                has_initial_pos_ = true;
+                initial_camera_pos_ = curr_pos;
+            }
+            if (has_previous_keyframe_) {
+                const Eigen::Vector3f prev_pos = last_keyframe_T_wc_.block<3, 1>(0, 3);
+                current_pos_transition_ = curr_pos - prev_pos;
+            } else {
+                current_pos_transition_ = curr_pos - initial_camera_pos_;
+            }
+            current_trans_distance_ = current_pos_transition_.norm();
+        } else {
+            has_camera_vp_matrix_ = false;
+        }
+    }
+
     // 3. Evaluate Keyframe Gatekeeper (Tracking + Feature Density + Anti-Blur + SE(3) Baseline)
     int min_points = 12;
     if (raw_depth_supported_) {
         ArImage* raw_depth_image = nullptr;
         if (ArFrame_acquireRawDepthImage16Bits(session_, frame_, &raw_depth_image) == AR_SUCCESS &&
             raw_depth_image != nullptr) {
+            ArImage* raw_conf_image = nullptr;
+            const uint8_t* cdata = nullptr;
+            int32_t clen = 0;
+            if (ArFrame_acquireRawDepthConfidenceImage(session_, frame_, &raw_conf_image) == AR_SUCCESS &&
+                raw_conf_image != nullptr) {
+                ArImage_getPlaneData(session_, raw_conf_image, 0, &cdata, &clen);
+            }
+
             int32_t rw = 0, rh = 0;
             const uint8_t* rdata = nullptr;
             int32_t rlen = 0;
@@ -682,12 +898,17 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
             int valid_anchors = 0;
             if (rdata && rw > 0 && rh > 0) {
                 const uint16_t* d16 = reinterpret_cast<const uint16_t*>(rdata);
-                const int step = std::max(1, (rw * rh) / 64);
-                for (int i = 0; i < rw * rh; i += step) {
-                    if (d16[i] > 100 && d16[i] < 3000) {
+                const int total_px = rw * rh;
+                const int step = std::max(1, total_px / 64);
+                const bool has_conf = (cdata != nullptr && clen >= total_px);
+                for (int i = 0; i < total_px; i += step) {
+                    if (d16[i] > 100 && d16[i] < 3000 && (!has_conf || cdata[i] >= 140)) {
                         valid_anchors++;
                     }
                 }
+            }
+            if (raw_conf_image != nullptr) {
+                ArImage_release(raw_conf_image);
             }
             ArImage_release(raw_depth_image);
             if (valid_anchors >= 12) {
@@ -696,14 +917,21 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
         }
     }
 
+    const bool prev_has_keyframe = has_previous_keyframe_;
+    const Eigen::Matrix4f prev_keyframe_pose = last_keyframe_T_wc_;
+    const uint64_t prev_keyframe_count = accepted_keyframe_count_;
+
     if (!EvaluateKeyframeGates(tracking_state, T_wc_cv, timestamp_ns, world_pts, min_points)) {
         return false;
     }
 
-    // 4. Acquire CPU camera image (YUV_420_888), convert via NEON, and release immediately
+    // 4. Acquire CPU camera image (YUV_420_888), verify adaptive sharpness, convert via NEON, and release immediately
     ArImage* ar_image = nullptr;
     const ArStatus img_status = ArFrame_acquireCameraImage(session_, frame_, &ar_image);
     if (img_status != AR_SUCCESS || ar_image == nullptr) {
+        has_previous_keyframe_ = prev_has_keyframe;
+        last_keyframe_T_wc_ = prev_keyframe_pose;
+        accepted_keyframe_count_ = prev_keyframe_count;
         LOGW("ArFrame_acquireCameraImage failed with status=%d, ar_image=%p", (int)img_status, ar_image);
         return false;
     }
@@ -729,6 +957,18 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
     ArImage_getPlaneData(session_, ar_image, 1, &u_ptr, &u_len);
     ArImage_getPlaneData(session_, ar_image, 2, &v_ptr, &v_len);
 
+    const float frame_sharpness =
+        ComputeLuminanceSharpnessScore(y_ptr, img_w, img_h, y_row_stride);
+    if (frame_sharpness >= 0.0f && EvaluateAndUpdateSharpnessGate(frame_sharpness)) {
+        ArImage_release(ar_image);
+        has_previous_keyframe_ = prev_has_keyframe;
+        last_keyframe_T_wc_ = prev_keyframe_pose;
+        accepted_keyframe_count_ = prev_keyframe_count;
+        LOGI("Keyframe rejected by adaptive sharpness blur gate (score=%.1f, baseline=%.1f, v=%.2f m/s)",
+             frame_sharpness, running_sharpness_baseline_, last_linear_velocity_m_s_);
+        return false;
+    }
+
     KeyframePacket packet;
     packet.frame_id = accepted_keyframe_count_;
     packet.timestamp_ns = timestamp_ns;
@@ -737,6 +977,13 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
     if (packet.cpu_intrinsics.width <= 0 || packet.cpu_intrinsics.height <= 0) {
         packet.cpu_intrinsics.width = img_w;
         packet.cpu_intrinsics.height = img_h;
+    }
+    if (packet.cpu_intrinsics.fx <= 0.0f || packet.cpu_intrinsics.fy <= 0.0f) {
+        const float default_focal = static_cast<float>(packet.cpu_intrinsics.width) * 0.85f;
+        packet.cpu_intrinsics.fx = default_focal;
+        packet.cpu_intrinsics.fy = default_focal;
+        packet.cpu_intrinsics.cx = static_cast<float>(packet.cpu_intrinsics.width) * 0.5f;
+        packet.cpu_intrinsics.cy = static_cast<float>(packet.cpu_intrinsics.height) * 0.5f;
     }
     packet.world_pts = std::move(world_pts);
 

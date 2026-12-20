@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
@@ -178,12 +179,18 @@ void Yuv420ToRgb888Neon(
 #endif
 }
 
-void ResizeAndNormalizeRgbNeon(
+namespace {
+
+void ResizeAndNormalizeRgbAffineImpl(
     const uint8_t* src_rgb,
     int src_w,
     int src_h,
     int dst_w,
     int dst_h,
+    float pad_x,
+    float pad_y,
+    float inv_scale_x,
+    float inv_scale_y,
     float* out_normalized_float,
     uint8_t* out_resized_rgb) {
     if (!src_rgb || !out_normalized_float || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
@@ -209,11 +216,8 @@ void ResizeAndNormalizeRgbNeon(
     constexpr float kBiasG = -kMeanG * kInvStdG;
     constexpr float kBiasB = -kMeanB * kInvStdB;
 
-    const float scale_x = static_cast<float>(src_w) / static_cast<float>(dst_w);
-    const float scale_y = static_cast<float>(src_h) / static_cast<float>(dst_h);
-
     for (int dy = 0; dy < dst_h; ++dy) {
-        const float fy = std::clamp((static_cast<float>(dy) + 0.5f) * scale_y - 0.5f,
+        const float fy = std::clamp((static_cast<float>(dy) + 0.5f - pad_y) * inv_scale_y - 0.5f,
                                     0.0f,
                                     static_cast<float>(src_h - 1));
         const int y0 = static_cast<int>(fy);
@@ -243,9 +247,10 @@ void ResizeAndNormalizeRgbNeon(
             alignas(16) float b_interp[4];
 
             for (int k = 0; k < 4; ++k) {
-                const float fx = std::clamp((static_cast<float>(dx + k) + 0.5f) * scale_x - 0.5f,
-                                            0.0f,
-                                            static_cast<float>(src_w - 1));
+                const float fx = std::clamp(
+                    (static_cast<float>(dx + k) + 0.5f - pad_x) * inv_scale_x - 0.5f,
+                    0.0f,
+                    static_cast<float>(src_w - 1));
                 const int x0 = static_cast<int>(fx);
                 const int x1 = std::min(x0 + 1, src_w - 1);
                 const float wx1 = fx - static_cast<float>(x0);
@@ -293,9 +298,10 @@ void ResizeAndNormalizeRgbNeon(
         }
 #endif
         for (; dx < dst_w; ++dx) {
-            const float fx = std::clamp((static_cast<float>(dx) + 0.5f) * scale_x - 0.5f,
-                                        0.0f,
-                                        static_cast<float>(src_w - 1));
+            const float fx = std::clamp(
+                (static_cast<float>(dx) + 0.5f - pad_x) * inv_scale_x - 0.5f,
+                0.0f,
+                static_cast<float>(src_w - 1));
             const int x0 = static_cast<int>(fx);
             const int x1 = std::min(x0 + 1, src_w - 1);
             const float wx1 = fx - static_cast<float>(x0);
@@ -324,6 +330,276 @@ void ResizeAndNormalizeRgbNeon(
                 dst_rgb_row[dx * 3 + 1] = ClampToUint8(static_cast<int>(g + 0.5f));
                 dst_rgb_row[dx * 3 + 2] = ClampToUint8(static_cast<int>(b + 0.5f));
             }
+        }
+    }
+}
+
+}  // namespace
+
+void ResizeAndNormalizeRgbNeon(
+    const uint8_t* src_rgb,
+    int src_w,
+    int src_h,
+    int dst_w,
+    int dst_h,
+    float* out_normalized_float,
+    uint8_t* out_resized_rgb) {
+    if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+        return;
+    }
+    const float inv_scale_x = static_cast<float>(src_w) / static_cast<float>(dst_w);
+    const float inv_scale_y = static_cast<float>(src_h) / static_cast<float>(dst_h);
+    ResizeAndNormalizeRgbAffineImpl(
+        src_rgb, src_w, src_h, dst_w, dst_h,
+        0.0f, 0.0f, inv_scale_x, inv_scale_y,
+        out_normalized_float, out_resized_rgb);
+}
+
+void ResizeAndNormalizeRgbLetterboxNeon(
+    const uint8_t* src_rgb,
+    int src_w,
+    int src_h,
+    int dst_w,
+    int dst_h,
+    float* out_normalized_float,
+    float* out_active_x,
+    float* out_active_y,
+    float* out_active_w,
+    float* out_active_h) {
+    if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+        return;
+    }
+    const float s = std::min(
+        static_cast<float>(dst_w) / static_cast<float>(src_w),
+        static_cast<float>(dst_h) / static_cast<float>(src_h));
+    const float active_w = static_cast<float>(src_w) * s;
+    const float active_h = static_cast<float>(src_h) * s;
+    const float pad_x = 0.5f * (static_cast<float>(dst_w) - active_w);
+    const float pad_y = 0.5f * (static_cast<float>(dst_h) - active_h);
+    const float inv_s = 1.0f / s;
+
+    if (out_active_x) *out_active_x = pad_x;
+    if (out_active_y) *out_active_y = pad_y;
+    if (out_active_w) *out_active_w = active_w;
+    if (out_active_h) *out_active_h = active_h;
+
+    ResizeAndNormalizeRgbAffineImpl(
+        src_rgb, src_w, src_h, dst_w, dst_h,
+        pad_x, pad_y, inv_s, inv_s,
+        out_normalized_float, nullptr);
+}
+
+void ResizeRgbLetterboxFloatNeon(
+    const uint8_t* src_rgb,
+    int src_w,
+    int src_h,
+    int dst_w,
+    int dst_h,
+    bool apply_imagenet_norm,
+    float* out_float,
+    float* out_active_x,
+    float* out_active_y,
+    float* out_active_w,
+    float* out_active_h) {
+    if (!src_rgb || !out_float || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+        return;
+    }
+
+    const float s = std::min(
+        static_cast<float>(dst_w) / static_cast<float>(src_w),
+        static_cast<float>(dst_h) / static_cast<float>(src_h));
+    const float active_w = static_cast<float>(src_w) * s;
+    const float active_h = static_cast<float>(src_h) * s;
+    const float pad_x = 0.5f * (static_cast<float>(dst_w) - active_w);
+    const float pad_y = 0.5f * (static_cast<float>(dst_h) - active_h);
+    const float inv_s = 1.0f / s;
+
+    if (out_active_x) *out_active_x = pad_x;
+    if (out_active_y) *out_active_y = pad_y;
+    if (out_active_w) *out_active_w = active_w;
+    if (out_active_h) *out_active_h = active_h;
+
+    constexpr float kMeanR = 0.485f;
+    constexpr float kMeanG = 0.456f;
+    constexpr float kMeanB = 0.406f;
+    constexpr float kInv255 = 1.0f / 255.0f;
+
+    const float scale_r = apply_imagenet_norm ? (kInv255 / 0.229f) : kInv255;
+    const float scale_g = apply_imagenet_norm ? (kInv255 / 0.224f) : kInv255;
+    const float scale_b = apply_imagenet_norm ? (kInv255 / 0.225f) : kInv255;
+    const float bias_r = apply_imagenet_norm ? (-kMeanR / 0.229f) : 0.0f;
+    const float bias_g = apply_imagenet_norm ? (-kMeanG / 0.224f) : 0.0f;
+    const float bias_b = apply_imagenet_norm ? (-kMeanB / 0.225f) : 0.0f;
+
+    // Neutral ImageNet-mean border padding (maps to [0, 0, 0] after normalization)
+    const float pad_val_r = apply_imagenet_norm ? 0.0f : kMeanR;
+    const float pad_val_g = apply_imagenet_norm ? 0.0f : kMeanG;
+    const float pad_val_b = apply_imagenet_norm ? 0.0f : kMeanB;
+
+    const int dy_begin = std::clamp(static_cast<int>(std::ceil(pad_y - 0.5f)), 0, dst_h);
+    const int dy_end = std::clamp(static_cast<int>(std::ceil(pad_y + active_h - 0.5f)), dy_begin, dst_h);
+    const int dx_begin = std::clamp(static_cast<int>(std::ceil(pad_x - 0.5f)), 0, dst_w);
+    const int dx_end = std::clamp(static_cast<int>(std::ceil(pad_x + active_w - 0.5f)), dx_begin, dst_w);
+
+    auto fill_pad_span = [&](float* row, int x_start, int x_stop) {
+        for (int dx = x_start; dx < x_stop; ++dx) {
+            row[dx * 3 + 0] = pad_val_r;
+            row[dx * 3 + 1] = pad_val_g;
+            row[dx * 3 + 2] = pad_val_b;
+        }
+    };
+
+    for (int dy = 0; dy < dst_h; ++dy) {
+        float* dst_row = out_float + dy * dst_w * 3;
+        if (dy < dy_begin || dy >= dy_end) {
+            fill_pad_span(dst_row, 0, dst_w);
+            continue;
+        }
+
+        fill_pad_span(dst_row, 0, dx_begin);
+        fill_pad_span(dst_row, dx_end, dst_w);
+
+        const float fy = std::clamp(
+            (static_cast<float>(dy) + 0.5f - pad_y) * inv_s - 0.5f,
+            0.0f,
+            static_cast<float>(src_h - 1));
+        const int y0 = static_cast<int>(fy);
+        const int y1 = std::min(y0 + 1, src_h - 1);
+        const float wy1 = fy - static_cast<float>(y0);
+        const float wy0 = 1.0f - wy1;
+
+        const uint8_t* row0 = src_rgb + y0 * src_w * 3;
+        const uint8_t* row1 = src_rgb + y1 * src_w * 3;
+
+        int dx = dx_begin;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const float32x4_t v_scale_r = vdupq_n_f32(scale_r);
+        const float32x4_t v_scale_g = vdupq_n_f32(scale_g);
+        const float32x4_t v_scale_b = vdupq_n_f32(scale_b);
+        const float32x4_t v_bias_r = vdupq_n_f32(bias_r);
+        const float32x4_t v_bias_g = vdupq_n_f32(bias_g);
+        const float32x4_t v_bias_b = vdupq_n_f32(bias_b);
+
+        for (; dx + 4 <= dx_end; dx += 4) {
+            alignas(16) float r_interp[4];
+            alignas(16) float g_interp[4];
+            alignas(16) float b_interp[4];
+
+            for (int k = 0; k < 4; ++k) {
+                const float fx = std::clamp(
+                    (static_cast<float>(dx + k) + 0.5f - pad_x) * inv_s - 0.5f,
+                    0.0f,
+                    static_cast<float>(src_w - 1));
+                const int x0 = static_cast<int>(fx);
+                const int x1 = std::min(x0 + 1, src_w - 1);
+                const float wx1 = fx - static_cast<float>(x0);
+                const float wx0 = 1.0f - wx1;
+
+                const float w00 = wy0 * wx0;
+                const float w01 = wy0 * wx1;
+                const float w10 = wy1 * wx0;
+                const float w11 = wy1 * wx1;
+
+                const uint8_t* p00 = row0 + x0 * 3;
+                const uint8_t* p01 = row0 + x1 * 3;
+                const uint8_t* p10 = row1 + x0 * 3;
+                const uint8_t* p11 = row1 + x1 * 3;
+
+                r_interp[k] = w00 * p00[0] + w01 * p01[0] + w10 * p10[0] + w11 * p11[0];
+                g_interp[k] = w00 * p00[1] + w01 * p01[1] + w10 * p10[1] + w11 * p11[1];
+                b_interp[k] = w00 * p00[2] + w01 * p01[2] + w10 * p10[2] + w11 * p11[2];
+            }
+
+            float32x4x3_t v_out;
+            v_out.val[0] = vfmaq_f32(v_bias_r, vld1q_f32(r_interp), v_scale_r);
+            v_out.val[1] = vfmaq_f32(v_bias_g, vld1q_f32(g_interp), v_scale_g);
+            v_out.val[2] = vfmaq_f32(v_bias_b, vld1q_f32(b_interp), v_scale_b);
+            vst3q_f32(dst_row + dx * 3, v_out);
+        }
+#endif
+        for (; dx < dx_end; ++dx) {
+            const float fx = std::clamp(
+                (static_cast<float>(dx) + 0.5f - pad_x) * inv_s - 0.5f,
+                0.0f,
+                static_cast<float>(src_w - 1));
+            const int x0 = static_cast<int>(fx);
+            const int x1 = std::min(x0 + 1, src_w - 1);
+            const float wx1 = fx - static_cast<float>(x0);
+            const float wx0 = 1.0f - wx1;
+
+            const float w00 = wy0 * wx0;
+            const float w01 = wy0 * wx1;
+            const float w10 = wy1 * wx0;
+            const float w11 = wy1 * wx1;
+
+            const uint8_t* p00 = row0 + x0 * 3;
+            const uint8_t* p01 = row0 + x1 * 3;
+            const uint8_t* p10 = row1 + x0 * 3;
+            const uint8_t* p11 = row1 + x1 * 3;
+
+            const float r = w00 * p00[0] + w01 * p01[0] + w10 * p10[0] + w11 * p11[0];
+            const float g = w00 * p00[1] + w01 * p01[1] + w10 * p10[1] + w11 * p11[1];
+            const float b = w00 * p00[2] + w01 * p01[2] + w10 * p10[2] + w11 * p11[2];
+
+            dst_row[dx * 3 + 0] = r * scale_r + bias_r;
+            dst_row[dx * 3 + 1] = g * scale_g + bias_g;
+            dst_row[dx * 3 + 2] = b * scale_b + bias_b;
+        }
+    }
+}
+
+void ResizeRgbBilinear(
+    const uint8_t* src_rgb,
+    int src_w,
+    int src_h,
+    int dst_w,
+    int dst_h,
+    uint8_t* out_rgb) {
+    if (!src_rgb || !out_rgb || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+        return;
+    }
+    if (src_w == dst_w && src_h == dst_h) {
+        std::memcpy(
+            out_rgb,
+            src_rgb,
+            static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) * 3u);
+        return;
+    }
+    const float scale_x = static_cast<float>(src_w) / static_cast<float>(dst_w);
+    const float scale_y = static_cast<float>(src_h) / static_cast<float>(dst_h);
+    for (int dy = 0; dy < dst_h; ++dy) {
+        const float fy = std::clamp((static_cast<float>(dy) + 0.5f) * scale_y - 0.5f,
+                                    0.0f,
+                                    static_cast<float>(src_h - 1));
+        const int y0 = static_cast<int>(fy);
+        const int y1 = std::min(y0 + 1, src_h - 1);
+        const float wy1 = fy - static_cast<float>(y0);
+        const float wy0 = 1.0f - wy1;
+        const uint8_t* row0 = src_rgb + y0 * src_w * 3;
+        const uint8_t* row1 = src_rgb + y1 * src_w * 3;
+        uint8_t* dst_row = out_rgb + dy * dst_w * 3;
+        for (int dx = 0; dx < dst_w; ++dx) {
+            const float fx = std::clamp((static_cast<float>(dx) + 0.5f) * scale_x - 0.5f,
+                                        0.0f,
+                                        static_cast<float>(src_w - 1));
+            const int x0 = static_cast<int>(fx);
+            const int x1 = std::min(x0 + 1, src_w - 1);
+            const float wx1 = fx - static_cast<float>(x0);
+            const float wx0 = 1.0f - wx1;
+            const float w00 = wy0 * wx0;
+            const float w01 = wy0 * wx1;
+            const float w10 = wy1 * wx0;
+            const float w11 = wy1 * wx1;
+            const uint8_t* p00 = row0 + x0 * 3;
+            const uint8_t* p01 = row0 + x1 * 3;
+            const uint8_t* p10 = row1 + x0 * 3;
+            const uint8_t* p11 = row1 + x1 * 3;
+            dst_row[dx * 3 + 0] = ClampToUint8(static_cast<int>(
+                w00 * p00[0] + w01 * p01[0] + w10 * p10[0] + w11 * p11[0] + 0.5f));
+            dst_row[dx * 3 + 1] = ClampToUint8(static_cast<int>(
+                w00 * p00[1] + w01 * p01[1] + w10 * p10[1] + w11 * p11[1] + 0.5f));
+            dst_row[dx * 3 + 2] = ClampToUint8(static_cast<int>(
+                w00 * p00[2] + w01 * p01[2] + w10 * p10[2] + w11 * p11[2] + 0.5f));
         }
     }
 }

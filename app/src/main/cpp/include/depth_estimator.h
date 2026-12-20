@@ -158,7 +158,26 @@ public:
      */
     static std::vector<uint8_t> LoadFileIntoBuffer(const std::string& file_path);
 
+    /**
+     * Inspects a TFLite FlatBuffer ('TFL3') model graph to detect whether
+     * SubGraph 0 already applies ImageNet mean/std normalization internally on
+     * [0, 1] RGB inputs (e.g. SUB([0.485,0.456,0.406]) + MUL(1/[0.229,0.224,0.225])).
+     */
+    static bool DetectBuiltinImageNetNormalization(const uint8_t* model_bytes, size_t model_size);
+
+    /**
+     * Computes an aspect-ratio-preserving depth output resolution bounded by the
+     * depth model's native dimensions so that fx == fy (avoiding anisotropic squash
+     * on portrait 9:16 or landscape 16:9/4:3 frames).
+     */
+    void ComputeAspectPreservingOutputSize(
+        int src_w,
+        int src_h,
+        int& out_w,
+        int& out_h) const noexcept;
+
     bool IsInitialized() const noexcept { return interpreter_ != nullptr; }
+    bool HasBuiltinImageNetNormalization() const noexcept { return has_builtin_imagenet_norm_; }
     int GetInputWidth() const noexcept { return input_width_; }
     int GetInputHeight() const noexcept { return input_height_; }
     int GetInputChannels() const noexcept { return input_channels_; }
@@ -205,6 +224,7 @@ private:
     int input_channels_ = 0;
     int output_width_ = 0;
     int output_height_ = 0;
+    bool has_builtin_imagenet_norm_ = false;
     float last_inference_ms_ = 0.0f;
 
     std::vector<float> scratch_input_nhwc_;

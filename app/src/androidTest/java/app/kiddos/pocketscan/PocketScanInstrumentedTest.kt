@@ -124,12 +124,18 @@ class PocketScanInstrumentedTest {
 
     @Test
     fun testMainActivityScenarioDisplaysDiagnostics() {
-        val diagnostics = MainActivity().stringFromJNI()
-        assertTrue(diagnostics.contains("PocketScan Native Ready"))
-        assertTrue(diagnostics.contains("LiteRT"))
-        assertTrue(diagnostics.contains("Open3D ScalableTSDFVolume"))
-
+        val targetPackage = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+            targetPackage,
+            android.Manifest.permission.CAMERA
+        )
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val diagnostics = activity.stringFromJNI()
+                assertTrue(diagnostics.contains("PocketScan Native Ready"))
+                assertTrue(diagnostics.contains("LiteRT"))
+                assertTrue(diagnostics.contains("Open3D ScalableTSDFVolume"))
+            }
             onView(withId(R.id.fragmentContainer))
                 .check(matches(isDisplayed()))
         }

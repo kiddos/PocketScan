@@ -34,14 +34,40 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <TextView
-            android:id="@+id/tvTrackingBanner"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Tracking State: Initializing AR Scanner..."
-            android:textColor="#34D399"
-            android:textSize="14sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvTrackingBanner"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Tracking State: Initializing AR Scanner..."
+                android:textColor="#34D399"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnBaSettings"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="8dp"
+                android:backgroundTint="#374151"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="10dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="2dp"
+                android:text="BA Settings"
+                android:textAllCaps="false"
+                android:textColor="#E5E7EB"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -78,12 +104,40 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:orientation="horizontal"
+            android:weightSum="2">
+
+            <TextView
+                android:id="@+id/tvCameraPos"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Pos: (0.00, 0.00, 0.00)m"
+                android:textColor="#E0E7FF"
+                android:textSize="12sp"
+                android:fontFamily="monospace" />
+
+            <TextView
+                android:id="@+id/tvPosTransition"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="ΔPos: (0.00, 0.00, 0.00) 0.00m"
+                android:textColor="#FDE047"
+                android:textSize="12sp"
+                android:fontFamily="monospace" />
+        </LinearLayout>
+
         <TextView
             android:id="@+id/tvScaleAndConfig"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Scale: 1.00x | Balanced (2.5 mm) | Depth Anything V2"
+            android:text="Scale: 1.00x | Balanced (2.5 mm) | MiDaS v2.1 (Real-Time)"
             android:textColor="#9CA3AF"
             android:textSize="12sp" />
     </LinearLayout>
@@ -145,6 +199,16 @@
                 android:textColor="#E5E7EB"
                 android:textSize="12sp"
                 android:textStyle="bold" />
+
+            <CheckBox
+                android:id="@+id/cbShowMeshPreview"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:checked="true"
+                android:text="3D Preview"
+                android:textColor="#D1D5DB"
+                android:textSize="12sp" />
 
             <CheckBox
                 android:id="@+id/cbShowDepthPip"

@@ -29,6 +29,8 @@ enum class DepthModelType : int {
     kDepthAnythingV2Small = 0,
     kMidasV21Small = 1,
     kArcoreHardwareDepth = 2,
+    kDepthAnythingV2Small336 = 3,
+    kDepthAnythingV2Small252 = 4,
 };
 
 struct ScanConfigSpec {
@@ -66,8 +68,12 @@ struct ScanConfigSpec {
                 return "models/midas_v21_small_256_fp16.tflite";
             case DepthModelType::kArcoreHardwareDepth:
                 return "arcore_hardware_depth";
+            case DepthModelType::kDepthAnythingV2Small336:
+                return "models/depth_anything_v2_small_336_fp16.tflite";
+            case DepthModelType::kDepthAnythingV2Small252:
+                return "models/depth_anything_v2_small_252_fp16.tflite";
             default:
-                return "models/depth_anything_v2_small_fp16.tflite";
+                return "models/midas_v21_small_256_fp16.tflite";
         }
     }
 };

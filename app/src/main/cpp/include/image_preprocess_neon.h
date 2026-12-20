@@ -73,4 +73,58 @@ void ResizeAndNormalizeRgbNeon(
     float* out_normalized_float,
     uint8_t* out_resized_rgb = nullptr);
 
+/**
+ * @brief Aspect-preserving letterbox resize with edge-clamped border padding
+ *        and ImageNet normalization for square monocular depth models.
+ *
+ * Fits `src_w x src_h` isotropically inside `dst_w x dst_h` (scale =
+ * min(dst_w/src_w, dst_h/src_h)) centered at (pad_x, pad_y), clamping padding
+ * pixels to the source image border rather than injecting sharp zero bars.
+ */
+void ResizeAndNormalizeRgbLetterboxNeon(
+    const uint8_t* src_rgb,
+    int src_w,
+    int src_h,
+    int dst_w,
+    int dst_h,
+    float* out_normalized_float,
+    float* out_active_x = nullptr,
+    float* out_active_y = nullptr,
+    float* out_active_w = nullptr,
+    float* out_active_h = nullptr);
+
+/**
+ * @brief Aspect-preserving letterbox resize with neutral ImageNet-mean padding
+ *        and configurable normalization for monocular depth models.
+ *
+ * Fits `src_w x src_h` isotropically inside `dst_w x dst_h` centered at
+ * (pad_x, pad_y) and fills letterbox borders with neutral ImageNet mean
+ * (`[0.485, 0.456, 0.406]` when `apply_imagenet_norm == false`, or `[0, 0, 0]`
+ * when `apply_imagenet_norm == true`), avoiding edge-clamped border smearing
+ * and double normalization for TFLite models that embed normalization ops.
+ */
+void ResizeRgbLetterboxFloatNeon(
+    const uint8_t* src_rgb,
+    int src_w,
+    int src_h,
+    int dst_w,
+    int dst_h,
+    bool apply_imagenet_norm,
+    float* out_float,
+    float* out_active_x = nullptr,
+    float* out_active_y = nullptr,
+    float* out_active_w = nullptr,
+    float* out_active_h = nullptr);
+
+/**
+ * @brief Direct bilinear RGB888 resize without ImageNet float normalization.
+ */
+void ResizeRgbBilinear(
+    const uint8_t* src_rgb,
+    int src_w,
+    int src_h,
+    int dst_w,
+    int dst_h,
+    uint8_t* out_rgb);
+
 }  // namespace pocketscan

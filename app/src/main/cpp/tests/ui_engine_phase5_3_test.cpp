@@ -59,6 +59,13 @@ struct MockCreatedObject : public _jobject {
     float last_scale_factor = 0.0f;
     int matched_sparse_points = 0;
     int tracking_state = 0;
+    float pos_x = 0.0f;
+    float pos_y = 0.0f;
+    float pos_z = 0.0f;
+    float trans_x = 0.0f;
+    float trans_y = 0.0f;
+    float trans_z = 0.0f;
+    float trans_distance = 0.0f;
 
     bool success = false;
     int vertex_count = 0;
@@ -110,7 +117,7 @@ jmethodID MockGetMethodID(
     const std::string method_sig(sig);
     if (clazz == &g_mock_jni->scan_progress_cls &&
         method_name == "<init>" &&
-        method_sig == "(IFFII)V") {
+        method_sig == "(IFFIIFFFFFFF)V") {
         return reinterpret_cast<jmethodID>(g_mock_jni->scan_progress_ctor_token);
     }
     if (clazz == &g_mock_jni->mesh_summary_cls &&
@@ -138,6 +145,13 @@ jobject MockNewObjectV(
         obj->last_scale_factor = static_cast<float>(va_arg(args, double));
         obj->matched_sparse_points = va_arg(args, jint);
         obj->tracking_state = va_arg(args, jint);
+        obj->pos_x = static_cast<float>(va_arg(args, double));
+        obj->pos_y = static_cast<float>(va_arg(args, double));
+        obj->pos_z = static_cast<float>(va_arg(args, double));
+        obj->trans_x = static_cast<float>(va_arg(args, double));
+        obj->trans_y = static_cast<float>(va_arg(args, double));
+        obj->trans_z = static_cast<float>(va_arg(args, double));
+        obj->trans_distance = static_cast<float>(va_arg(args, double));
     } else if (clazz == &g_mock_jni->mesh_summary_cls &&
                ctor_id == g_mock_jni->mesh_summary_ctor_token) {
         obj->kind = MockObjectKind::kMeshExportSummary;
@@ -305,6 +319,12 @@ TEST(Phase5_3UiAndEngineTest, ScanConfigPresetsAndModelSelectionContract) {
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small),
         "models/depth_anything_v2_small_fp16.tflite");
     EXPECT_STREQ(
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small336),
+        "models/depth_anything_v2_small_336_fp16.tflite");
+    EXPECT_STREQ(
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small252),
+        "models/depth_anything_v2_small_252_fp16.tflite");
+    EXPECT_STREQ(
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small),
         "models/midas_v21_small_256_fp16.tflite");
 
@@ -319,6 +339,8 @@ TEST(Phase5_3UiAndEngineTest, ScanConfigPresetsAndModelSelectionContract) {
     };
     const DepthModelType models[] = {
         DepthModelType::kDepthAnythingV2Small,
+        DepthModelType::kDepthAnythingV2Small336,
+        DepthModelType::kDepthAnythingV2Small252,
         DepthModelType::kMidasV21Small,
     };
 
@@ -416,6 +438,74 @@ TEST(Phase5_3UiAndEngineTest, ScanOverlayRoiWireframeAndMetricDepthHeatmapGenera
     EXPECT_GT(rgba[far_idx + 2], rgba[far_idx + 0]);
 }
 
+// Helper to feed a mock AR keyframe into ReconstructionPipeline for UI/engine tests.
+bool FeedMockTestKeyframe(ReconstructionPipeline* pipeline, int step) {
+    constexpr int kW = 160;
+    constexpr int kH = 120;
+    std::vector<uint8_t> y_plane(static_cast<size_t>(kW * kH));
+    std::vector<uint8_t> u_plane(static_cast<size_t>((kW / 2) * (kH / 2)), 128);
+    std::vector<uint8_t> v_plane(static_cast<size_t>((kW / 2) * (kH / 2)), 128);
+
+    for (int r = 0; r < kH; ++r) {
+        for (int c = 0; c < kW; ++c) {
+            const float val = 60.0f + 140.0f * (static_cast<float>(r) / kH) +
+                              (((r / 12 + c / 12) & 1) ? 20.0f : -20.0f);
+            y_plane[static_cast<size_t>(r * kW + c)] =
+                static_cast<uint8_t>(std::clamp(val, 0.0f, 255.0f));
+        }
+    }
+
+    MockArFrameInput frame;
+    frame.frame_id = static_cast<uint64_t>(step + 1);
+    frame.timestamp_ns = 1'000'000'000LL + static_cast<int64_t>(step) * 250'000'000LL;
+    frame.tracking_state = AR_TRACKING_STATE_TRACKING;
+    frame.T_wc_gl = Eigen::Matrix4f::Identity();
+    frame.T_wc_gl(0, 3) = static_cast<float>(step) * 0.08f;
+    frame.T_wc_gl(2, 3) = 0.50f;
+    frame.cpu_intrinsics = {140.0f, 140.0f, kW * 0.5f, kH * 0.5f, kW, kH};
+    frame.y_ptr = y_plane.data();
+    frame.u_ptr = u_plane.data();
+    frame.v_ptr = v_plane.data();
+    frame.y_row_stride = kW;
+    frame.uv_row_stride = kW / 2;
+    frame.uv_pixel_stride = 1;
+    frame.dense_depth_w = kW;
+    frame.dense_depth_h = kH;
+    frame.dense_depth_mm.resize(static_cast<size_t>(kW * kH));
+    for (int r = 0; r < kH; ++r) {
+        const float vy = static_cast<float>(r) / static_cast<float>(kH - 1);
+        for (int c = 0; c < kW; ++c) {
+            const float ux = static_cast<float>(c) / static_cast<float>(kW - 1);
+            const float approx_disp = 0.92f + 0.82f * vy - 0.04f * (ux - 0.35f) + 0.05f;
+            const float z_c = 1.0f / (1.25f * approx_disp + 0.35f);
+            frame.dense_depth_mm[static_cast<size_t>(r * kW + c)] =
+                static_cast<uint16_t>(std::clamp(z_c * 1000.0f, 100.0f, 3000.0f));
+        }
+    }
+
+    const Eigen::Matrix4f T_wc_cv = ArCoreTracker::ConvertGlPoseToCvPose(frame.T_wc_gl);
+    for (int gy = 0; gy < 6; ++gy) {
+        for (int gx = 0; gx < 6; ++gx) {
+            const float u = (0.20f + 0.10f * static_cast<float>(gx)) * static_cast<float>(kW);
+            const float v = (0.25f + 0.10f * static_cast<float>(gy)) * static_cast<float>(kH);
+            const float ux = u / static_cast<float>(std::max(1, kW - 1));
+            const float vy = v / static_cast<float>(std::max(1, kH - 1));
+            const float approx_disp = 0.92f + 0.82f * vy - 0.04f * (ux - 0.35f) + 0.05f;
+            const float z_c = 1.0f / (1.25f * approx_disp + 0.35f);
+            const float x_c = (u - frame.cpu_intrinsics.cx) * z_c / frame.cpu_intrinsics.fx;
+            const float y_c = (v - frame.cpu_intrinsics.cy) * z_c / frame.cpu_intrinsics.fy;
+            const Eigen::Vector3f p_c(x_c, y_c, z_c);
+            const Eigen::Vector3f p_w =
+                T_wc_cv.block<3, 3>(0, 0) * p_c + T_wc_cv.block<3, 1>(0, 3);
+            frame.world_pts.emplace_back(p_w.x(), p_w.y(), p_w.z(), 0.92f);
+        }
+    }
+
+    const size_t before_count = pipeline->GetArCoreTracker().GetAcceptedKeyframeCount();
+    pipeline->ProcessMockFrame(frame);
+    return pipeline->GetArCoreTracker().GetAcceptedKeyframeCount() > before_count;
+}
+
 // ============================================================================
 // TC-P5.3-03: ArScanFragment Lifecycle, ROI Slider Resize, Reset & ModelViewer GLB
 // ============================================================================
@@ -466,14 +556,9 @@ TEST(Phase5_3UiAndEngineTest, ArScanFragmentLifecycleRoiResizeResetAndModelViewe
     const auto* wireframe_arr = static_cast<MockJFloatArray*>(j_wireframe);
     EXPECT_EQ(wireframe_arr->data.size(), 72u);
 
-    // 4. Enable synthetic scan mode and step keyframes via OnDrawFrame
-    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSyntheticScanEnabled(
-        env, nullptr, handle, JNI_TRUE);
-    EXPECT_TRUE(pipeline->IsSyntheticScanEnabled());
-
-    // Step 3 synthetic keyframes directly and wait for workers
+    // 4. Feed 3 mock keyframes directly and wait for workers
     for (int i = 0; i < 3; ++i) {
-        EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+        EXPECT_TRUE(FeedMockTestKeyframe(pipeline, i));
     }
     ASSERT_TRUE(pipeline->FlushInFlightQueues(10000));
 
@@ -501,16 +586,42 @@ TEST(Phase5_3UiAndEngineTest, ArScanFragmentLifecycleRoiResizeResetAndModelViewe
     ASSERT_NE(j_heatmap, nullptr);
     EXPECT_EQ(static_cast<MockJByteArray*>(j_heatmap)->data.size(), 64u * 64u * 4u);
 
+    // Verify live AR 3D preview mesh was extracted after >= 2 keyframes
+    const uint64_t preview_ver_before_reset = pipeline->GetPreviewMeshVersion();
+    EXPECT_GT(preview_ver_before_reset, 0u);
+    PreviewMeshSnapshot preview_snapshot;
+    ASSERT_TRUE(pipeline->CopyPreviewMesh(preview_snapshot));
+    EXPECT_FALSE(preview_snapshot.vertices.empty());
+    EXPECT_FALSE(preview_snapshot.indices.empty());
+    EXPECT_EQ(preview_snapshot.vertices.size() % 9u, 0u);
+    EXPECT_EQ(preview_snapshot.indices.size() % 3u, 0u);
+    EXPECT_LE(
+        preview_snapshot.indices.size() / 3u,
+        ReconstructionPipeline::kPreviewMeshMaxTriangles);
+
     // 5. Simulate tapping "Start / Reset Scan" -> nativeResetVolume
     Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeResetVolume(
         env, nullptr, handle);
     EXPECT_EQ(pipeline->GetKeyframeCount(), 0);
+    EXPECT_GT(pipeline->GetPreviewMeshVersion(), preview_ver_before_reset);
+    PreviewMeshSnapshot cleared_snapshot;
+    EXPECT_FALSE(pipeline->CopyPreviewMesh(cleared_snapshot));
 
-    // 6. Scan 4 keyframes after reset and tap "Finish & Reconstruct" -> scans/<scan_id>/model.glb
-    for (int i = 0; i < 4; ++i) {
-        EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    // Verify disabling 3D preview suppresses background preview mesh extraction
+    pipeline->SetMeshPreviewEnabled(false);
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 10 + i));
     }
     ASSERT_TRUE(pipeline->FlushInFlightQueues(10000));
+    EXPECT_FALSE(pipeline->CopyPreviewMesh(cleared_snapshot));
+    pipeline->SetMeshPreviewEnabled(true);
+
+    // 6. Scan 2 more keyframes after re-enabling preview and tap "Finish & Reconstruct" -> scans/<scan_id>/model.glb
+    for (int i = 2; i < 4; ++i) {
+        EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 10 + i));
+    }
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(10000));
+    EXPECT_TRUE(pipeline->CopyPreviewMesh(preview_snapshot));
 
     const std::filesystem::path files_dir =
         std::filesystem::temp_directory_path() / "pocketscan_phase5_3_files_dir";
@@ -727,10 +838,9 @@ TEST(Phase5_3UiAndEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
         pipeline->GetTsdfVolumeManager().GetVoxelLength(),
         ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kBalanced));
 
-    // Enable synthetic scan and step 2 keyframes
-    pipeline->SetSyntheticScanEnabled(true);
-    EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
-    EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    // Feed 2 mock keyframes
+    EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 0));
+    EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 1));
     ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
     EXPECT_GE(pipeline->GetKeyframeCount(), 2);
 
@@ -759,9 +869,9 @@ TEST(Phase5_3UiAndEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
         pipeline->GetTsdfVolumeManager().GetSdfTrunc(),
         ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kHighDetail));
 
-    // Step 2 more synthetic frames with the new MiDaS model
-    EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
-    EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    // Feed 2 more mock frames with the new MiDaS model
+    EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 2));
+    EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 3));
     ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
     EXPECT_GE(pipeline->GetKeyframeCount(), 2);
 
@@ -785,8 +895,8 @@ TEST(Phase5_3UiAndEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
         pipeline->GetTsdfVolumeManager().GetVoxelLength(),
         ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kFast));
 
-    // Step frames again with Depth Anything V2
-    EXPECT_TRUE(pipeline->StepSyntheticScanFrame());
+    // Feed a frame again with Depth Anything V2
+    EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 4));
     ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
     EXPECT_GE(pipeline->GetKeyframeCount(), 1);
 

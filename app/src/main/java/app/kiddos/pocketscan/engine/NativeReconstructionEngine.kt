@@ -9,8 +9,30 @@ data class ScanProgress(
     val lastInferenceMs: Float,
     val lastScaleFactor: Float,
     val matchedSparsePoints: Int,
-    val trackingState: Int
+    val trackingState: Int,
+    val posX: Float = 0f,
+    val posY: Float = 0f,
+    val posZ: Float = 0f,
+    val transX: Float = 0f,
+    val transY: Float = 0f,
+    val transZ: Float = 0f,
+    val transDistance: Float = 0f
 ) {
+    constructor(
+        keyframeCount: Int,
+        lastInferenceMs: Float,
+        lastScaleFactor: Float,
+        matchedSparsePoints: Int,
+        trackingState: Int
+    ) : this(
+        keyframeCount,
+        lastInferenceMs,
+        lastScaleFactor,
+        matchedSparsePoints,
+        trackingState,
+        0f, 0f, 0f, 0f, 0f, 0f, 0f
+    )
+
     companion object {
         const val TRACKING_STATE_TRACKING = 0
         const val TRACKING_STATE_PAUSED = 1
@@ -44,7 +66,7 @@ class NativeReconstructionEngine {
     fun init(
         assetManager: AssetManager,
         cacheDir: String,
-        modelAssetPath: String = "models/depth_anything_v2_small_fp16.tflite",
+        modelAssetPath: String = "models/midas_v21_small_256_fp16.tflite",
         voxelSizeMeters: Float = 0.0025f,
         sdfTruncMeters: Float = 0.010f
     ): Boolean {
@@ -75,6 +97,7 @@ class NativeReconstructionEngine {
         )
         if (ok) {
             setRoiBoundingBox(config.roiBox)
+            setBaConfig(config.baSettings)
         }
         return ok
     }
@@ -86,7 +109,7 @@ class NativeReconstructionEngine {
     fun reconfigure(
         assetManager: AssetManager,
         cacheDir: String,
-        modelAssetPath: String = "models/depth_anything_v2_small_fp16.tflite",
+        modelAssetPath: String = "models/midas_v21_small_256_fp16.tflite",
         voxelSizeMeters: Float = 0.0025f,
         sdfTruncMeters: Float = 0.010f
     ): Boolean {
@@ -117,6 +140,7 @@ class NativeReconstructionEngine {
         )
         if (ok) {
             setRoiBoundingBox(config.roiBox)
+            setBaConfig(config.baSettings)
         }
         return ok
     }
@@ -196,11 +220,19 @@ class NativeReconstructionEngine {
         }
     }
 
-    fun setSyntheticScanEnabled(enabled: Boolean) {
+    fun flushQueues(timeoutMs: Int = 10_000): Boolean {
         readLock.withLock {
-            if (nativeHandle != 0L) {
-                nativeSetSyntheticScanEnabled(nativeHandle, enabled)
+            if (nativeHandle == 0L) return false
+            return nativeFlushQueues(nativeHandle, timeoutMs)
+        }
+    }
+
+    fun getScanProgress(): ScanProgress {
+        readLock.withLock {
+            if (nativeHandle == 0L) {
+                return ScanProgress(0, 0f, 1f, 0, ScanProgress.TRACKING_STATE_PAUSED)
             }
+            return nativeGetScanProgress(nativeHandle)
         }
     }
 
@@ -229,6 +261,68 @@ class NativeReconstructionEngine {
         readLock.withLock {
             if (nativeHandle == 0L || outUvs.size < 8) return false
             return nativeGetCameraTextureUvs(nativeHandle, outUvs)
+        }
+    }
+
+    fun getCpuImageTextureUvs(outUvs: FloatArray): Boolean {
+        readLock.withLock {
+            if (nativeHandle == 0L || outUvs.size < 8) return false
+            return nativeGetCpuImageTextureUvs(nativeHandle, outUvs)
+        }
+    }
+
+    fun getCameraViewProjectionMatrix(outMatrix: FloatArray): Boolean {
+        readLock.withLock {
+            if (nativeHandle == 0L || outMatrix.size < 16) return false
+            return nativeGetCameraViewProjectionMatrix(nativeHandle, outMatrix)
+        }
+    }
+
+    fun setMeshPreviewEnabled(enabled: Boolean) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetMeshPreviewEnabled(nativeHandle, enabled)
+            }
+        }
+    }
+
+    fun getPreviewMeshVersion(): Long {
+        readLock.withLock {
+            if (nativeHandle == 0L) return 0L
+            return nativeGetPreviewMeshVersion(nativeHandle)
+        }
+    }
+
+    fun getPreviewMeshVertices(): FloatArray? {
+        readLock.withLock {
+            if (nativeHandle == 0L) return null
+            return nativeGetPreviewMeshVertices(nativeHandle)
+        }
+    }
+
+    fun getPreviewMeshIndices(): IntArray? {
+        readLock.withLock {
+            if (nativeHandle == 0L) return null
+            return nativeGetPreviewMeshIndices(nativeHandle)
+        }
+    }
+
+    fun setBaConfig(settings: BaSettings) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetBaConfig(
+                    nativeHandle,
+                    settings.enabled,
+                    settings.enableGlobalBa,
+                    settings.lockDepthShift,
+                    settings.maxScaleDeviation,
+                    settings.surfaceWeightScale,
+                    settings.vioPriorScale,
+                    settings.slidingWindowInterval,
+                    settings.slidingWindowSize,
+                    settings.globalIterations
+                )
+            }
         }
     }
 
@@ -276,11 +370,30 @@ class NativeReconstructionEngine {
     ): MeshExportSummary
     external fun nativeDestroyEngine(handle: Long)
 
-    external fun nativeSetSyntheticScanEnabled(handle: Long, enabled: Boolean)
+    external fun nativeFlushQueues(handle: Long, timeoutMs: Int): Boolean
+    external fun nativeGetScanProgress(handle: Long): ScanProgress
     external fun nativeGetLatestDepthHeatmapRgba(handle: Long, width: Int, height: Int): ByteArray?
     external fun nativeGetLatestSparsePoints(handle: Long, maxPoints: Int): FloatArray?
     external fun nativeGetRoiWireframeVertices(handle: Long): FloatArray?
     external fun nativeGetCameraTextureUvs(handle: Long, outUvs: FloatArray): Boolean
+    external fun nativeGetCpuImageTextureUvs(handle: Long, outUvs: FloatArray): Boolean
+    external fun nativeGetCameraViewProjectionMatrix(handle: Long, outMatrix: FloatArray): Boolean
+    external fun nativeSetMeshPreviewEnabled(handle: Long, enabled: Boolean)
+    external fun nativeGetPreviewMeshVersion(handle: Long): Long
+    external fun nativeGetPreviewMeshVertices(handle: Long): FloatArray?
+    external fun nativeGetPreviewMeshIndices(handle: Long): IntArray?
+    external fun nativeSetBaConfig(
+        handle: Long,
+        enabled: Boolean,
+        enableGlobalBa: Boolean,
+        lockDepthShift: Boolean,
+        maxScaleDeviation: Float,
+        surfaceWeightScale: Float,
+        vioPriorScale: Float,
+        slidingWindowInterval: Int,
+        slidingWindowSize: Int,
+        globalIterations: Int
+    )
 
     companion object {
         init {

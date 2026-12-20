@@ -4,6 +4,7 @@
 #include <Eigen/Geometry>
 #include <arcore_c_api.h>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 #include "keyframe_packet.h"
@@ -72,10 +73,15 @@ struct MockArFrameInput {
 class ArCoreTracker {
 public:
     static constexpr int kMinValidFeaturePoints = 25;
-    static constexpr float kMinPointConfidence = 0.4f;
+    static constexpr float kMinPointConfidence = 0.2f;
     static constexpr float kMaxAngularVelocityRadPerSec = 1.2f;
     static constexpr float kMinTranslationDeltaMeters = 0.05f;
     static constexpr float kMinRotationDeltaRad = 10.0f * 3.14159265358979323846f / 180.0f;
+    static constexpr float kMinTexturedSharpnessBaseline = 25.0f;
+    static constexpr float kSevereBlurSharpnessRatio = 0.18f;
+    static constexpr float kMotionBlurSharpnessRatio = 0.38f;
+    static constexpr float kMotionBlurLinearVelocityThresholdMps = 0.08f;
+    static constexpr float kMotionBlurAngularVelocityThresholdRadPs = 0.35f;
 
     ArCoreTracker() = default;
     ~ArCoreTracker();
@@ -178,21 +184,58 @@ public:
     bool ShouldSelectKeyframe(const Eigen::Matrix4f& T_wc_curr) const;
 
     /**
+     * Computes a resolution-normalized strided Laplacian variance sharpness score
+     * directly on the Y luminance plane (< 0.2 ms on 1080p mobile frames).
+     * Returns -1.0f if the Y buffer is null or too small.
+     */
+    static float ComputeLuminanceSharpnessScore(
+        const uint8_t* y_ptr,
+        int width,
+        int height,
+        int y_row_stride);
+
+    /**
      * Full 3-stage keyframe gatekeeper evaluation (Gate 1 + Gate 2 + Gate 3).
-     * Also updates frame-to-frame angular velocity tracking state.
+     * Also updates frame-to-frame angular/linear velocity and adaptive visual
+     * sharpness blur gate state when `frame_sharpness >= 0.0f`.
      */
     bool EvaluateKeyframeGates(
         ArTrackingState tracking_state,
         const Eigen::Matrix4f& T_wc_curr,
         int64_t timestamp_ns,
         const std::vector<Eigen::Vector4f>& world_pts,
-        int min_valid_points = kMinValidFeaturePoints);
+        int min_valid_points = kMinValidFeaturePoints,
+        float frame_sharpness = -1.0f);
 
     /**
      * Copies the 8-float transformed camera texture UV coordinates corresponding
      * to the 4 OpenGL NDC quad vertices [(-1, -1), (1, -1), (-1, 1), (1, 1)].
      */
     void GetCameraTextureUvs(float* out_uvs) const noexcept;
+
+    /**
+     * Copies the 8-float display-to-CPU-image transformed texture UV coordinates
+     * for rotation-correct Picture-in-Picture depth heatmap rendering.
+     */
+    void GetCpuImageTextureUvs(float* out_uvs) const noexcept;
+
+    /**
+     * Copies the 16-float column-major OpenGL View-Projection matrix (proj * view)
+     * of the active AR camera, aligning 3D world feature points directly with the camera image.
+     */
+    bool GetCameraViewProjectionMatrix(float* out_16_floats) const noexcept;
+
+    /**
+     * Returns the live 3D sparse feature point cloud acquired from ArPointCloud on the latest frame.
+     */
+    std::vector<Eigen::Vector4f> GetLatestPointCloud() const;
+
+    /**
+     * Camera position and position transition telemetry for on-screen debugging.
+     */
+    Eigen::Vector3f GetCurrentPosition() const noexcept;
+    Eigen::Vector3f GetPositionTransition() const noexcept;
+    float GetPositionTransitionDistance() const noexcept;
 
     /**
      * Manually sets the initial anchor pose in OpenGL world coordinates (used by
@@ -205,6 +248,9 @@ public:
     int GetLastValidFeaturePoints() const noexcept { return last_valid_feature_points_; }
     int GetLastPointCloudPointCount() const noexcept { return last_point_cloud_point_count_; }
     float GetLastAngularVelocityRadPerSec() const noexcept { return last_angular_velocity_rad_s_; }
+    float GetLastLinearVelocityMetersPerSec() const noexcept { return last_linear_velocity_m_s_; }
+    float GetLastSharpnessScore() const noexcept { return last_sharpness_score_; }
+    float GetRunningSharpnessBaseline() const noexcept { return running_sharpness_baseline_; }
     bool IsRawDepthSupported() const noexcept { return raw_depth_supported_; }
     bool IsAutomaticDepthSupported() const noexcept { return automatic_depth_supported_; }
     bool HasActiveSession() const noexcept { return session_ != nullptr; }
@@ -212,6 +258,8 @@ public:
     const Eigen::Matrix4f& GetRelocalizationTransform() const noexcept { return T_reloc_world_; }
 
 private:
+    bool EvaluateAndUpdateSharpnessGate(float frame_sharpness);
+
     void UpdateAnchorRelocalizationFromSession();
     void UpdateAnchorRelocalizationFromGlPose(
         ArTrackingState camera_tracking_state,
@@ -241,24 +289,46 @@ private:
     Eigen::Matrix4f initial_anchor_T_wa_ = Eigen::Matrix4f::Identity();
     Eigen::Matrix4f T_reloc_world_ = Eigen::Matrix4f::Identity();
 
-    // Frame-to-frame angular velocity state (Gate 2)
+    // Frame-to-frame angular/linear velocity & adaptive sharpness state (Gate 2)
     bool has_previous_frame_ = false;
     int64_t prev_frame_timestamp_ns_ = 0;
     Eigen::Matrix4f prev_frame_T_wc_ = Eigen::Matrix4f::Identity();
     float last_angular_velocity_rad_s_ = 0.0f;
+    float last_linear_velocity_m_s_ = 0.0f;
+    float last_sharpness_score_ = 0.0f;
+    float running_sharpness_baseline_ = 0.0f;
 
     // Keyframe baseline state (Gate 3)
     bool has_previous_keyframe_ = false;
     Eigen::Matrix4f last_keyframe_T_wc_ = Eigen::Matrix4f::Identity();
     uint64_t accepted_keyframe_count_ = 0;
 
-    // Telemetry state
+    // Live telemetry & camera state
+    mutable std::mutex telemetry_mutex_;
+    Eigen::Vector3f current_camera_pos_{0.0f, 0.0f, 0.0f};
+    Eigen::Vector3f current_pos_transition_{0.0f, 0.0f, 0.0f};
+    float current_trans_distance_ = 0.0f;
+    bool has_initial_pos_ = false;
+    Eigen::Vector3f initial_camera_pos_{0.0f, 0.0f, 0.0f};
+
+    std::vector<Eigen::Vector4f> latest_point_cloud_;
+    bool has_camera_vp_matrix_ = false;
+    Eigen::Matrix4f camera_vp_matrix_ = Eigen::Matrix4f::Identity();
+
     ArTrackingState last_tracking_state_ = AR_TRACKING_STATE_PAUSED;
     int last_valid_feature_points_ = 0;
     int last_point_cloud_point_count_ = 0;
 
     // Display-transformed camera texture UV coordinates [u0,v0, u1,v1, u2,v2, u3,v3]
     float camera_texture_uvs_[8] = {
+        0.0f, 1.0f,
+        1.0f, 1.0f,
+        0.0f, 0.0f,
+        1.0f, 0.0f,
+    };
+
+    // Display-to-CPU image transformed texture UV coordinates
+    float cpu_image_uvs_[8] = {
         0.0f, 1.0f,
         1.0f, 1.0f,
         0.0f, 0.0f,

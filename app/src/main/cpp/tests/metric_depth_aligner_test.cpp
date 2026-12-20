@@ -22,8 +22,8 @@ TEST(MetricDepthAlignerTest, BuildCorrespondencesFiltersRangeConfidenceAndAppend
     std::vector<Eigen::Vector4f> world_pts = {
         // Valid point at z = 0.50m, u = 32, v = 32, conf = 0.85
         {0.0f, 0.0f, 0.50f, 0.85f},
-        // Rejected: low confidence (0.25 < 0.40)
-        {0.0f, 0.0f, 0.50f, 0.25f},
+        // Rejected: low confidence (0.10 < 0.20)
+        {0.0f, 0.0f, 0.50f, 0.10f},
         // Rejected: too close (z = 0.05m < 0.10m)
         {0.0f, 0.0f, 0.05f, 0.90f},
         // Rejected: too far (z = 3.20m > 2.50m)

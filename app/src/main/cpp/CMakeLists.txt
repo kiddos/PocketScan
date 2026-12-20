@@ -27,6 +27,66 @@ if(NOT eigen3_POPULATED)
     FetchContent_Populate(eigen3)
 endif()
 
+get_filename_component(POCKETSCAN_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
+
+# Provide Eigen3Config.cmake so reference/g2o's find_package(Eigen3 REQUIRED NO_MODULE)
+# resolves to PocketScan's FetchContent Eigen 3.4.0 on both Android NDK and host builds.
+set(POCKETSCAN_EIGEN3_CMAKE_DIR "${CMAKE_CURRENT_BINARY_DIR}/eigen3_cmake")
+file(MAKE_DIRECTORY "${POCKETSCAN_EIGEN3_CMAKE_DIR}")
+file(WRITE "${POCKETSCAN_EIGEN3_CMAKE_DIR}/Eigen3Config.cmake"
+    "if(NOT TARGET Eigen3::Eigen)\n"
+    "  add_library(Eigen3::Eigen INTERFACE IMPORTED)\n"
+    "  set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES \"${eigen3_SOURCE_DIR}\")\n"
+    "endif()\n"
+    "set(Eigen3_FOUND TRUE)\n"
+    "set(EIGEN3_INCLUDE_DIR \"${eigen3_SOURCE_DIR}\")\n"
+    "set(EIGEN3_INCLUDE_DIRS \"${eigen3_SOURCE_DIR}\")\n"
+)
+file(WRITE "${POCKETSCAN_EIGEN3_CMAKE_DIR}/Eigen3ConfigVersion.cmake"
+    "set(PACKAGE_VERSION \"3.4.0\")\n"
+    "set(PACKAGE_VERSION_COMPATIBLE TRUE)\n"
+    "set(PACKAGE_VERSION_EXACT TRUE)\n"
+)
+set(Eigen3_DIR "${POCKETSCAN_EIGEN3_CMAKE_DIR}" CACHE PATH "" FORCE)
+list(APPEND CMAKE_FIND_ROOT_PATH "${POCKETSCAN_EIGEN3_CMAKE_DIR}")
+
+# Configure BSD-only static g2o targets
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(G2O_USE_LGPL_LIBS OFF CACHE BOOL "" FORCE)
+set(G2O_USE_CHOLMOD OFF CACHE BOOL "" FORCE)
+set(G2O_USE_CSPARSE OFF CACHE BOOL "" FORCE)
+set(G2O_USE_OPENGL OFF CACHE BOOL "" FORCE)
+set(G2O_USE_LOGGING OFF CACHE BOOL "" FORCE)
+set(G2O_USE_OPENMP OFF CACHE BOOL "" FORCE)
+set(G2O_BUILD_APPS OFF CACHE BOOL "" FORCE)
+set(G2O_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(G2O_BUILD_SLAM2D_TYPES OFF CACHE BOOL "" FORCE)
+set(G2O_BUILD_SLAM3D_TYPES ON CACHE BOOL "" FORCE)
+set(G2O_BUILD_SLAM3D_ADDON_TYPES OFF CACHE BOOL "" FORCE)
+set(G2O_BUILD_SBA_TYPES ON CACHE BOOL "" FORCE)
+set(G2O_BUILD_ICP_TYPES ON CACHE BOOL "" FORCE)
+set(G2O_BUILD_SIM3_TYPES ON CACHE BOOL "" FORCE)
+set(BUILD_UNITTESTS OFF CACHE BOOL "" FORCE)
+set(G2O_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(DO_SSE_AUTODETECT OFF CACHE BOOL "" FORCE)
+set(DISABLE_SSE2 ON CACHE BOOL "" FORCE)
+set(DISABLE_SSE3 ON CACHE BOOL "" FORCE)
+set(DISABLE_SSE4_1 ON CACHE BOOL "" FORCE)
+set(DISABLE_SSE4_2 ON CACHE BOOL "" FORCE)
+set(DISABLE_SSE4_A ON CACHE BOOL "" FORCE)
+
+add_subdirectory("${POCKETSCAN_ROOT_DIR}/reference/g2o" "${CMAKE_CURRENT_BINARY_DIR}/g2o" EXCLUDE_FROM_ALL)
+
+set(POCKETSCAN_G2O_LIBS
+    g2o::core
+    g2o::stuff
+    g2o::solver_eigen
+    g2o::types_slam3d
+    g2o::types_sba
+    g2o::types_icp
+    g2o::types_sim3
+)
+
 include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${eigen3_SOURCE_DIR}
@@ -89,6 +149,7 @@ if(ANDROID)
         tflite_c
         tflite_gpu_delegate
         Open3D
+        ${POCKETSCAN_G2O_LIBS}
     )
 endif()
 
@@ -114,8 +175,6 @@ if(POCKETSCAN_BUILD_TESTS)
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(googletest stb)
-
-    get_filename_component(POCKETSCAN_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 
     add_executable(pocketscan_step1_tests
         tests/test_helpers.cpp
@@ -240,6 +299,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_step4_tests
         PRIVATE
         Open3D
+        ${POCKETSCAN_G2O_LIBS}
         GTest::gtest_main
     )
     if(ANDROID)
@@ -277,6 +337,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_step5_1_tests
         PRIVATE
         Open3D
+        ${POCKETSCAN_G2O_LIBS}
         GTest::gtest_main
     )
     if(ANDROID)
@@ -316,6 +377,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_step5_2_tests
         PRIVATE
         Open3D
+        ${POCKETSCAN_G2O_LIBS}
         GTest::gtest_main
     )
     if(ANDROID)
@@ -355,6 +417,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_step5_3_tests
         PRIVATE
         Open3D
+        ${POCKETSCAN_G2O_LIBS}
         GTest::gtest_main
     )
     if(ANDROID)
@@ -370,4 +433,43 @@ if(POCKETSCAN_BUILD_TESTS)
         target_link_libraries(pocketscan_step5_3_tests PRIVATE OpenMP::OpenMP_CXX)
     endif()
     gtest_discover_tests(pocketscan_step5_3_tests)
+
+    add_executable(pocketscan_quality_tests
+        tests/test_helpers.cpp
+        tests/reconstruction_quality_test.cpp
+        src/reconstruction_pipeline.cpp
+        src/tsdf_volume_manager.cpp
+        src/pose_graph_optimizer.cpp
+        src/depth_estimator.cpp
+        src/metric_depth_aligner.cpp
+        src/image_preprocess_neon.cpp
+        src/arcore_tracker.cpp
+    )
+    target_compile_definitions(pocketscan_quality_tests PRIVATE
+        POCKETSCAN_TEST_DATA_DIR="${POCKETSCAN_ROOT_DIR}/data/table_scene"
+        POCKETSCAN_MODELS_DIR="${POCKETSCAN_ROOT_DIR}/app/src/main/assets/models"
+    )
+    target_include_directories(pocketscan_quality_tests PRIVATE
+        ${stb_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    )
+    target_link_libraries(pocketscan_quality_tests
+        PRIVATE
+        Open3D
+        ${POCKETSCAN_G2O_LIBS}
+        GTest::gtest_main
+    )
+    if(ANDROID)
+        target_link_libraries(pocketscan_quality_tests PRIVATE
+            arcore_sdk_c
+            tflite_c
+            tflite_gpu_delegate
+            android
+            log
+        )
+    endif()
+    if(OpenMP_CXX_FOUND)
+        target_link_libraries(pocketscan_quality_tests PRIVATE OpenMP::OpenMP_CXX)
+    endif()
+    gtest_discover_tests(pocketscan_quality_tests)
 endif()

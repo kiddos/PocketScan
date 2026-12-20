@@ -47,6 +47,13 @@ struct MockCreatedObject : public _jobject {
     float last_scale_factor = 0.0f;
     int matched_sparse_points = 0;
     int tracking_state = 0;
+    float pos_x = 0.0f;
+    float pos_y = 0.0f;
+    float pos_z = 0.0f;
+    float trans_x = 0.0f;
+    float trans_y = 0.0f;
+    float trans_z = 0.0f;
+    float trans_distance = 0.0f;
 
     // MeshExportSummary fields
     bool success = false;
@@ -130,7 +137,7 @@ jmethodID MockGetMethodID(
     const std::string method_sig(sig);
     if (clazz == &g_mock_jni->scan_progress_cls &&
         method_name == "<init>" &&
-        method_sig == "(IFFII)V") {
+        method_sig == "(IFFIIFFFFFFF)V") {
         return reinterpret_cast<jmethodID>(g_mock_jni->scan_progress_ctor_token);
     }
     if (clazz == &g_mock_jni->mesh_summary_cls &&
@@ -163,6 +170,13 @@ jobject MockNewObjectV(
         obj->last_scale_factor = static_cast<float>(va_arg(args, double));
         obj->matched_sparse_points = va_arg(args, jint);
         obj->tracking_state = va_arg(args, jint);
+        obj->pos_x = static_cast<float>(va_arg(args, double));
+        obj->pos_y = static_cast<float>(va_arg(args, double));
+        obj->pos_z = static_cast<float>(va_arg(args, double));
+        obj->trans_x = static_cast<float>(va_arg(args, double));
+        obj->trans_y = static_cast<float>(va_arg(args, double));
+        obj->trans_z = static_cast<float>(va_arg(args, double));
+        obj->trans_distance = static_cast<float>(va_arg(args, double));
     } else if (clazz == &g_mock_jni->mesh_summary_cls &&
                ctor_id == g_mock_jni->mesh_summary_ctor_token) {
         obj->kind = MockObjectKind::kMeshExportSummary;

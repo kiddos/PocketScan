@@ -32,8 +32,10 @@ struct MeshExportResult {
  * Responsibilities:
  *   1. Maintains a sliding window (std::deque<MetricKeyframe>) of the last M = 2
  *      integrated keyframes and applies a COLMAP-inspired multi-view geometric
- *      consistency check: pixels whose unprojected 3D point reprojects into a
- *      previous keyframe with > 5% relative depth discrepancy are masked to 0.
+ *      consistency check: pixels whose unprojected 3D point lands > 8% in front of
+ *      a previous keyframe's surface (free-space violation) are masked to 0; points
+ *      > 8% behind it are masked only if the reference surface reprojects onto the
+ *      same pixel (otherwise it is treated as an occlusion and kept).
  *   2. Maintains a 3D Region-of-Interest (ROI) bounding box in world coordinates
  *      (roi_box_world_) and masks out any pixel whose depth z is outside
  *      [0.10 m, 1.50 m] or whose unprojected 3D world point falls outside the ROI box.
@@ -55,7 +57,9 @@ public:
     static constexpr float kMinIntegrationDepthM = 0.10f;
     static constexpr float kMaxIntegrationDepthM = 1.50f;
     static constexpr size_t kDefaultConsistencyWindowSize = 2;
-    static constexpr float kDefaultMaxRelativeDepthDiff = 0.05f;  // 5%
+    // 8%: monocular depth after per-frame scale/shift alignment routinely disagrees by
+    // 5-7% across views; a 5% gate discarded large fractions of valid surface.
+    static constexpr float kDefaultMaxRelativeDepthDiff = 0.08f;
 
     // Phase 5.1: 4-Stage Mesh Post-Processing Constants
     static constexpr int kDefaultTaubinIterations = 8;

@@ -3,6 +3,7 @@
 #include <Eigen/Dense>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 #include "keyframe_packet.h"
@@ -27,6 +28,7 @@ struct ScaleShiftResult {
     float shift = 0.0f;
     bool valid = false;
     size_t num_correspondences = 0;
+    size_t arcore_correspondences = 0;
 };
 
 /**
@@ -51,8 +53,9 @@ struct ScaleShiftResult {
  */
 class MetricDepthAligner {
 public:
-    static constexpr float kMinPointConfidence = 0.4f;
-    static constexpr uint8_t kMinRawDepthConfidence = 200;
+    static constexpr float kMinPointConfidence = 0.2f;
+    static constexpr uint8_t kMinRawDepthConfidence = 140;
+    static constexpr float kPrevKeyframeCorrWeight = 0.35f;
     static constexpr int kRawDepthGridStride = 16;
     static constexpr float kMinValidDepthM = 0.10f;
     static constexpr float kMaxValidDepthM = 2.50f;
@@ -66,6 +69,8 @@ public:
     static constexpr float kTemporalRegLambda = 0.5f;
     static constexpr float kMinPhysicalScale = 1e-5f;
     static constexpr float kMaxScaleJumpRatio = 2.5f;
+    static constexpr size_t kScaleHistoryWindow = 15;
+    static constexpr float kMinInlierWeightFraction = 0.40f;
 
     static constexpr float kMaxSilhouetteGradientMetersPerPx = 0.04f;
     static constexpr int kBilateralRadius = 2;  // 5x5 window
@@ -208,6 +213,15 @@ public:
     int GetConsecutivePriorFallbacks() const noexcept { return consecutive_prior_fallbacks_; }
     float GetRunningMedianScale() const;
 
+    /**
+     * Updates the cached reference keyframe pose and applies optional affine
+     * inverse-depth correction after sliding-window bundle adjustment.
+     */
+    void UpdateReferenceKeyframePose(
+        const Eigen::Matrix4f& T_wc,
+        float affine_a = 1.0f,
+        float affine_b = 0.0f);
+
 private:
     static std::pair<float, float> ComputeRansacWarmStart(
         const std::vector<Correspondence>& corrs,
@@ -219,7 +233,14 @@ private:
     float prev_s_ = 1.0f;
     float prev_t_ = 0.0f;
     int consecutive_prior_fallbacks_ = 0;
+    int consecutive_scale_jump_rejects_ = 0;
     std::vector<float> scale_history_;
+
+    mutable std::mutex ref_mutex_;
+    bool has_ref_keyframe_ = false;
+    Eigen::Matrix4f ref_T_wc_ = Eigen::Matrix4f::Identity();
+    Intrinsics ref_K_{};
+    std::vector<float> ref_depth_m_;
 };
 
 }  // namespace pocketscan

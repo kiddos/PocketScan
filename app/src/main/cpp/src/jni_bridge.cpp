@@ -33,7 +33,7 @@ namespace {
 
 constexpr const char* kScanProgressClassName =
     "app/kiddos/pocketscan/engine/ScanProgress";
-constexpr const char* kScanProgressCtorSig = "(IFFII)V";
+constexpr const char* kScanProgressCtorSig = "(IFFIIFFFFFFF)V";
 
 constexpr const char* kMeshExportSummaryClassName =
     "app/kiddos/pocketscan/engine/MeshExportSummary";
@@ -84,7 +84,14 @@ jobject ConstructScanProgressJvmObject(JNIEnv* env, const ScanProgress& progress
         static_cast<jfloat>(progress.last_inference_ms),
         static_cast<jfloat>(progress.last_scale_factor),
         static_cast<jint>(progress.matched_sparse_points),
-        static_cast<jint>(progress.tracking_state));
+        static_cast<jint>(progress.tracking_state),
+        static_cast<jfloat>(progress.pos_x),
+        static_cast<jfloat>(progress.pos_y),
+        static_cast<jfloat>(progress.pos_z),
+        static_cast<jfloat>(progress.trans_x),
+        static_cast<jfloat>(progress.trans_y),
+        static_cast<jfloat>(progress.trans_z),
+        static_cast<jfloat>(progress.trans_distance));
 }
 
 jobject ConstructMeshExportSummaryJvmObject(JNIEnv* env, const MeshExportSummary& summary) {
@@ -488,16 +495,28 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine
     }
 }
 
-JNIEXPORT void JNICALL
-Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSyntheticScanEnabled(
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeFlushQueues(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
     jlong handle,
-    jboolean enabled) {
+    jint timeout_ms) {
     auto* pipeline = pocketscan::FromHandle(handle);
-    if (pipeline != nullptr) {
-        pipeline->SetSyntheticScanEnabled(enabled == JNI_TRUE);
+    if (pipeline == nullptr) {
+        return JNI_FALSE;
     }
+    return pipeline->FlushInFlightQueues(static_cast<int>(timeout_ms)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jobject JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetScanProgress(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    const pocketscan::ScanProgress progress =
+        (pipeline != nullptr) ? pipeline->GetScanProgress() : pocketscan::ScanProgress{};
+    return pocketscan::ConstructScanProgressJvmObject(env, progress);
 }
 
 JNIEXPORT jbyteArray JNICALL
@@ -626,6 +645,173 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetCameraText
     pipeline->GetCameraTextureUvs(uvs);
     env->SetFloatArrayRegion(out_uvs, 0, 8, uvs);
     return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetCpuImageTextureUvs(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloatArray out_uvs) {
+    if (env == nullptr || out_uvs == nullptr) {
+        return JNI_FALSE;
+    }
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return JNI_FALSE;
+    }
+#ifdef __ANDROID__
+    if (env->GetArrayLength(out_uvs) < 8) {
+        return JNI_FALSE;
+    }
+#else
+    if (env->functions && env->functions->GetArrayLength && env->GetArrayLength(out_uvs) < 8) {
+        return JNI_FALSE;
+    }
+#endif
+    float uvs[8];
+    pipeline->GetCpuImageTextureUvs(uvs);
+    env->SetFloatArrayRegion(out_uvs, 0, 8, uvs);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetCameraViewProjectionMatrix(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloatArray out_matrix) {
+    if (env == nullptr || out_matrix == nullptr) {
+        return JNI_FALSE;
+    }
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return JNI_FALSE;
+    }
+#ifdef __ANDROID__
+    if (env->GetArrayLength(out_matrix) < 16) {
+        return JNI_FALSE;
+    }
+#else
+    if (env->functions && env->functions->GetArrayLength && env->GetArrayLength(out_matrix) < 16) {
+        return JNI_FALSE;
+    }
+#endif
+    float matrix[16];
+    if (!pipeline->GetCameraViewProjectionMatrix(matrix)) {
+        return JNI_FALSE;
+    }
+    env->SetFloatArrayRegion(out_matrix, 0, 16, matrix);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMeshPreviewEnabled(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->SetMeshPreviewEnabled(enabled == JNI_TRUE);
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshVersion(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return 0;
+    }
+    return static_cast<jlong>(pipeline->GetPreviewMeshVersion());
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshVertices(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle) {
+    if (env == nullptr) {
+        return nullptr;
+    }
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return nullptr;
+    }
+    pocketscan::PreviewMeshSnapshot snapshot;
+    if (!pipeline->CopyPreviewMesh(snapshot) || snapshot.vertices.empty()) {
+        return nullptr;
+    }
+    const jsize count = static_cast<jsize>(snapshot.vertices.size());
+    jfloatArray arr = env->NewFloatArray(count);
+    if (arr != nullptr) {
+        env->SetFloatArrayRegion(arr, 0, count, snapshot.vertices.data());
+    }
+    return arr;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshIndices(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle) {
+    if (env == nullptr) {
+        return nullptr;
+    }
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return nullptr;
+    }
+    pocketscan::PreviewMeshSnapshot snapshot;
+    if (!pipeline->CopyPreviewMesh(snapshot) || snapshot.indices.empty()) {
+        return nullptr;
+    }
+    const jsize count = static_cast<jsize>(snapshot.indices.size());
+    jintArray arr = env->NewIntArray(count);
+    if (arr != nullptr) {
+        static_assert(sizeof(jint) == sizeof(int32_t), "jint must be 32-bit");
+        env->SetIntArrayRegion(
+            arr, 0, count, reinterpret_cast<const jint*>(snapshot.indices.data()));
+    }
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled,
+    jboolean enable_global_ba,
+    jboolean lock_depth_shift,
+    jfloat max_scale_deviation,
+    jfloat surface_weight_scale,
+    jfloat vio_prior_scale,
+    jint sliding_window_interval,
+    jint sliding_window_size,
+    jint global_iterations) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return;
+    }
+    pocketscan::BaConfig cfg;
+    cfg.enabled = (enabled == JNI_TRUE);
+    cfg.enable_global_ba = (enable_global_ba == JNI_TRUE);
+    cfg.lock_depth_shift = (lock_depth_shift == JNI_TRUE);
+    cfg.max_scale_deviation = static_cast<float>(max_scale_deviation);
+    cfg.surface_weight_scale = static_cast<float>(surface_weight_scale);
+    cfg.vio_prior_scale = static_cast<float>(vio_prior_scale);
+    cfg.sliding_window_interval = static_cast<int>(sliding_window_interval);
+    cfg.sliding_window_size = static_cast<int>(sliding_window_size);
+    cfg.global_iterations = static_cast<int>(global_iterations);
+    pipeline->SetBaConfig(cfg);
+    LOGI("nativeSetBaConfig: enabled=%d, global_ba=%d, lock_shift=%d, max_scale_dev=%.2f, surf_w=%.2f, vio_w=%.2f, sw_int=%d, sw_size=%d, global_iters=%d",
+         cfg.enabled ? 1 : 0, cfg.enable_global_ba ? 1 : 0, cfg.lock_depth_shift ? 1 : 0,
+         cfg.max_scale_deviation, cfg.surface_weight_scale, cfg.vio_prior_scale,
+         cfg.sliding_window_interval, cfg.sliding_window_size, cfg.global_iterations);
 }
 
 JNIEXPORT jstring JNICALL

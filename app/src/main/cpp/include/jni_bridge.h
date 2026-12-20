@@ -29,6 +29,7 @@ class _jstring : public _jobject {};
 class _jthrowable : public _jobject {};
 class _jarray : public _jobject {};
 class _jbyteArray : public _jarray {};
+class _jintArray : public _jarray {};
 class _jfloatArray : public _jarray {};
 
 using jobject = _jobject*;
@@ -37,6 +38,7 @@ using jstring = _jstring*;
 using jthrowable = _jthrowable*;
 using jarray = _jarray*;
 using jbyteArray = _jbyteArray*;
+using jintArray = _jintArray*;
 using jfloatArray = _jfloatArray*;
 
 struct _jfieldID;
@@ -76,6 +78,8 @@ struct JNINativeInterface {
     void (*ReleaseStringUTFChars)(JNIEnv*, jstring, const char*);
     jbyteArray (*NewByteArray)(JNIEnv*, jsize);
     void (*SetByteArrayRegion)(JNIEnv*, jbyteArray, jsize, jsize, const jbyte*);
+    jintArray (*NewIntArray)(JNIEnv*, jsize);
+    void (*SetIntArrayRegion)(JNIEnv*, jintArray, jsize, jsize, const jint*);
     jfloatArray (*NewFloatArray)(JNIEnv*, jsize);
     void (*SetFloatArrayRegion)(JNIEnv*, jfloatArray, jsize, jsize, const jfloat*);
     jsize (*GetArrayLength)(JNIEnv*, jarray);
@@ -154,6 +158,14 @@ struct _JNIEnv {
     void SetFloatArrayRegion(jfloatArray array, jsize start, jsize len, const jfloat* buf) {
         if (functions && functions->SetFloatArrayRegion) {
             functions->SetFloatArrayRegion(this, array, start, len, buf);
+        }
+    }
+    jintArray NewIntArray(jsize len) {
+        return functions && functions->NewIntArray ? functions->NewIntArray(this, len) : nullptr;
+    }
+    void SetIntArrayRegion(jintArray array, jsize start, jsize len, const jint* buf) {
+        if (functions && functions->SetIntArrayRegion) {
+            functions->SetIntArrayRegion(this, array, start, len, buf);
         }
     }
 };
@@ -291,13 +303,6 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine
     jobject thiz,
     jlong handle);
 
-JNIEXPORT void JNICALL
-Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSyntheticScanEnabled(
-    JNIEnv* env,
-    jobject thiz,
-    jlong handle,
-    jboolean enabled);
-
 JNIEXPORT jbyteArray JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestDepthHeatmapRgba(
     JNIEnv* env,
@@ -318,6 +323,67 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetRoiWirefra
     JNIEnv* env,
     jobject thiz,
     jlong handle);
+
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetCameraTextureUvs(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jfloatArray out_uvs);
+
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetCpuImageTextureUvs(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jfloatArray out_uvs);
+
+JNIEXPORT jboolean JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetCameraViewProjectionMatrix(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jfloatArray out_matrix);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMeshPreviewEnabled(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jboolean enabled);
+
+JNIEXPORT jlong JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshVersion(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle);
+
+JNIEXPORT jfloatArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshVertices(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle);
+
+JNIEXPORT jintArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshIndices(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jboolean enabled,
+    jboolean enable_global_ba,
+    jboolean lock_depth_shift,
+    jfloat max_scale_deviation,
+    jfloat surface_weight_scale,
+    jfloat vio_prior_scale,
+    jint sliding_window_interval,
+    jint sliding_window_size,
+    jint global_iterations);
 
 JNIEXPORT jstring JNICALL
 Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(

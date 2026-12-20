@@ -3,6 +3,7 @@
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +32,13 @@ struct ScanProgress {
     float last_scale_factor = 1.0f;
     int matched_sparse_points = 0;
     int tracking_state = static_cast<int>(AR_TRACKING_STATE_PAUSED);
+    float pos_x = 0.0f;
+    float pos_y = 0.0f;
+    float pos_z = 0.0f;
+    float trans_x = 0.0f;
+    float trans_y = 0.0f;
+    float trans_z = 0.0f;
+    float trans_distance = 0.0f;
 };
 
 /**
@@ -47,12 +55,26 @@ struct MeshExportSummary {
 };
 
 /**
+ * Snapshot of the live reconstructed TSDF triangle mesh for AR world-space preview rendering.
+ * `vertices` stores 9 interleaved floats per vertex: [x, y, z, nx, ny, nz, r, g, b].
+ * `indices` stores 3 vertex indices per triangle.
+ */
+struct PreviewMeshSnapshot {
+    uint64_t version = 0;
+    std::vector<float> vertices;
+    std::vector<int32_t> indices;
+};
+
+/**
  * Configuration parameters for initializing `ReconstructionPipeline`.
  */
 struct PipelineConfig {
     AAssetManager* asset_manager = nullptr;
     std::string cache_dir;
-    std::string model_asset_path = "models/depth_anything_v2_small_fp16.tflite";
+    std::string model_asset_path =
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small);
+    std::string hardware_depth_fallback_model_path =
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small);
     float voxel_size_meters = TsdfVolumeManager::kDefaultVoxelLengthM;
     float sdf_trunc_meters = TsdfVolumeManager::kDefaultSdfTruncM;
     int volume_unit_resolution = TsdfVolumeManager::kDefaultVolumeUnitResolution;
@@ -81,6 +103,10 @@ struct PipelineConfig {
 class ReconstructionPipeline {
 public:
     static constexpr size_t kQueueCapacity = 4;
+    static constexpr size_t kMaxCachedKeyframesForReintegration = 80;
+    static constexpr size_t kPreviewMeshMaxTriangles = 50000;
+    static constexpr int kPreviewMeshKeyframeInterval = 2;
+    static constexpr int64_t kPreviewMeshMinIntervalMs = 1000;
 
     ReconstructionPipeline();
     ~ReconstructionPipeline();
@@ -96,10 +122,13 @@ public:
     bool Init(
         AAssetManager* asset_manager,
         const std::string& cache_dir,
-        const std::string& model_asset_path = "models/depth_anything_v2_small_fp16.tflite",
+        const std::string& model_asset_path =
+            ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small),
         float voxel_size_meters = TsdfVolumeManager::kDefaultVoxelLengthM,
         float sdf_trunc_meters = TsdfVolumeManager::kDefaultSdfTruncM,
-        const DepthEstimatorOptions& depth_options = {});
+        const DepthEstimatorOptions& depth_options = {},
+        const std::string& hardware_depth_fallback_model_path =
+            ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small));
 
     /**
      * Overload accepting a full `PipelineConfig` struct.
@@ -115,10 +144,13 @@ public:
     bool Reconfigure(
         AAssetManager* asset_manager,
         const std::string& cache_dir,
-        const std::string& model_asset_path = "models/depth_anything_v2_small_fp16.tflite",
+        const std::string& model_asset_path =
+            ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small),
         float voxel_size_meters = TsdfVolumeManager::kDefaultVoxelLengthM,
         float sdf_trunc_meters = TsdfVolumeManager::kDefaultSdfTruncM,
-        const DepthEstimatorOptions& depth_options = {});
+        const DepthEstimatorOptions& depth_options = {},
+        const std::string& hardware_depth_fallback_model_path =
+            ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small));
 
     bool Reconfigure(const PipelineConfig& config);
 
@@ -158,6 +190,13 @@ public:
      * model's native input dimensions).
      */
     void SetTargetDepthResolution(int width, int height);
+
+    /**
+     * Updates g2o Bundle Adjustment parameters (thread-safe, applies live to
+     * subsequent sliding-window and export-time global BA runs).
+     */
+    void SetBaConfig(const BaConfig& config);
+    BaConfig GetBaConfig() const;
 
     /**
      * Steps the ARCore session on the 60 FPS OpenGL render thread, enqueues a
@@ -208,12 +247,7 @@ public:
     ScanProgress GetScanProgress() const noexcept;
 
     /**
-     * Phase 5.3 Overlay & Emulator Simulation Helpers:
-     *   - `SetSyntheticScanEnabled`: Enables synthetic keyframe generation during
-     *     `OnDrawFrame` when running on an emulator or device without an active
-     *     ARCore session.
-     *   - `StepSyntheticScanFrame`: Feeds one synthetic keyframe viewing the center
-     *     of the active 3D ROI bounding box through `ProcessMockFrame`.
+     * Phase 5.3 Overlay Helpers:
      *   - `GetLatestSparsePoints`: Returns the latest sparse 3D feature points
      *     (`[x, y, z, confidence]^T`) for `ScanOverlayRenderer`.
      *   - `GetLatestDepthHeatmapRgba`: Generates a Picture-in-Picture (PiP) RGBA8888
@@ -221,14 +255,11 @@ public:
      *   - `GetRoiWireframeVertices`: Generates the 12 wireframe edges (24 vertices = 72 floats)
      *     of the currently configured 3D ROI bounding box.
      */
-    void SetSyntheticScanEnabled(bool enabled) noexcept;
-    bool IsSyntheticScanEnabled() const noexcept {
-        return synthetic_scan_enabled_.load(std::memory_order_relaxed);
-    }
-    bool StepSyntheticScanFrame();
 
     std::vector<Eigen::Vector4f> GetLatestSparsePoints(size_t max_points = 256) const;
     void GetCameraTextureUvs(float* out_uvs) const noexcept;
+    void GetCpuImageTextureUvs(float* out_uvs) const noexcept;
+    bool GetCameraViewProjectionMatrix(float* out_16_floats) const noexcept;
     bool GetLatestDepthHeatmapRgba(
         int dst_w,
         int dst_h,
@@ -236,6 +267,18 @@ public:
         float min_depth_m = TsdfVolumeManager::kMinIntegrationDepthM,
         float max_depth_m = TsdfVolumeManager::kMaxIntegrationDepthM) const;
     void GetRoiWireframeVertices(std::vector<float>& out_vertices) const;
+
+    /**
+     * Live 3D mesh preview controls & snapshot accessors for AR world-space overlay rendering.
+     */
+    void SetMeshPreviewEnabled(bool enabled) noexcept;
+    bool IsMeshPreviewEnabled() const noexcept {
+        return mesh_preview_enabled_.load(std::memory_order_relaxed);
+    }
+    uint64_t GetPreviewMeshVersion() const noexcept {
+        return preview_mesh_version_.load(std::memory_order_acquire);
+    }
+    bool CopyPreviewMesh(PreviewMeshSnapshot& out_snapshot) const;
 
     bool IsRunning() const noexcept { return running_.load(std::memory_order_acquire); }
     int GetKeyframeCount() const noexcept { return keyframe_count_.load(std::memory_order_relaxed); }
@@ -280,6 +323,9 @@ private:
     void ProcessHardwareDepthKeyframe(KeyframePacket&& packet);
     void ProcessMetricKeyframeOnTsdfWorker(const MetricKeyframe& metric_kf);
     bool AreQueuesAndWorkersIdle() const noexcept;
+    void ClearCachedKeyframes();
+    void ClearPreviewMesh();
+    void MaybeUpdatePreviewMesh(int integrated_keyframes);
 
     // Owned pipeline components
     ArCoreTracker arcore_tracker_;
@@ -314,20 +360,33 @@ private:
 
     // Condition variables for low-power background worker wakeup and queue draining
     mutable std::mutex worker_mutex_;
+    mutable std::mutex depth_estimator_mutex_;
     std::condition_variable depth_cv_;
     std::condition_variable tsdf_cv_;
     std::condition_variable idle_cv_;
 
-    // Phase 5.3 overlay snapshot & synthetic emulator scan state
+    // Phase 5.3 overlay snapshot state
     mutable std::mutex overlay_mutex_;
     std::vector<Eigen::Vector4f> latest_sparse_points_;
     std::vector<float> latest_metric_depth_;
     int latest_depth_w_ = 0;
     int latest_depth_h_ = 0;
 
-    std::atomic<bool> synthetic_scan_enabled_{false};
-    std::atomic<uint64_t> synthetic_draw_frame_tick_{0};
-    std::atomic<uint64_t> synthetic_keyframes_emitted_{0};
+    // Cached keyframes for globally consistent TSDF re-integration after PoseGraph optimization
+    mutable std::mutex integrated_keyframes_mutex_;
+    std::vector<MetricKeyframe> integrated_keyframes_;
+    // Keyframes integrated into the TSDF but not cached (cache full). When non-zero,
+    // post-optimization re-integration is skipped: resetting the volume and replaying
+    // only the cached subset would silently delete the uncached surface observations.
+    size_t uncached_integrated_keyframes_ = 0;
+
+    // Live 3D preview mesh state (produced by tsdf_worker_, consumed by GL thread via JNI)
+    std::atomic<bool> mesh_preview_enabled_{true};
+    std::atomic<uint64_t> preview_mesh_version_{0};
+    mutable std::mutex preview_mesh_mutex_;
+    PreviewMeshSnapshot latest_preview_mesh_;
+    int last_preview_keyframe_count_ = 0;
+    std::chrono::steady_clock::time_point last_preview_extract_time_{};
 };
 
 }  // namespace pocketscan
