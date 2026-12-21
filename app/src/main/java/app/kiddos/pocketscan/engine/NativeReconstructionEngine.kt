@@ -286,6 +286,14 @@ class NativeReconstructionEngine {
         }
     }
 
+    fun setCaptureEnabled(enabled: Boolean) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetCaptureEnabled(nativeHandle, enabled)
+            }
+        }
+    }
+
     fun getPreviewMeshVersion(): Long {
         readLock.withLock {
             if (nativeHandle == 0L) return 0L
@@ -379,6 +387,7 @@ class NativeReconstructionEngine {
     external fun nativeGetCpuImageTextureUvs(handle: Long, outUvs: FloatArray): Boolean
     external fun nativeGetCameraViewProjectionMatrix(handle: Long, outMatrix: FloatArray): Boolean
     external fun nativeSetMeshPreviewEnabled(handle: Long, enabled: Boolean)
+    external fun nativeSetCaptureEnabled(handle: Long, enabled: Boolean)
     external fun nativeGetPreviewMeshVersion(handle: Long): Long
     external fun nativeGetPreviewMeshVertices(handle: Long): FloatArray?
     external fun nativeGetPreviewMeshIndices(handle: Long): IntArray?

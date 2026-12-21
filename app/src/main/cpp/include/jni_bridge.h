@@ -352,6 +352,13 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMeshPrevie
     jlong handle,
     jboolean enabled);
 
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetCaptureEnabled(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jboolean enabled);
+
 JNIEXPORT jlong JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshVersion(
     JNIEnv* env,

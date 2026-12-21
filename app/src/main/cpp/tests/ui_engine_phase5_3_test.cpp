@@ -905,5 +905,92 @@ TEST(Phase5_3UiAndEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
         env, nullptr, handle);
 }
 
+// ============================================================================
+// TC-P5.3-08: Stopping Keyframe Capture on Finish & Reconstruct
+// ============================================================================
+TEST(Phase5_3UiAndEngineTest, StopCaptureOnFinishReconstructsExistingKeyframes) {
+    ScopedMockJniEnv mock_jni;
+    JNIEnv* env = &mock_jni.env;
+    ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
+
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(models_dir.empty());
+    const std::string model_path =
+        (models_dir / "midas_v21_small_256_fp16.tflite").string();
+
+    const std::filesystem::path cache_dir =
+        std::filesystem::temp_directory_path() / "pocketscan_phase5_3_capture_toggle_cache";
+    std::filesystem::remove_all(cache_dir);
+    std::filesystem::create_directories(cache_dir);
+
+    jlong handle =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeCreateEngine(
+            env,
+            nullptr,
+            nullptr,
+            mock_jni.MakeJString(cache_dir.string()),
+            mock_jni.MakeJString(model_path),
+            0.005f,
+            0.020f);
+    ASSERT_NE(handle, 0);
+
+    auto* pipeline = reinterpret_cast<ReconstructionPipeline*>(static_cast<intptr_t>(handle));
+    ASSERT_NE(pipeline, nullptr);
+    pipeline->SetRoiBoundingBox(-0.60f, -0.60f, -1.00f, 0.60f, 0.60f, 1.00f);
+    ASSERT_TRUE(pipeline->IsCaptureEnabled());
+
+    // Capture 2 keyframes
+    EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 0));
+    EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 1));
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
+    const int captured_count = pipeline->GetKeyframeCount();
+    EXPECT_EQ(captured_count, 2);
+
+    // Simulate pressing "Finish & Reconstruct": stop capturing new keyframes
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetCaptureEnabled(
+        env, nullptr, handle, JNI_FALSE);
+    EXPECT_FALSE(pipeline->IsCaptureEnabled());
+
+    // Further frames should not enqueue new keyframes
+    EXPECT_FALSE(FeedMockTestKeyframe(pipeline, 2));
+    EXPECT_FALSE(FeedMockTestKeyframe(pipeline, 3));
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
+    EXPECT_EQ(pipeline->GetKeyframeCount(), captured_count);
+
+    // Reconstruct using the already-captured keyframes
+    const std::filesystem::path out_dir =
+        std::filesystem::temp_directory_path() / "pocketscan_phase5_3_capture_toggle_out";
+    std::filesystem::remove_all(out_dir);
+    const std::string glb_path = (out_dir / "model.glb").string();
+    const std::string obj_path = (out_dir / "model.obj").string();
+
+    jobject summary_obj =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMesh(
+            env,
+            nullptr,
+            handle,
+            mock_jni.MakeJString(glb_path),
+            mock_jni.MakeJString(obj_path));
+    ASSERT_NE(summary_obj, nullptr);
+    const auto* summary = static_cast<MockCreatedObject*>(summary_obj);
+    ASSERT_TRUE(summary->success) << summary->error_message;
+    EXPECT_GT(summary->vertex_count, 0);
+    EXPECT_GT(summary->triangle_count, 0);
+    EXPECT_EQ(pipeline->GetKeyframeCount(), captured_count);
+
+    // Resetting the volume re-enables keyframe capture
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeResetVolume(
+        env, nullptr, handle);
+    EXPECT_TRUE(pipeline->IsCaptureEnabled());
+    EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 4));
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
+    EXPECT_EQ(pipeline->GetKeyframeCount(), 1);
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
+        env, nullptr, handle);
+    std::filesystem::remove_all(cache_dir);
+    std::filesystem::remove_all(out_dir);
+}
+
 }  // namespace
 }  // namespace pocketscan

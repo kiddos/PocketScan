@@ -61,6 +61,7 @@ class ArScanFragment : Fragment() {
     private var overlayRenderer: ScanOverlayRenderer? = null
     private var isHardwareArSessionActive = false
     private var suppressSpinnerCallback = false
+    private var isReconstructing = false
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -149,6 +150,9 @@ class ArScanFragment : Fragment() {
             initializeNativeEngine(scanConfig)
         }
         isHardwareArSessionActive = engine.onResume(ctx.applicationContext, act)
+        if (!isReconstructing) {
+            engine.setCaptureEnabled(true)
+        }
         overlayRenderer?.setHardwareArActive(isHardwareArSessionActive)
         binding.glSurfaceView.onResume()
     }
@@ -445,9 +449,14 @@ class ArScanFragment : Fragment() {
     }
 
     private fun finishAndReconstructMesh() {
+        if (isReconstructing) return
+        isReconstructing = true
+        // Immediately stop capturing new keyframes and reconstruct from already-captured keyframes.
+        engine.setCaptureEnabled(false)
+
         binding.progressOverlay.visibility = View.VISIBLE
         binding.tvProgressStatus.text =
-            "Flushing Keyframes & Extracting Marching Cubes 3D Mesh..."
+            "Stopping Capture & Reconstructing 3D Mesh..."
         binding.btnFinishReconstruct.isEnabled = false
         binding.btnStartResetScan.isEnabled = false
 
@@ -465,7 +474,11 @@ class ArScanFragment : Fragment() {
             )
 
             withContext(Dispatchers.Main) {
-                if (_binding == null) return@withContext
+                isReconstructing = false
+                if (_binding == null) {
+                    engine.setCaptureEnabled(true)
+                    return@withContext
+                }
                 binding.progressOverlay.visibility = View.GONE
                 binding.btnFinishReconstruct.isEnabled = true
                 binding.btnStartResetScan.isEnabled = true
@@ -476,6 +489,7 @@ class ArScanFragment : Fragment() {
                         summary = summary
                     )
                 } else {
+                    engine.setCaptureEnabled(true)
                     Toast.makeText(
                         requireContext(),
                         "Reconstruction failed: ${summary.errorMessage.ifEmpty { "Capture more keyframes inside ROI box" }}",

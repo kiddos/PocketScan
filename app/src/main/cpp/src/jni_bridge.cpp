@@ -717,6 +717,18 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMeshPrevie
     }
 }
 
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetCaptureEnabled(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->SetCaptureEnabled(enabled == JNI_TRUE);
+    }
+}
+
 JNIEXPORT jlong JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshVersion(
     JNIEnv* /*env*/,
