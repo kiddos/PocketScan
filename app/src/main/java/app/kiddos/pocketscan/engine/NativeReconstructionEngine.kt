@@ -66,7 +66,7 @@ class NativeReconstructionEngine {
     fun init(
         assetManager: AssetManager,
         cacheDir: String,
-        modelAssetPath: String = "models/midas_v21_small_256_fp16.tflite",
+        modelAssetPath: String = "models/depth_anything_v2_small_336_fp16.tflite",
         voxelSizeMeters: Float = 0.0025f,
         sdfTruncMeters: Float = 0.010f
     ): Boolean {
@@ -109,7 +109,7 @@ class NativeReconstructionEngine {
     fun reconfigure(
         assetManager: AssetManager,
         cacheDir: String,
-        modelAssetPath: String = "models/midas_v21_small_256_fp16.tflite",
+        modelAssetPath: String = "models/depth_anything_v2_small_336_fp16.tflite",
         voxelSizeMeters: Float = 0.0025f,
         sdfTruncMeters: Float = 0.010f
     ): Boolean {

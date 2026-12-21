@@ -40,14 +40,46 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
+            <LinearLayout
+                android:id="@+id/layoutScanStatusBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_scan_status_pill"
+                android:backgroundTint="#374151"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="8dp"
+                android:paddingTop="3dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="3dp">
+
+                <View
+                    android:id="@+id/viewScanStatusDot"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:layout_marginEnd="5dp"
+                    android:background="@drawable/bg_scan_status_dot"
+                    android:backgroundTint="#9CA3AF" />
+
+                <TextView
+                    android:id="@+id/tvScanStatusBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="READY"
+                    android:textColor="#E5E7EB"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
             <TextView
                 android:id="@+id/tvTrackingBanner"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Tracking State: Initializing AR Scanner..."
-                android:textColor="#34D399"
-                android:textSize="14sp"
+                android:text="Ready — Adjust ROI &amp; tap Start Scan"
+                android:textColor="#93C5FD"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
             <Button
@@ -294,7 +326,7 @@
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:backgroundTint="#2563EB"
-                android:text="Start / Reset Scan"
+                android:text="Start Scan"
                 android:textAllCaps="false"
                 android:textColor="#FFFFFF"
                 android:textSize="13sp"
@@ -306,7 +338,9 @@
                 android:layout_height="48dp"
                 android:layout_marginStart="6dp"
                 android:layout_weight="1"
+                android:alpha="0.5"
                 android:backgroundTint="#059669"
+                android:enabled="false"
                 android:text="Finish &amp; Reconstruct"
                 android:textAllCaps="false"
                 android:textColor="#FFFFFF"

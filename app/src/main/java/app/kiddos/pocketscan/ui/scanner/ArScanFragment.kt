@@ -1,8 +1,12 @@
 package app.kiddos.pocketscan.ui.scanner
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -56,12 +60,15 @@ class ArScanFragment : Fragment() {
     private val binding get() = _binding!!
 
     private val engine = NativeReconstructionEngine()
-    // Default to fast real-time model (MiDaS v2.1, ~15-30ms) for responsive 3D scanning
-    private var scanConfig = ScanConfig(depthModel = DepthModelType.MIDAS_V21_SMALL)
+    // Default to Depth Anything V2 Small (336px) for balanced 3D scanning
+    private var scanConfig = ScanConfig(depthModel = DepthModelType.DEPTH_ANYTHING_V2_SMALL_336)
     private var overlayRenderer: ScanOverlayRenderer? = null
     private var isHardwareArSessionActive = false
     private var suppressSpinnerCallback = false
+    private var isScanning = false
     private var isReconstructing = false
+    private var latestKeyframeCount = 0
+    private var scanDotAnimator: ObjectAnimator? = null
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -98,6 +105,7 @@ class ArScanFragment : Fragment() {
         setupRoiSlidersAndGestures()
         setupActionButtons()
         updateRoiLabel(scanConfig.roiBox)
+        updateScanningUi()
     }
 
     override fun onResume() {
@@ -119,6 +127,8 @@ class ArScanFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        scanDotAnimator?.cancel()
+        scanDotAnimator = null
         engine.destroy()
         overlayRenderer = null
         _binding = null
@@ -140,6 +150,7 @@ class ArScanFragment : Fragment() {
             ).show()
         } else {
             engine.setMeshPreviewEnabled(config.showMeshPreview)
+            engine.setCaptureEnabled(isScanning && !isReconstructing)
         }
     }
 
@@ -150,9 +161,7 @@ class ArScanFragment : Fragment() {
             initializeNativeEngine(scanConfig)
         }
         isHardwareArSessionActive = engine.onResume(ctx.applicationContext, act)
-        if (!isReconstructing) {
-            engine.setCaptureEnabled(true)
-        }
+        engine.setCaptureEnabled(isScanning && !isReconstructing)
         overlayRenderer?.setHardwareArActive(isHardwareArSessionActive)
         binding.glSurfaceView.onResume()
     }
@@ -338,17 +347,28 @@ class ArScanFragment : Fragment() {
 
     private fun setupActionButtons() {
         binding.btnStartResetScan.setOnClickListener {
-            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                engine.resetVolume()
-                withContext(Dispatchers.Main) {
-                    if (_binding != null) {
-                        binding.tvTrackingBanner.text =
-                            "Scan Reset — Orbit slowly around object inside ROI box"
-                        Toast.makeText(
-                            requireContext(),
-                            "TSDF Volume Reset — Starting new 3D scan",
-                            Toast.LENGTH_SHORT
-                        ).show()
+            if (!isScanning) {
+                isScanning = true
+                engine.setCaptureEnabled(true)
+                updateScanningUi()
+            } else {
+                isScanning = false
+                engine.setCaptureEnabled(false)
+                latestKeyframeCount = 0
+                updateScanningUi()
+                viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                    engine.resetVolume()
+                    engine.setCaptureEnabled(false)
+                    withContext(Dispatchers.Main) {
+                        if (_binding != null) {
+                            binding.tvTrackingBanner.text =
+                                "Scan Reset — Adjust ROI & tap Start Scan"
+                            Toast.makeText(
+                                requireContext(),
+                                "TSDF Volume Reset — Tap Start Scan when ready",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 }
             }
@@ -361,6 +381,56 @@ class ArScanFragment : Fragment() {
         binding.btnBaSettings.setOnClickListener {
             showBaSettingsBottomSheet()
         }
+    }
+
+    private fun updateScanningUi() {
+        if (_binding == null) return
+
+        if (isScanning) {
+            binding.btnStartResetScan.text = "Reset Scan"
+            binding.btnStartResetScan.backgroundTintList =
+                ColorStateList.valueOf(Color.parseColor("#DC2626"))
+
+            binding.layoutScanStatusBadge.backgroundTintList =
+                ColorStateList.valueOf(Color.parseColor("#065F46"))
+            binding.viewScanStatusDot.backgroundTintList =
+                ColorStateList.valueOf(Color.parseColor("#34D399"))
+            binding.tvScanStatusBadge.text = "SCANNING"
+            binding.tvScanStatusBadge.setTextColor(Color.parseColor("#ECFDF5"))
+
+            if (scanDotAnimator == null) {
+                scanDotAnimator = ObjectAnimator.ofFloat(
+                    binding.viewScanStatusDot,
+                    View.ALPHA,
+                    1.0f,
+                    0.25f
+                ).apply {
+                    duration = 600L
+                    repeatMode = ValueAnimator.REVERSE
+                    repeatCount = ValueAnimator.INFINITE
+                    start()
+                }
+            }
+        } else {
+            scanDotAnimator?.cancel()
+            scanDotAnimator = null
+            binding.viewScanStatusDot.alpha = 1.0f
+
+            binding.btnStartResetScan.text = "Start Scan"
+            binding.btnStartResetScan.backgroundTintList =
+                ColorStateList.valueOf(Color.parseColor("#2563EB"))
+
+            binding.layoutScanStatusBadge.backgroundTintList =
+                ColorStateList.valueOf(Color.parseColor("#374151"))
+            binding.viewScanStatusDot.backgroundTintList =
+                ColorStateList.valueOf(Color.parseColor("#9CA3AF"))
+            binding.tvScanStatusBadge.text = "READY"
+            binding.tvScanStatusBadge.setTextColor(Color.parseColor("#E5E7EB"))
+        }
+
+        val canReconstruct = !isReconstructing && latestKeyframeCount > 0
+        binding.btnFinishReconstruct.isEnabled = canReconstruct
+        binding.btnFinishReconstruct.alpha = if (canReconstruct) 1.0f else 0.5f
     }
 
     private fun showBaSettingsBottomSheet() {
@@ -449,10 +519,12 @@ class ArScanFragment : Fragment() {
     }
 
     private fun finishAndReconstructMesh() {
-        if (isReconstructing) return
+        if (isReconstructing || latestKeyframeCount <= 0) return
         isReconstructing = true
+        isScanning = false
         // Immediately stop capturing new keyframes and reconstruct from already-captured keyframes.
         engine.setCaptureEnabled(false)
+        updateScanningUi()
 
         binding.progressOverlay.visibility = View.VISIBLE
         binding.tvProgressStatus.text =
@@ -476,12 +548,11 @@ class ArScanFragment : Fragment() {
             withContext(Dispatchers.Main) {
                 isReconstructing = false
                 if (_binding == null) {
-                    engine.setCaptureEnabled(true)
                     return@withContext
                 }
                 binding.progressOverlay.visibility = View.GONE
-                binding.btnFinishReconstruct.isEnabled = true
                 binding.btnStartResetScan.isEnabled = true
+                updateScanningUi()
 
                 if (summary.success && glbFile.exists()) {
                     (activity as? MainActivity)?.navigateToModelViewer(
@@ -489,7 +560,6 @@ class ArScanFragment : Fragment() {
                         summary = summary
                     )
                 } else {
-                    engine.setCaptureEnabled(true)
                     Toast.makeText(
                         requireContext(),
                         "Reconstruction failed: ${summary.errorMessage.ifEmpty { "Capture more keyframes inside ROI box" }}",
@@ -501,6 +571,13 @@ class ArScanFragment : Fragment() {
     }
 
     private fun updateHudTelemetry(progress: ScanProgress) {
+        latestKeyframeCount = progress.keyframeCount
+        if (!isReconstructing) {
+            val canReconstruct = latestKeyframeCount > 0
+            binding.btnFinishReconstruct.isEnabled = canReconstruct
+            binding.btnFinishReconstruct.alpha = if (canReconstruct) 1.0f else 0.5f
+        }
+
         binding.tvKeyframeCount.text = String.format(
             Locale.US,
             "Keyframes: %d",
@@ -550,23 +627,31 @@ class ArScanFragment : Fragment() {
             }
         )
 
-        val bannerText = when {
+        val (bannerText, bannerColor) = when {
+            !isScanning && progress.trackingState == ScanProgress.TRACKING_STATE_TRACKING -> {
+                "Ready — Tracking Active, tap Start Scan" to "#93C5FD"
+            }
+            !isScanning -> {
+                "Ready — Move camera slowly, then tap Start Scan" to "#FBBF24"
+            }
             progress.trackingState == ScanProgress.TRACKING_STATE_TRACKING &&
                 progress.matchedSparsePoints in 1..3 -> {
-                "Low Texture (< 4 pts) — Aim at textured surfaces"
+                "Scanning — Low Texture (< 4 pts), aim at textured surfaces" to "#FBBF24"
             }
             progress.trackingState == ScanProgress.TRACKING_STATE_TRACKING -> {
-                if (isHardwareArSessionActive) {
-                    "Tracking Active — Orbit smoothly around object (>3cm or >5°)"
+                val msg = if (isHardwareArSessionActive) {
+                    "Scanning — Orbit smoothly around object (>3cm or >5°)"
                 } else {
-                    "Tracking Active (Simulated AR Orbit) — Integrating 3D TSDF Volume"
+                    "Scanning (Simulated AR Orbit) — Integrating 3D TSDF Volume"
                 }
+                msg to "#34D399"
             }
             else -> {
-                "Tracking Paused — Move camera slowly toward well-lit object"
+                "Scanning Paused — Move camera slowly toward well-lit object" to "#FBBF24"
             }
         }
         binding.tvTrackingBanner.text = bannerText
+        binding.tvTrackingBanner.setTextColor(Color.parseColor(bannerColor))
     }
 
     private fun progressToHalfExtent(progress: Int): Float {

@@ -73,7 +73,7 @@ enum class DepthModelType(
 
     companion object {
         fun fromOrdinal(index: Int): DepthModelType =
-            entries.getOrElse(index) { MIDAS_V21_SMALL }
+            entries.getOrElse(index) { DEPTH_ANYTHING_V2_SMALL_336 }
     }
 }
 
@@ -155,7 +155,7 @@ data class BaSettings(
  */
 data class ScanConfig(
     val qualityPreset: VoxelQualityPreset = VoxelQualityPreset.BALANCED,
-    val depthModel: DepthModelType = DepthModelType.MIDAS_V21_SMALL,
+    val depthModel: DepthModelType = DepthModelType.DEPTH_ANYTHING_V2_SMALL_336,
     val roiBox: RoiBoundingBox = RoiBoundingBox(),
     val showDepthPip: Boolean = true,
     val showMeshPreview: Boolean = true,
