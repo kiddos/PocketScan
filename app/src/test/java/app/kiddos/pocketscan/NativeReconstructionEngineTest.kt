@@ -12,8 +12,8 @@ class NativeReconstructionEngineTest {
     @Test
     fun testScanConfigDepthModelResolution() {
         val defaultConfig = ScanConfig()
-        assertEquals(DepthModelType.MIDAS_V21_SMALL, defaultConfig.depthModel)
-        assertEquals("models/midas_v21_small_256_fp16.tflite", defaultConfig.modelAssetPath)
+        assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL_336, defaultConfig.depthModel)
+        assertEquals("models/depth_anything_v2_small_336_fp16.tflite", defaultConfig.modelAssetPath)
 
         val da2Config = defaultConfig.copy(depthModel = DepthModelType.DEPTH_ANYTHING_V2_SMALL)
         assertEquals("models/depth_anything_v2_small_fp16.tflite", da2Config.modelAssetPath)
@@ -27,6 +27,14 @@ class NativeReconstructionEngineTest {
         assertEquals("models/depth_anything_v2_small_252_fp16.tflite", da2Config252.modelAssetPath)
         assertEquals(252, da2Config252.depthModel.inputResolution)
 
+        val dadConfig = defaultConfig.copy(depthModel = DepthModelType.DISTILL_ANY_DEPTH_SMALL_336)
+        assertEquals("models/distill_any_depth_small_336_fp16.tflite", dadConfig.modelAssetPath)
+        assertEquals(336, dadConfig.depthModel.inputResolution)
+
+        val mogeConfig = defaultConfig.copy(depthModel = DepthModelType.MOGE_2_VITS)
+        assertEquals("models/moge_2_vits_normal.tflite", mogeConfig.modelAssetPath)
+        assertEquals(448, mogeConfig.depthModel.inputResolution)
+
         val highDetailConfig = defaultConfig.copy(qualityPreset = VoxelQualityPreset.HIGH_DETAIL)
         assertEquals(0.0015f, highDetailConfig.voxelSizeMeters, 1e-6f)
         assertEquals(0.0060f, highDetailConfig.sdfTruncMeters, 1e-6f)
@@ -39,7 +47,9 @@ class NativeReconstructionEngineTest {
         assertEquals(DepthModelType.ARCORE_HARDWARE_DEPTH, DepthModelType.fromOrdinal(2))
         assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL_336, DepthModelType.fromOrdinal(3))
         assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL_252, DepthModelType.fromOrdinal(4))
-        assertEquals(DepthModelType.MIDAS_V21_SMALL, DepthModelType.fromOrdinal(999))
+        assertEquals(DepthModelType.DISTILL_ANY_DEPTH_SMALL_336, DepthModelType.fromOrdinal(5))
+        assertEquals(DepthModelType.MOGE_2_VITS, DepthModelType.fromOrdinal(6))
+        assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL_336, DepthModelType.fromOrdinal(999))
     }
 
     @Test

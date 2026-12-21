@@ -327,6 +327,12 @@ TEST(Phase5_3UiAndEngineTest, ScanConfigPresetsAndModelSelectionContract) {
     EXPECT_STREQ(
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small),
         "models/midas_v21_small_256_fp16.tflite");
+    EXPECT_STREQ(
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDistillAnyDepthSmall336),
+        "models/distill_any_depth_small_336_fp16.tflite");
+    EXPECT_STREQ(
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kMoGe2VitS),
+        "models/moge_2_vits_normal.tflite");
 
     // 2. Verify NativeReconstructionEngine initializes cleanly with each preset and model
     const auto models_dir = GetModelsDir();
@@ -342,6 +348,8 @@ TEST(Phase5_3UiAndEngineTest, ScanConfigPresetsAndModelSelectionContract) {
         DepthModelType::kDepthAnythingV2Small336,
         DepthModelType::kDepthAnythingV2Small252,
         DepthModelType::kMidasV21Small,
+        DepthModelType::kDistillAnyDepthSmall336,
+        DepthModelType::kMoGe2VitS,
     };
 
     jstring j_cache_dir = mock_jni.MakeJString("/tmp/pocketscan_phase5_3_cache");

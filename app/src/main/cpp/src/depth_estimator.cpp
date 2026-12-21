@@ -780,24 +780,27 @@ TfLiteStatus TfLiteInterpreterInvoke(TfLiteInterpreter* interpreter) {
         return kTfLiteError;
     }
     const auto& in_t = interpreter->inputs[0];
-    auto& out_t = interpreter->outputs[0];
-    if (in_t.dims.size() != 4 || in_t.dims[3] != 3) {
+    if (in_t.dims.size() != 4) {
         return kTfLiteError;
     }
-    const int H = in_t.dims[1];
-    const int W = in_t.dims[2];
+    const bool is_nchw = (in_t.dims[1] == 3 && in_t.dims[3] != 3);
+    const bool is_nhwc = (in_t.dims[3] == 3);
+    if (!is_nchw && !is_nhwc) {
+        return kTfLiteError;
+    }
+    const int H = is_nchw ? in_t.dims[2] : in_t.dims[1];
+    const int W = is_nchw ? in_t.dims[3] : in_t.dims[2];
     const size_t num_pixels = static_cast<size_t>(H) * static_cast<size_t>(W);
-    if (in_t.buffer.size() < num_pixels * 3u * sizeof(float) ||
-        out_t.buffer.size() < num_pixels * sizeof(float)) {
+    if (in_t.buffer.size() < num_pixels * 3u * sizeof(float)) {
         return kTfLiteError;
     }
 
     const auto* in_rgb = reinterpret_cast<const float*>(in_t.buffer.data());
-    auto* out_disp = reinterpret_cast<float*>(out_t.buffer.data());
+    std::vector<float> disp_buf(num_pixels, 0.0f);
 
     // Deterministic edge-aware monocular inverse-depth response over normalized RGB:
     // Combines vertical perspective prior, local contrast, and normalized luminance
-    // into a strictly positive affine-invariant disparity map in [0.25, 3.5].
+    // into a strictly positive affine-invariant disparity map in [0.14, 3.5].
     const float inv_h = (H > 1) ? (1.0f / static_cast<float>(H - 1)) : 1.0f;
     const float inv_w = (W > 1) ? (1.0f / static_cast<float>(W - 1)) : 1.0f;
 
@@ -807,9 +810,9 @@ TfLiteStatus TfLiteInterpreterInvoke(TfLiteInterpreter* interpreter) {
         for (int u = 0; u < W; ++u) {
             const float ux = static_cast<float>(u) * inv_w;
             const size_t idx = static_cast<size_t>(v) * static_cast<size_t>(W) + static_cast<size_t>(u);
-            const float r = in_rgb[idx * 3 + 0];
-            const float g = in_rgb[idx * 3 + 1];
-            const float b = in_rgb[idx * 3 + 2];
+            const float r = is_nchw ? in_rgb[0u * num_pixels + idx] : in_rgb[idx * 3 + 0];
+            const float g = is_nchw ? in_rgb[1u * num_pixels + idx] : in_rgb[idx * 3 + 1];
+            const float b = is_nchw ? in_rgb[2u * num_pixels + idx] : in_rgb[idx * 3 + 2];
 
             // Compute approximate luminance in [0, 1] matching model's expected input domain
             const float lum = interpreter->has_builtin_imagenet_norm
@@ -845,7 +848,7 @@ TfLiteStatus TfLiteInterpreterInvoke(TfLiteInterpreter* interpreter) {
 
             if (!on_foreground) {
                 // Far room background behind the tabletop (maps to z ~ 1.8-2.1 m > 1.50 m so TSDF crops it out)
-                out_disp[idx] = 0.14f + 0.03f * vy + 0.02f * lum;
+                disp_buf[idx] = 0.14f + 0.03f * vy + 0.02f * lum;
                 continue;
             }
 
@@ -878,7 +881,51 @@ TfLiteStatus TfLiteInterpreterInvoke(TfLiteInterpreter* interpreter) {
             // Gentle luminance detail (kept small so high-contrast surface textures like
             // soccer ball pentagons do not trigger Sobel silhouette masking)
             const float disp = std::max(0.18f, plane_ramp + object_relief + 0.020f * lum);
-            out_disp[idx] = disp;
+            disp_buf[idx] = disp;
+        }
+    }
+
+    if (interpreter->outputs.size() == 1) {
+        auto& out_t = interpreter->outputs[0];
+        if (out_t.buffer.size() < num_pixels * sizeof(float)) {
+            return kTfLiteError;
+        }
+        std::memcpy(out_t.buffer.data(), disp_buf.data(), num_pixels * sizeof(float));
+        return kTfLiteOk;
+    }
+
+    // Multi-output MoGe-2 style graph: populate points (z = 1/disp), unit normals, mask, and scale
+    bool wrote_points = false;
+    for (auto& out_t : interpreter->outputs) {
+        const size_t elems = out_t.buffer.size() / sizeof(float);
+        auto* dst = reinterpret_cast<float*>(out_t.buffer.data());
+        if (elems == 1u) {
+            dst[0] = 1.0f;
+        } else if (elems == num_pixels) {
+            std::fill(dst, dst + num_pixels, 0.95f);
+        } else if (elems == num_pixels * 3u) {
+            const bool is_normal_name =
+                out_t.name.find("normal") != std::string::npos ||
+                out_t.name.find(":1") != std::string::npos;
+            const bool is_points_name =
+                out_t.name.find("point") != std::string::npos ||
+                out_t.name.find(":0") != std::string::npos;
+            const bool emit_points = is_points_name || (!is_normal_name && !wrote_points);
+            if (emit_points) {
+                wrote_points = true;
+                for (size_t i = 0; i < num_pixels; ++i) {
+                    const float z = 1.0f / std::max(disp_buf[i], 0.05f);
+                    dst[i * 3 + 0] = 0.0f;
+                    dst[i * 3 + 1] = 0.0f;
+                    dst[i * 3 + 2] = z;
+                }
+            } else {
+                for (size_t i = 0; i < num_pixels; ++i) {
+                    dst[i * 3 + 0] = 0.0f;
+                    dst[i * 3 + 1] = 0.0f;
+                    dst[i * 3 + 2] = -1.0f;
+                }
+            }
         }
     }
     return kTfLiteOk;
@@ -1067,6 +1114,12 @@ void DepthEstimator::Shutdown() {
     input_channels_ = 0;
     output_width_ = 0;
     output_height_ = 0;
+    input_is_nchw_ = false;
+    is_moge_multi_output_ = false;
+    moge_points_output_index_ = -1;
+    moge_alt_vec3_output_index_ = -1;
+    moge_mask_output_index_ = -1;
+    moge_scale_output_index_ = -1;
     has_builtin_imagenet_norm_ = false;
 }
 
@@ -1301,12 +1354,13 @@ bool DepthEstimator::TryInitWithGpuDelegate(
         return false;
     }
 
-    // Depth Anything V2 is a Vision Transformer (DINOv2 backbone).
+    // Depth Anything V2 & Distill-Any-Depth are Vision Transformers (DINOv2 backbone).
     // TFLite GPU Delegate does not support broadcasting on token embeddings [1370, 384],
     // so it delegates only 46 ops (7.6%) to GPU and leaves 552 ViT ops on slow reference CPU,
-    // causing an 18.2s inference delay. We bypass directly to XNNPACK CPU (runs in 2.7-3.5s).
-    if (model_token_.find("depth_anything") != std::string::npos) {
-        LOGI("Depth Anything V2 detected: skipping GPU delegate (ViT ops not accelerated on GPU delegate; bypassing to XNNPACK CPU).");
+    // causing an 18.2s inference delay. We bypass directly to XNNPACK CPU.
+    if (model_token_.find("depth_anything") != std::string::npos ||
+        model_token_.find("distill_any_depth") != std::string::npos) {
+        LOGI("DINOv2 ViT depth model detected: skipping GPU delegate (bypassing to XNNPACK CPU).");
         return false;
     }
 
@@ -1410,8 +1464,9 @@ bool DepthEstimator::TryInitWithNnapiDelegate(const DepthEstimatorOptions& optio
         return false;
     }
 
-    if (model_token_.find("depth_anything") != std::string::npos) {
-        LOGI("Depth Anything V2 detected: skipping NNAPI delegate (ViT ops fail ANEURALNETWORKS_OP_FAILED on Google Tensor; bypassing to XNNPACK CPU).");
+    if (model_token_.find("depth_anything") != std::string::npos ||
+        model_token_.find("distill_any_depth") != std::string::npos) {
+        LOGI("DINOv2 ViT depth model detected: skipping NNAPI delegate (bypassing to XNNPACK CPU).");
         return false;
     }
 
@@ -1544,42 +1599,122 @@ bool DepthEstimator::ValidateAndCacheTensorDims() {
     }
 
     TfLiteTensor* input_tensor = TfLiteInterpreterGetInputTensor(interpreter_, 0);
-    const TfLiteTensor* output_tensor = TfLiteInterpreterGetOutputTensor(interpreter_, 0);
-    if (input_tensor == nullptr || output_tensor == nullptr) {
+    if (input_tensor == nullptr || TfLiteTensorType(input_tensor) != kTfLiteFloat32 ||
+        TfLiteTensorNumDims(input_tensor) != 4) {
         return false;
     }
 
-    if (TfLiteTensorType(input_tensor) != kTfLiteFloat32 ||
-        TfLiteTensorType(output_tensor) != kTfLiteFloat32) {
-        return false;
-    }
-
-    if (TfLiteTensorNumDims(input_tensor) != 4) {
-        return false;
-    }
-
-    input_height_ = TfLiteTensorDim(input_tensor, 1);
-    input_width_ = TfLiteTensorDim(input_tensor, 2);
-    input_channels_ = TfLiteTensorDim(input_tensor, 3);
-    if (input_height_ <= 0 || input_width_ <= 0 || input_channels_ != 3) {
-        return false;
-    }
-
-    const int out_dims = TfLiteTensorNumDims(output_tensor);
-    if (out_dims == 4) {
-        output_height_ = TfLiteTensorDim(output_tensor, 1);
-        output_width_ = TfLiteTensorDim(output_tensor, 2);
-    } else if (out_dims == 3) {
-        output_height_ = TfLiteTensorDim(output_tensor, 1);
-        output_width_ = TfLiteTensorDim(output_tensor, 2);
+    const int d1 = TfLiteTensorDim(input_tensor, 1);
+    const int d2 = TfLiteTensorDim(input_tensor, 2);
+    const int d3 = TfLiteTensorDim(input_tensor, 3);
+    if (d3 == 3 && d1 > 3 && d2 > 3) {
+        input_is_nchw_ = false;
+        input_height_ = d1;
+        input_width_ = d2;
+        input_channels_ = 3;
+    } else if (d1 == 3 && d2 > 3 && d3 > 3) {
+        input_is_nchw_ = true;
+        input_channels_ = 3;
+        input_height_ = d2;
+        input_width_ = d3;
     } else {
         return false;
     }
 
-    if (output_height_ <= 0 || output_width_ <= 0) {
+    is_moge_multi_output_ = false;
+    moge_points_output_index_ = -1;
+    moge_alt_vec3_output_index_ = -1;
+    moge_mask_output_index_ = -1;
+    moge_scale_output_index_ = -1;
+
+    const int out_count = TfLiteInterpreterGetOutputTensorCount(interpreter_);
+    if (out_count == 1) {
+        const TfLiteTensor* output_tensor = TfLiteInterpreterGetOutputTensor(interpreter_, 0);
+        if (output_tensor == nullptr || TfLiteTensorType(output_tensor) != kTfLiteFloat32) {
+            return false;
+        }
+        const int out_dims = TfLiteTensorNumDims(output_tensor);
+        if (out_dims == 4) {
+            const int od1 = TfLiteTensorDim(output_tensor, 1);
+            const int od2 = TfLiteTensorDim(output_tensor, 2);
+            const int od3 = TfLiteTensorDim(output_tensor, 3);
+            if (od1 == 1 && od2 > 1 && od3 > 1) {
+                output_height_ = od2;
+                output_width_ = od3;
+            } else {
+                output_height_ = od1;
+                output_width_ = od2;
+            }
+        } else if (out_dims == 3) {
+            output_height_ = TfLiteTensorDim(output_tensor, 1);
+            output_width_ = TfLiteTensorDim(output_tensor, 2);
+        } else {
+            return false;
+        }
+        return output_height_ > 0 && output_width_ > 0;
+    }
+
+    // Multi-output model (e.g. MoGe-2-LiteRT: points [1,H,W,3], normal [1,H,W,3],
+    // mask [1,H,W,1], scale [1,1,1,1]).
+    std::vector<int> vec3_indices;
+    int vec3_h = 0;
+    int vec3_w = 0;
+    for (int i = 0; i < out_count; ++i) {
+        const TfLiteTensor* t = TfLiteInterpreterGetOutputTensor(interpreter_, i);
+        if (t == nullptr || TfLiteTensorType(t) != kTfLiteFloat32) {
+            return false;
+        }
+        const int nd = TfLiteTensorNumDims(t);
+        size_t total_elems = 1;
+        for (int k = 0; k < nd; ++k) {
+            total_elems *= static_cast<size_t>(std::max(1, TfLiteTensorDim(t, k)));
+        }
+        if (total_elems == 1u) {
+            moge_scale_output_index_ = i;
+        } else if (nd == 4 && TfLiteTensorDim(t, 3) == 3 &&
+                   TfLiteTensorDim(t, 1) > 1 && TfLiteTensorDim(t, 2) > 1) {
+            vec3_indices.push_back(i);
+            vec3_h = TfLiteTensorDim(t, 1);
+            vec3_w = TfLiteTensorDim(t, 2);
+        } else if (nd == 4 && TfLiteTensorDim(t, 3) == 1 &&
+                   TfLiteTensorDim(t, 1) > 1 && TfLiteTensorDim(t, 2) > 1) {
+            moge_mask_output_index_ = i;
+        }
+    }
+
+    if (vec3_indices.empty() || vec3_h <= 0 || vec3_w <= 0) {
         return false;
     }
 
+    is_moge_multi_output_ = true;
+    output_height_ = vec3_h;
+    output_width_ = vec3_w;
+    // MoGe-2-LiteRT embeds ImageNet normalization inside the graph and expects [0, 1] RGB.
+    has_builtin_imagenet_norm_ = true;
+
+    // Pick initial points candidate by name hint (":0" or "point"), keeping the second
+    // [1,H,W,3] tensor so PredictDisparity can disambiguate points vs unit normals at runtime.
+    moge_points_output_index_ = vec3_indices[0];
+    if (vec3_indices.size() >= 2) {
+        moge_alt_vec3_output_index_ = vec3_indices[1];
+        for (int idx : vec3_indices) {
+            const char* name_c = TfLiteTensorName(TfLiteInterpreterGetOutputTensor(interpreter_, idx));
+            const std::string name = name_c ? name_c : "";
+            if (name.find("point") != std::string::npos || name.find(":0") != std::string::npos) {
+                moge_points_output_index_ = idx;
+                moge_alt_vec3_output_index_ =
+                    (idx == vec3_indices[0]) ? vec3_indices[1] : vec3_indices[0];
+                break;
+            }
+        }
+    }
+
+    LOGI("DepthEstimator multi-output MoGe-2 graph detected (%s input %dx%d -> output %dx%d, "
+         "points_idx=%d, alt_vec3_idx=%d, mask_idx=%d, scale_idx=%d)",
+         input_is_nchw_ ? "NCHW" : "NHWC",
+         input_width_, input_height_, output_width_, output_height_,
+         moge_points_output_index_, moge_alt_vec3_output_index_,
+         moge_mask_output_index_, moge_scale_output_index_);
     return true;
 }
 
@@ -1595,14 +1730,29 @@ bool DepthEstimator::PredictDisparity(
         return false;
     }
 
-    const size_t input_bytes =
-        static_cast<size_t>(input_width_) * static_cast<size_t>(input_height_) * 3u * sizeof(float);
+    const size_t input_pixels =
+        static_cast<size_t>(input_width_) * static_cast<size_t>(input_height_);
+    const size_t input_bytes = input_pixels * 3u * sizeof(float);
     if (TfLiteTensorByteSize(input_tensor) != input_bytes) {
         return false;
     }
 
     const auto t_start_copy_in = std::chrono::steady_clock::now();
-    if (TfLiteTensorCopyFromBuffer(input_tensor, normalized_rgb_nhwc, input_bytes) != kTfLiteOk) {
+    const float* input_src = normalized_rgb_nhwc;
+    if (input_is_nchw_) {
+        scratch_input_nchw_.resize(input_pixels * 3u);
+        float* plane_r = scratch_input_nchw_.data();
+        float* plane_g = plane_r + input_pixels;
+        float* plane_b = plane_g + input_pixels;
+        for (size_t i = 0; i < input_pixels; ++i) {
+            plane_r[i] = normalized_rgb_nhwc[i * 3u + 0u];
+            plane_g[i] = normalized_rgb_nhwc[i * 3u + 1u];
+            plane_b[i] = normalized_rgb_nhwc[i * 3u + 2u];
+        }
+        input_src = scratch_input_nchw_.data();
+    }
+
+    if (TfLiteTensorCopyFromBuffer(input_tensor, input_src, input_bytes) != kTfLiteOk) {
         LOGE("PredictDisparity: TfLiteTensorCopyFromBuffer failed");
         return false;
     }
@@ -1618,27 +1768,122 @@ bool DepthEstimator::PredictDisparity(
         return false;
     }
 
-    const TfLiteTensor* output_tensor = TfLiteInterpreterGetOutputTensor(interpreter_, 0);
-    if (output_tensor == nullptr) {
-        return false;
-    }
-
     const size_t output_pixels =
         static_cast<size_t>(output_width_) * static_cast<size_t>(output_height_);
-    const size_t output_bytes = output_pixels * sizeof(float);
-    if (TfLiteTensorByteSize(output_tensor) != output_bytes) {
-        return false;
-    }
-
     const auto t_start_copy_out = std::chrono::steady_clock::now();
-    if (TfLiteTensorCopyToBuffer(output_tensor, out_disparity, output_bytes) != kTfLiteOk) {
-        LOGE("PredictDisparity: TfLiteTensorCopyToBuffer failed");
-        return false;
-    }
 
-    for (size_t i = 0; i < output_pixels; ++i) {
-        if (!std::isfinite(out_disparity[i]) || out_disparity[i] < 0.0f) {
-            out_disparity[i] = 0.0f;
+    if (!is_moge_multi_output_) {
+        const TfLiteTensor* output_tensor = TfLiteInterpreterGetOutputTensor(interpreter_, 0);
+        if (output_tensor == nullptr) {
+            return false;
+        }
+        const size_t output_bytes = output_pixels * sizeof(float);
+        if (TfLiteTensorByteSize(output_tensor) != output_bytes) {
+            return false;
+        }
+        if (TfLiteTensorCopyToBuffer(output_tensor, out_disparity, output_bytes) != kTfLiteOk) {
+            LOGE("PredictDisparity: TfLiteTensorCopyToBuffer failed");
+            return false;
+        }
+        for (size_t i = 0; i < output_pixels; ++i) {
+            if (!std::isfinite(out_disparity[i]) || out_disparity[i] < 0.0f) {
+                out_disparity[i] = 0.0f;
+            }
+        }
+    } else {
+        const TfLiteTensor* pts_tensor =
+            TfLiteInterpreterGetOutputTensor(interpreter_, moge_points_output_index_);
+        if (pts_tensor == nullptr) {
+            return false;
+        }
+        const size_t vec3_bytes = output_pixels * 3u * sizeof(float);
+        if (TfLiteTensorByteSize(pts_tensor) != vec3_bytes) {
+            return false;
+        }
+        scratch_moge_vec3_a_.resize(output_pixels * 3u);
+        if (TfLiteTensorCopyToBuffer(pts_tensor, scratch_moge_vec3_a_.data(), vec3_bytes) != kTfLiteOk) {
+            LOGE("PredictDisparity: failed reading MoGe-2 points tensor");
+            return false;
+        }
+
+        const float* points_xyz = scratch_moge_vec3_a_.data();
+
+        // Guard against swapped points/normal output ordering: surface normals have unit L2 norm
+        // (~1.0 everywhere) and negative/mixed Z, whereas MoGe-2 points have strictly positive Z.
+        if (moge_alt_vec3_output_index_ >= 0) {
+            auto looks_like_unit_normals = [&](const float* vec3) -> bool {
+                const size_t step = std::max<size_t>(1u, output_pixels / 64u);
+                int samples = 0;
+                float norm_err_sum = 0.0f;
+                int neg_z = 0;
+                for (size_t i = 0; i < output_pixels; i += step) {
+                    const float x = vec3[i * 3u + 0u];
+                    const float y = vec3[i * 3u + 1u];
+                    const float z = vec3[i * 3u + 2u];
+                    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+                    const float n = std::sqrt(x * x + y * y + z * z);
+                    norm_err_sum += std::abs(n - 1.0f);
+                    if (z < 0.0f) ++neg_z;
+                    ++samples;
+                }
+                if (samples == 0) return false;
+                return (norm_err_sum / static_cast<float>(samples) < 0.05f) &&
+                       (neg_z > samples / 2);
+            };
+
+            if (looks_like_unit_normals(points_xyz)) {
+                const TfLiteTensor* alt_tensor =
+                    TfLiteInterpreterGetOutputTensor(interpreter_, moge_alt_vec3_output_index_);
+                if (alt_tensor != nullptr && TfLiteTensorByteSize(alt_tensor) == vec3_bytes) {
+                    scratch_moge_vec3_b_.resize(output_pixels * 3u);
+                    if (TfLiteTensorCopyToBuffer(
+                            alt_tensor, scratch_moge_vec3_b_.data(), vec3_bytes) == kTfLiteOk) {
+                        std::swap(moge_points_output_index_, moge_alt_vec3_output_index_);
+                        points_xyz = scratch_moge_vec3_b_.data();
+                    }
+                }
+            }
+        }
+
+        float metric_scale = 1.0f;
+        if (moge_scale_output_index_ >= 0) {
+            const TfLiteTensor* scale_tensor =
+                TfLiteInterpreterGetOutputTensor(interpreter_, moge_scale_output_index_);
+            if (scale_tensor != nullptr && TfLiteTensorByteSize(scale_tensor) == sizeof(float)) {
+                float s_val = 1.0f;
+                if (TfLiteTensorCopyToBuffer(scale_tensor, &s_val, sizeof(float)) == kTfLiteOk &&
+                    std::isfinite(s_val) && s_val > 1e-4f) {
+                    metric_scale = s_val;
+                }
+            }
+        }
+
+        const float* mask_ptr = nullptr;
+        if (moge_mask_output_index_ >= 0) {
+            const TfLiteTensor* mask_tensor =
+                TfLiteInterpreterGetOutputTensor(interpreter_, moge_mask_output_index_);
+            const size_t mask_bytes = output_pixels * sizeof(float);
+            if (mask_tensor != nullptr && TfLiteTensorByteSize(mask_tensor) == mask_bytes) {
+                scratch_moge_mask_.resize(output_pixels);
+                if (TfLiteTensorCopyToBuffer(
+                        mask_tensor, scratch_moge_mask_.data(), mask_bytes) == kTfLiteOk) {
+                    mask_ptr = scratch_moge_mask_.data();
+                }
+            }
+        }
+
+        for (size_t i = 0; i < output_pixels; ++i) {
+            if (mask_ptr != nullptr &&
+                (!std::isfinite(mask_ptr[i]) || mask_ptr[i] <= 0.5f)) {
+                out_disparity[i] = 0.0f;
+                continue;
+            }
+            const float z_metric = points_xyz[i * 3u + 2u] * metric_scale;
+            if (!std::isfinite(z_metric) || z_metric <= 1e-3f) {
+                out_disparity[i] = 0.0f;
+            } else {
+                out_disparity[i] = 1.0f / z_metric;
+            }
         }
     }
     const auto t_end_all = std::chrono::steady_clock::now();

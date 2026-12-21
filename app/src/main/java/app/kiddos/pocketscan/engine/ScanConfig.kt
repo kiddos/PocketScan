@@ -69,6 +69,16 @@ enum class DepthModelType(
         displayName = "Depth Anything V2 Small (Fast, 252px)",
         assetPath = "models/depth_anything_v2_small_252_fp16.tflite",
         inputResolution = 252
+    ),
+    DISTILL_ANY_DEPTH_SMALL_336(
+        displayName = "Distill-Any-Depth Small (Sharp, 336px)",
+        assetPath = "models/distill_any_depth_small_336_fp16.tflite",
+        inputResolution = 336
+    ),
+    MOGE_2_VITS(
+        displayName = "MoGe-2 ViT-S (Metric Geometry, 448px)",
+        assetPath = "models/moge_2_vits_normal.tflite",
+        inputResolution = 448
     );
 
     companion object {

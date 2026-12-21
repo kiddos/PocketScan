@@ -178,6 +178,8 @@ public:
 
     bool IsInitialized() const noexcept { return interpreter_ != nullptr; }
     bool HasBuiltinImageNetNormalization() const noexcept { return has_builtin_imagenet_norm_; }
+    bool IsInputNchw() const noexcept { return input_is_nchw_; }
+    bool IsMogeMultiOutput() const noexcept { return is_moge_multi_output_; }
     int GetInputWidth() const noexcept { return input_width_; }
     int GetInputHeight() const noexcept { return input_height_; }
     int GetInputChannels() const noexcept { return input_channels_; }
@@ -224,11 +226,21 @@ private:
     int input_channels_ = 0;
     int output_width_ = 0;
     int output_height_ = 0;
+    bool input_is_nchw_ = false;
+    bool is_moge_multi_output_ = false;
+    int moge_points_output_index_ = -1;
+    int moge_alt_vec3_output_index_ = -1;
+    int moge_mask_output_index_ = -1;
+    int moge_scale_output_index_ = -1;
     bool has_builtin_imagenet_norm_ = false;
     float last_inference_ms_ = 0.0f;
 
     std::vector<float> scratch_input_nhwc_;
+    std::vector<float> scratch_input_nchw_;
     std::vector<float> scratch_output_;
+    std::vector<float> scratch_moge_vec3_a_;
+    std::vector<float> scratch_moge_vec3_b_;
+    std::vector<float> scratch_moge_mask_;
 };
 
 }  // namespace pocketscan

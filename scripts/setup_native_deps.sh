@@ -38,4 +38,18 @@ if [ ! -f "${ASSETS_MODELS_DIR}/depth_anything_v2_small_fp16.tflite" ]; then
     rm -rf "${TMP_DA2}"
 fi
 
+if [ ! -f "${ASSETS_MODELS_DIR}/moge_2_vits_normal.tflite" ]; then
+    echo "==> Downloading MoGe-2 ViT-S LiteRT model..."
+    curl -fsSL "https://huggingface.co/litert-community/MoGe-2-LiteRT/resolve/main/moge.tflite" \
+        -o "${ASSETS_MODELS_DIR}/moge_2_vits_normal.tflite"
+fi
+
+if [ ! -f "${ASSETS_MODELS_DIR}/distill_any_depth_small_336_fp16.tflite" ]; then
+    echo "==> Exporting Distill-Any-Depth Small (336px FP16) TFLite model..."
+    uv run --with litert-torch --with torch --with transformers --with ai-edge-litert \
+        python3 "${ROOT_DIR}/scripts/export_distill_any_depth.py" \
+        --size 336 \
+        --output "${ASSETS_MODELS_DIR}/distill_any_depth_small_336_fp16.tflite"
+fi
+
 echo "==> Native dependencies and ML models setup complete."

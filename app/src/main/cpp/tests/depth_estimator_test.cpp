@@ -76,6 +76,56 @@ TEST(DepthEstimatorTest, LoadsDepthAnythingV2AndMidasModelsWithGpuDelegateOption
         ASSERT_TRUE(estimator.PredictDisparity(input_384.data(), 384, 384, out_384.data()));
         EXPECT_GT(out_384[0], 0.0f);
     }
+
+    // 3. Test Distill-Any-Depth Small FP16 (336x336 NHWC)
+    {
+        DepthEstimator estimator;
+        const std::string dad_path =
+            (models_dir / "distill_any_depth_small_336_fp16.tflite").string();
+        ASSERT_TRUE(estimator.InitializeFromFile(dad_path, "/tmp/pocketscan_shader_cache"));
+        EXPECT_TRUE(estimator.IsInitialized());
+        EXPECT_FALSE(estimator.IsInputNchw());
+        EXPECT_FALSE(estimator.IsMogeMultiOutput());
+        EXPECT_TRUE(estimator.HasBuiltinImageNetNormalization());
+        EXPECT_EQ(estimator.GetInputWidth(), 336);
+        EXPECT_EQ(estimator.GetInputHeight(), 336);
+        EXPECT_EQ(estimator.GetInputChannels(), 3);
+        EXPECT_EQ(estimator.GetOutputWidth(), 336);
+        EXPECT_EQ(estimator.GetOutputHeight(), 336);
+
+        std::vector<float> input_336(336u * 336u * 3u, 0.25f);
+        std::vector<float> out_336(336u * 336u, 0.0f);
+        ASSERT_TRUE(estimator.PredictDisparity(input_336.data(), out_336.data()));
+        for (float d : out_336) {
+            ASSERT_TRUE(std::isfinite(d));
+            EXPECT_GT(d, 0.0f);
+        }
+    }
+
+    // 4. Test MoGe-2 ViT-S LiteRT (448x448 NCHW, 4-output metric geometry graph)
+    {
+        DepthEstimator estimator;
+        const std::string moge_path =
+            (models_dir / "moge_2_vits_normal.tflite").string();
+        ASSERT_TRUE(estimator.InitializeFromFile(moge_path, "/tmp/pocketscan_shader_cache"));
+        EXPECT_TRUE(estimator.IsInitialized());
+        EXPECT_TRUE(estimator.IsInputNchw());
+        EXPECT_TRUE(estimator.IsMogeMultiOutput());
+        EXPECT_TRUE(estimator.HasBuiltinImageNetNormalization());
+        EXPECT_EQ(estimator.GetInputWidth(), 448);
+        EXPECT_EQ(estimator.GetInputHeight(), 448);
+        EXPECT_EQ(estimator.GetInputChannels(), 3);
+        EXPECT_EQ(estimator.GetOutputWidth(), 448);
+        EXPECT_EQ(estimator.GetOutputHeight(), 448);
+
+        std::vector<float> input_448(448u * 448u * 3u, 0.5f);
+        std::vector<float> out_448(448u * 448u, 0.0f);
+        ASSERT_TRUE(estimator.PredictDisparity(input_448.data(), out_448.data()));
+        for (float d : out_448) {
+            ASSERT_TRUE(std::isfinite(d));
+            EXPECT_GT(d, 0.0f);
+        }
+    }
 }
 
 TEST(DepthEstimatorTest, HardwareDelegateFallbackChainGpuToXnnpackToCpu) {

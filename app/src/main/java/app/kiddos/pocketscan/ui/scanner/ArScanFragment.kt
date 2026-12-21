@@ -589,6 +589,8 @@ class ArScanFragment : Fragment() {
                 DepthModelType.DEPTH_ANYTHING_V2_SMALL -> "Depth Anything V2 (518px)"
                 DepthModelType.DEPTH_ANYTHING_V2_SMALL_336 -> "Depth Anything V2 (336px)"
                 DepthModelType.DEPTH_ANYTHING_V2_SMALL_252 -> "Depth Anything V2 (252px)"
+                DepthModelType.DISTILL_ANY_DEPTH_SMALL_336 -> "Distill-Any-Depth (336px)"
+                DepthModelType.MOGE_2_VITS -> "MoGe-2 ViT-S (448px)"
             }
         )
 
