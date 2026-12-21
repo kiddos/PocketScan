@@ -729,6 +729,30 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetCaptureEna
     }
 }
 
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetRoiClippingEnabled(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->SetRoiClippingEnabled(enabled == JNI_TRUE);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxDepthMeters(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloat max_depth_meters) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->SetMaxDepthMeters(static_cast<float>(max_depth_meters));
+    }
+}
+
 JNIEXPORT jlong JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshVersion(
     JNIEnv* /*env*/,

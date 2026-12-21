@@ -156,6 +156,7 @@ data class BaSettings(
 data class ScanConfig(
     val qualityPreset: VoxelQualityPreset = VoxelQualityPreset.BALANCED,
     val depthModel: DepthModelType = DepthModelType.DEPTH_ANYTHING_V2_SMALL_336,
+    val maxDepthMeters: Float = 3.50f,
     val roiBox: RoiBoundingBox = RoiBoundingBox(),
     val showDepthPip: Boolean = true,
     val showMeshPreview: Boolean = true,

@@ -8,7 +8,7 @@
     android:background="#090D16"
     android:fitsSystemWindows="true">
 
-    <!-- 60 FPS OpenGL ES 3.0 AR & 3D ROI Wireframe Viewfinder -->
+    <!-- 60 FPS OpenGL ES 3.0 AR Viewfinder -->
     <android.opengl.GLSurfaceView
         android:id="@+id/glSurfaceView"
         android:layout_width="0dp"
@@ -77,7 +77,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Ready — Adjust ROI &amp; tap Start Scan"
+                android:text="Ready — Tap Start Scan to begin"
                 android:textColor="#93C5FD"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -174,7 +174,7 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- Bottom Controls Panel: Preset Selectors, 3D ROI Bounding Box Sliders & Scan Actions -->
+    <!-- Bottom Controls Panel: Preset Selectors, Max Depth Slider & Scan Actions -->
     <LinearLayout
         android:id="@+id/bottomControlsContainer"
         android:layout_width="0dp"
@@ -214,7 +214,7 @@
                 android:backgroundTint="#60A5FA" />
         </LinearLayout>
 
-        <!-- 3D ROI Bounding Box Sliders + PiP Heatmap Toggle -->
+        <!-- Max Depth Label + 3D Preview / Depth PiP Toggles -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -223,11 +223,11 @@
             android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/tvRoiDimensions"
+                android:id="@+id/tvMaxDepth"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="3D ROI Box: 1.00m × 1.00m × 2.00m"
+                android:text="Max Depth: 3.5 m"
                 android:textColor="#E5E7EB"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -252,7 +252,7 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- X / Y / Z ROI Extent Sliders -->
+        <!-- Max Integration Depth Slider (1.0m - 4.5m) -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -261,54 +261,28 @@
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="28dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="X"
-                android:textColor="#38BDF8"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                android:text="1.0m"
+                android:textColor="#9CA3AF"
+                android:textSize="11sp"
+                android:fontFamily="monospace" />
 
             <SeekBar
-                android:id="@+id/seekRoiX"
+                android:id="@+id/seekMaxDepth"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:max="100"
-                android:progress="40" />
+                android:max="35"
+                android:progress="25" />
 
             <TextView
-                android:layout_width="28dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="Y"
-                android:textColor="#34D399"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <SeekBar
-                android:id="@+id/seekRoiY"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:max="100"
-                android:progress="40" />
-
-            <TextView
-                android:layout_width="28dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="Z"
-                android:textColor="#FBBF24"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <SeekBar
-                android:id="@+id/seekRoiZ"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:max="100"
-                android:progress="75" />
+                android:text="4.5m"
+                android:textColor="#9CA3AF"
+                android:textSize="11sp"
+                android:fontFamily="monospace" />
         </LinearLayout>
 
         <!-- Primary Action Buttons: Start / Reset Scan & Finish & Reconstruct -->

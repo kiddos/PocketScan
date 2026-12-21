@@ -96,6 +96,16 @@ Eigen::AlignedBox3f TsdfVolumeManager::GetRoiBoundingBox() const {
     return roi_box_world_;
 }
 
+void TsdfVolumeManager::SetRoiClippingEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    roi_clipping_enabled_ = enabled;
+}
+
+bool TsdfVolumeManager::IsRoiClippingEnabled() const {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    return roi_clipping_enabled_;
+}
+
 void TsdfVolumeManager::SetMultiViewConsistencyEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(volume_mutex_);
     multi_view_consistency_enabled_ = enabled;
@@ -271,8 +281,8 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
                 z);
             const Eigen::Vector3f X_w = R_wc * p_c + t_wc;
 
-            // 3. 3D ROI Bounding Box filter
-            if (!roi_box_world.contains(X_w)) {
+            // 3. 3D ROI Bounding Box filter (when enabled)
+            if (roi_clipping_enabled_ && !roi_box_world.contains(X_w)) {
                 out_filtered_depth[idx] = 0.0f;
                 continue;
             }

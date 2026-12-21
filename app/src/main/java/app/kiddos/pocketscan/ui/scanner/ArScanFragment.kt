@@ -3,14 +3,12 @@ package app.kiddos.pocketscan.ui.scanner
 import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
-import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.view.LayoutInflater
-import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
@@ -30,7 +28,6 @@ import app.kiddos.pocketscan.engine.DepthModelType
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import app.kiddos.pocketscan.engine.MeshExportSummary
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
-import app.kiddos.pocketscan.engine.RoiBoundingBox
 import app.kiddos.pocketscan.engine.ScanConfig
 import app.kiddos.pocketscan.engine.ScanProgress
 import app.kiddos.pocketscan.engine.VoxelQualityPreset
@@ -102,9 +99,8 @@ class ArScanFragment : Fragment() {
         initializeNativeEngine(scanConfig)
         setupGlSurfaceView()
         setupSpinners()
-        setupRoiSlidersAndGestures()
+        setupMaxDepthSlider()
         setupActionButtons()
-        updateRoiLabel(scanConfig.roiBox)
         updateScanningUi()
     }
 
@@ -180,7 +176,6 @@ class ArScanFragment : Fragment() {
                 }
             }
         )
-        renderer.updateRoiBoundingBox(scanConfig.roiBox)
         renderer.setShowDepthPip(scanConfig.showDepthPip)
         renderer.setShowMeshPreview(scanConfig.showMeshPreview)
         overlayRenderer = renderer
@@ -288,60 +283,30 @@ class ArScanFragment : Fragment() {
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun setupRoiSlidersAndGestures() {
-        val seekListener = object : SeekBar.OnSeekBarChangeListener {
+    private fun setupMaxDepthSlider() {
+        val initialProgress = ((scanConfig.maxDepthMeters - 1.0f) * 10.0f).toInt().coerceIn(0, 35)
+        binding.seekMaxDepth.progress = initialProgress
+        updateMaxDepthLabel(scanConfig.maxDepthMeters)
+
+        binding.seekMaxDepth.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser) return
-                val hx = progressToHalfExtent(binding.seekRoiX.progress)
-                val hy = progressToHalfExtent(binding.seekRoiY.progress)
-                val hz = progressToHalfExtent(binding.seekRoiZ.progress)
-                applyUpdatedRoiBox(RoiBoundingBox.fromHalfExtents(hx, hy, hz))
+                val maxDepth = 1.0f + progress * 0.1f
+                scanConfig = scanConfig.copy(maxDepthMeters = maxDepth)
+                engine.setMaxDepthMeters(maxDepth)
+                updateMaxDepthLabel(maxDepth)
             }
 
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        }
-
-        binding.seekRoiX.setOnSeekBarChangeListener(seekListener)
-        binding.seekRoiY.setOnSeekBarChangeListener(seekListener)
-        binding.seekRoiZ.setOnSeekBarChangeListener(seekListener)
-
-        // Pinch-to-resize 3D ROI bounding box directly on the GLSurfaceView
-        val scaleDetector = ScaleGestureDetector(
-            requireContext(),
-            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                override fun onScale(detector: ScaleGestureDetector): Boolean {
-                    val scaledRoi = scanConfig.roiBox.scaledUniformly(detector.scaleFactor)
-                    applyUpdatedRoiBox(scaledRoi)
-                    binding.seekRoiX.progress = halfExtentToProgress(0.5f * scaledRoi.widthMeters)
-                    binding.seekRoiY.progress = halfExtentToProgress(0.5f * scaledRoi.heightMeters)
-                    binding.seekRoiZ.progress = halfExtentToProgress(0.5f * scaledRoi.depthMeters)
-                    return true
-                }
-            }
-        )
-
-        binding.glSurfaceView.setOnTouchListener { _, event ->
-            scaleDetector.onTouchEvent(event)
-            true
-        }
+        })
     }
 
-    private fun applyUpdatedRoiBox(newRoi: RoiBoundingBox) {
-        scanConfig = scanConfig.copy(roiBox = newRoi)
-        engine.setRoiBoundingBox(newRoi)
-        overlayRenderer?.updateRoiBoundingBox(newRoi)
-        updateRoiLabel(newRoi)
-    }
-
-    private fun updateRoiLabel(roi: RoiBoundingBox) {
-        binding.tvRoiDimensions.text = String.format(
+    private fun updateMaxDepthLabel(maxDepthMeters: Float) {
+        binding.tvMaxDepth.text = String.format(
             Locale.US,
-            "3D ROI Box: %.2fm × %.2fm × %.2fm",
-            roi.widthMeters,
-            roi.heightMeters,
-            roi.depthMeters
+            "Max Depth: %.1f m",
+            maxDepthMeters
         )
     }
 
@@ -362,7 +327,7 @@ class ArScanFragment : Fragment() {
                     withContext(Dispatchers.Main) {
                         if (_binding != null) {
                             binding.tvTrackingBanner.text =
-                                "Scan Reset — Adjust ROI & tap Start Scan"
+                                "Scan Reset — Tap Start Scan when ready"
                             Toast.makeText(
                                 requireContext(),
                                 "TSDF Volume Reset — Tap Start Scan when ready",
@@ -562,7 +527,7 @@ class ArScanFragment : Fragment() {
                 } else {
                     Toast.makeText(
                         requireContext(),
-                        "Reconstruction failed: ${summary.errorMessage.ifEmpty { "Capture more keyframes inside ROI box" }}",
+                        "Reconstruction failed: ${summary.errorMessage.ifEmpty { "Capture more keyframes before reconstructing" }}",
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -652,14 +617,5 @@ class ArScanFragment : Fragment() {
         }
         binding.tvTrackingBanner.text = bannerText
         binding.tvTrackingBanner.setTextColor(Color.parseColor(bannerColor))
-    }
-
-    private fun progressToHalfExtent(progress: Int): Float {
-        // Maps [0..100] -> [0.25 m .. 3.50 m] half-extent
-        return 0.25f + (progress.coerceIn(0, 100) / 100.0f) * 3.25f
-    }
-
-    private fun halfExtentToProgress(halfExtent: Float): Int {
-        return (((halfExtent - 0.25f) / 3.25f) * 100.0f).toInt().coerceIn(0, 100)
     }
 }

@@ -99,6 +99,8 @@ public:
         float min_x, float min_y, float min_z,
         float max_x, float max_y, float max_z);
     Eigen::AlignedBox3f GetRoiBoundingBox() const;
+    void SetRoiClippingEnabled(bool enabled);
+    bool IsRoiClippingEnabled() const;
 
     /**
      * Enables/disables and configures the multi-view geometric consistency check.
@@ -252,6 +254,7 @@ private:
     std::unique_ptr<open3d::pipelines::integration::ScalableTSDFVolume> volume_;
 
     Eigen::AlignedBox3f roi_box_world_;
+    bool roi_clipping_enabled_ = true;
     std::deque<MetricKeyframe> keyframe_window_;
     bool multi_view_consistency_enabled_ = true;
     size_t consistency_window_size_ = kDefaultConsistencyWindowSize;

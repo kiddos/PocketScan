@@ -992,5 +992,61 @@ TEST(Phase5_3UiAndEngineTest, StopCaptureOnFinishReconstructsExistingKeyframes) 
     std::filesystem::remove_all(out_dir);
 }
 
+// ============================================================================
+// TC-P5.3-09: Disabling ROI Clipping & Configuring Max Integration Depth
+// ============================================================================
+TEST(Phase5_3UiAndEngineTest, DisableRoiClippingAndSetMaxDepthMeters) {
+    ScopedMockJniEnv mock_jni;
+    JNIEnv* env = &mock_jni.env;
+    ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
+
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(models_dir.empty());
+    const std::string model_path =
+        (models_dir / "midas_v21_small_256_fp16.tflite").string();
+
+    const std::filesystem::path cache_dir =
+        std::filesystem::temp_directory_path() / "pocketscan_phase5_3_no_roi_cache";
+    std::filesystem::remove_all(cache_dir);
+    std::filesystem::create_directories(cache_dir);
+
+    jlong handle =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeCreateEngine(
+            env,
+            nullptr,
+            nullptr,
+            mock_jni.MakeJString(cache_dir.string()),
+            mock_jni.MakeJString(model_path),
+            0.005f,
+            0.020f);
+    ASSERT_NE(handle, 0);
+
+    auto* pipeline = reinterpret_cast<ReconstructionPipeline*>(static_cast<intptr_t>(handle));
+    ASSERT_NE(pipeline, nullptr);
+
+    // Restrict ROI to a tiny box that would reject mock keyframes if clipping were enabled
+    pipeline->SetRoiBoundingBox(50.0f, 50.0f, 50.0f, 50.1f, 50.1f, 50.1f);
+    ASSERT_TRUE(pipeline->GetTsdfVolumeManager().IsRoiClippingEnabled());
+
+    // Disable ROI clipping and set Max Depth to 3.5 m via JNI
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetRoiClippingEnabled(
+        env, nullptr, handle, JNI_FALSE);
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxDepthMeters(
+        env, nullptr, handle, 3.5f);
+
+    EXPECT_FALSE(pipeline->GetTsdfVolumeManager().IsRoiClippingEnabled());
+    EXPECT_FLOAT_EQ(pipeline->GetTsdfVolumeManager().GetMaxIntegrationDepthM(), 3.5f);
+
+    // Feed keyframes: points should integrate despite being outside the tiny ROI box
+    EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 0));
+    EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 1));
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
+    EXPECT_GT(pipeline->GetTsdfVolumeManager().GetLastRoiAcceptedPixels(), 0u);
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
+        env, nullptr, handle);
+    std::filesystem::remove_all(cache_dir);
+}
+
 }  // namespace
 }  // namespace pocketscan

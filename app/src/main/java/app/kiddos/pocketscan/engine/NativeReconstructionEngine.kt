@@ -96,7 +96,8 @@ class NativeReconstructionEngine {
             sdfTruncMeters = config.sdfTruncMeters
         )
         if (ok) {
-            setRoiBoundingBox(config.roiBox)
+            setRoiClippingEnabled(false)
+            setMaxDepthMeters(config.maxDepthMeters)
             setBaConfig(config.baSettings)
         }
         return ok
@@ -139,7 +140,8 @@ class NativeReconstructionEngine {
             sdfTruncMeters = config.sdfTruncMeters
         )
         if (ok) {
-            setRoiBoundingBox(config.roiBox)
+            setRoiClippingEnabled(false)
+            setMaxDepthMeters(config.maxDepthMeters)
             setBaConfig(config.baSettings)
         }
         return ok
@@ -294,6 +296,22 @@ class NativeReconstructionEngine {
         }
     }
 
+    fun setRoiClippingEnabled(enabled: Boolean) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetRoiClippingEnabled(nativeHandle, enabled)
+            }
+        }
+    }
+
+    fun setMaxDepthMeters(maxDepthMeters: Float) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetMaxDepthMeters(nativeHandle, maxDepthMeters)
+            }
+        }
+    }
+
     fun getPreviewMeshVersion(): Long {
         readLock.withLock {
             if (nativeHandle == 0L) return 0L
@@ -388,6 +406,8 @@ class NativeReconstructionEngine {
     external fun nativeGetCameraViewProjectionMatrix(handle: Long, outMatrix: FloatArray): Boolean
     external fun nativeSetMeshPreviewEnabled(handle: Long, enabled: Boolean)
     external fun nativeSetCaptureEnabled(handle: Long, enabled: Boolean)
+    external fun nativeSetRoiClippingEnabled(handle: Long, enabled: Boolean)
+    external fun nativeSetMaxDepthMeters(handle: Long, maxDepthMeters: Float)
     external fun nativeGetPreviewMeshVersion(handle: Long): Long
     external fun nativeGetPreviewMeshVertices(handle: Long): FloatArray?
     external fun nativeGetPreviewMeshIndices(handle: Long): IntArray?
