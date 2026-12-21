@@ -1,8 +1,14 @@
 package app.kiddos.pocketscan.ui.viewer
 
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.os.Bundle
+import android.view.Choreographer
+import android.view.GestureDetector
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
@@ -11,27 +17,50 @@ import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
 import app.kiddos.pocketscan.MainActivity
 import app.kiddos.pocketscan.databinding.FragmentModelViewerBinding
+import com.google.android.filament.Box
+import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
+import com.google.android.filament.IndexBuffer
+import com.google.android.filament.LightManager
+import com.google.android.filament.MaterialInstance
+import com.google.android.filament.RenderableManager
+import com.google.android.filament.Skybox
+import com.google.android.filament.VertexBuffer
 import io.github.sceneview.SceneView
 import io.github.sceneview.math.Direction
 import io.github.sceneview.math.Position
-import io.github.sceneview.node.CubeNode
+import io.github.sceneview.math.Rotation
+import io.github.sceneview.math.Scale
+import io.github.sceneview.math.colorOf
+import io.github.sceneview.node.LightNode
 import io.github.sceneview.node.ModelNode
+import io.github.sceneview.node.Node
+import io.github.sceneview.node.RenderableNode
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
- * Phase 5.3.3: Filament PBR 3D Mesh Viewer Fragment (`io.github.sceneview.SceneView`).
+ * Filament PBR 3D Mesh Viewer Fragment (`io.github.sceneview.SceneView`).
  *
- * Responsibilities:
- *  - Embeds `io.github.sceneview.SceneView`.
- *  - Loads the exported `.glb` from `File(context.filesDir, "scans/<scan_id>/model.glb")`
- *    via `modelLoader.createModelInstance(file)`.
- *  - Centers and fits the model to the camera frustum with orbit/pan/zoom touch controls,
- *    directional + indirect IBL lighting, wireframe toggle, mesh statistics badge
- *    (`vertexCount`, `triangleCount`), and Android `ShareCompat` / `FileProvider` export
- *    for `.glb` and `.obj` files.
+ * Features:
+ *  - Real mesh shading modes: Shaded, Shaded + Wireframe, Wireframe-only, and Matte Clay.
+ *  - 3-point studio lighting (key, fill, rim) + indirect IBL.
+ *  - Toggleable ground reference grid at y = 0 and Dark/Light studio backdrop.
+ *  - Smart grounded auto-framing, metric W x H x D (cm) dimensions badge, Reset View
+ *    (button & double-tap), and smooth turntable auto-rotation.
  */
 class ModelViewerFragment : Fragment() {
+
+    enum class ViewerShadingMode(val label: String) {
+        SHADED("Shaded"),
+        SHADED_WIREFRAME("Shaded+Wire"),
+        WIREFRAME("Wireframe"),
+        CLAY("Clay")
+    }
 
     private var _binding: FragmentModelViewerBinding? = null
     private val binding get() = _binding!!
@@ -42,9 +71,54 @@ class ModelViewerFragment : Fragment() {
     private var glbPathArg: String = ""
     private var objPathArg: String = ""
 
+    private var shadingMode: ViewerShadingMode = ViewerShadingMode.SHADED
+    private var isGridVisible: Boolean = true
+    private var isLightTheme: Boolean = false
+    private var isAutoRotateEnabled: Boolean = false
+    private var isUserTouchingScene: Boolean = false
+
+    private var turntableRootNode: Node? = null
     private var modelNode: ModelNode? = null
-    private var wireframeOverlayNode: CubeNode? = null
-    private var isWireframeEnabled: Boolean = false
+    private var wireframeNode: RenderableNode? = null
+    private var gridNode: RenderableNode? = null
+    private var fillLightNode: LightNode? = null
+    private var rimLightNode: LightNode? = null
+
+    private var originalMaterialInstances: List<List<MaterialInstance>>? = null
+    private var clayMaterialInstance: MaterialInstance? = null
+    private var wireframeMaterialInstance: MaterialInstance? = null
+    private var gridMaterialInstance: MaterialInstance? = null
+    private var customSkybox: Skybox? = null
+
+    private var wireframeVertexBuffer: VertexBuffer? = null
+    private var wireframeIndexBuffer: IndexBuffer? = null
+    private var gridVertexBuffer: VertexBuffer? = null
+    private var gridIndexBuffer: IndexBuffer? = null
+
+    private var homeCameraPos = Position(0.0f, 0.55f, 1.55f)
+    private var homeTargetPos = Position(0.0f, 0.25f, 0.0f)
+    private var modelBaseScale: Float = 1.0f
+    private var modelBasePosition = Position(0f, 0f, 0f)
+
+    private var turntableYawDeg: Float = 0.0f
+    private var lastFrameTimeNanos: Long = 0L
+
+    private val turntableFrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!isAutoRotateEnabled || _binding == null) {
+                lastFrameTimeNanos = 0L
+                return
+            }
+            if (lastFrameTimeNanos != 0L && !isUserTouchingScene) {
+                val dtSec = ((frameTimeNanos - lastFrameTimeNanos) / 1_000_000_000.0f)
+                    .coerceIn(0.0f, 0.1f)
+                turntableYawDeg = (turntableYawDeg + dtSec * 24.0f) % 360.0f
+                turntableRootNode?.rotation = Rotation(0.0f, turntableYawDeg, 0.0f)
+            }
+            lastFrameTimeNanos = frameTimeNanos
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,13 +144,34 @@ class ModelViewerFragment : Fragment() {
         super.onViewCreated(view, savedInstanceState)
 
         updateStatsBadge()
-        setupToolbarButtons()
+        setupControls()
+        setupSceneTouchGestures()
         loadAndFitModelInSceneView()
+        updateControlVisualStates()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isAutoRotateEnabled) {
+            startTurntableLoop()
+        }
+    }
+
+    override fun onPause() {
+        stopTurntableLoop()
+        super.onPause()
     }
 
     override fun onDestroyView() {
+        stopTurntableLoop()
+        cleanupFilamentResources()
         modelNode = null
-        wireframeOverlayNode = null
+        wireframeNode = null
+        gridNode = null
+        turntableRootNode = null
+        fillLightNode = null
+        rimLightNode = null
+        originalMaterialInstances = null
         _binding = null
         super.onDestroyView()
     }
@@ -103,7 +198,7 @@ class ModelViewerFragment : Fragment() {
 
     private fun loadAndFitModelInSceneView() {
         val glbFile = resolveGlbFile()
-        binding.tvModelFilePath.text = "scans/$scanId/${glbFile.name} (${glbFile.length() / 1024} KB)"
+        binding.tvModelFilePath.text = "${glbFile.name} (${glbFile.length() / 1024} KB)"
 
         if (!glbFile.exists()) {
             Toast.makeText(
@@ -114,40 +209,82 @@ class ModelViewerFragment : Fragment() {
             return
         }
 
+        val geometryData = GlbGeometryExtractor.extract(glbFile)
+        updateDimensionsBadge(geometryData)
+
         runCatching {
             val sceneView = binding.sceneView
+            val engine = sceneView.engine
 
-            // Configure directional + indirect IBL lighting and orbit camera manipulator
-            sceneView.mainLightNode?.apply {
-                intensity = 115_000.0f
-                lightDirection = Direction(0.25f, -0.85f, -0.45f)
-            }
-            sceneView.environment?.indirectLight?.intensity = 35_000.0f
+            setupStudioLightingAndBackdrop(sceneView)
 
-            sceneView.cameraNode.position = Position(x = 0.0f, y = 0.0f, z = 1.65f)
-            sceneView.cameraManipulator = SceneView.createDefaultCameraManipulator(
-                orbitHomePosition = Position(x = 0.0f, y = 0.0f, z = 1.65f),
-                targetPosition = Position(x = 0.0f, y = 0.0f, z = 0.0f)
-            )
+            val root = Node(engine)
+            sceneView.addChildNode(root)
+            turntableRootNode = root
 
-            // Load exported .glb via modelLoader.createModelInstance(file)
+            // Load exported .glb without auto-scaling so we can apply exact grounded framing
             val instance = sceneView.modelLoader.createModelInstance(glbFile)
             val node = ModelNode(
                 modelInstance = instance,
-                autoAnimate = false,
-                scaleToUnits = 0.58f,
-                centerOrigin = Position(x = 0.0f, y = 0.0f, z = 0.0f)
-            ).apply {
-                // Translate by -center * scale so off-origin world-space scans sit at (0, 0, 0)
-                position = Position(
-                    x = -center.x * scale.x,
-                    y = -center.y * scale.y,
-                    z = -center.z * scale.z
-                )
+                autoAnimate = false
+            )
+
+            // Compute grounded scale & centered horizontal position from metric bounds
+            val minX = geometryData?.minX ?: (node.center.x - node.extents.x)
+            val maxX = geometryData?.maxX ?: (node.center.x + node.extents.x)
+            val minY = geometryData?.minY ?: (node.center.y - node.extents.y)
+            val maxY = geometryData?.maxY ?: (node.center.y + node.extents.y)
+            val minZ = geometryData?.minZ ?: (node.center.z - node.extents.z)
+            val maxZ = geometryData?.maxZ ?: (node.center.z + node.extents.z)
+
+            val sizeX = max(1e-4f, maxX - minX)
+            val sizeY = max(1e-4f, maxY - minY)
+            val sizeZ = max(1e-4f, maxZ - minZ)
+            val maxDim = max(sizeX, max(sizeY, sizeZ))
+
+            val fitScale = TARGET_NORMALIZED_EXTENT / maxDim
+            val centerX = (minX + maxX) * 0.5f
+            val centerZ = (minZ + maxZ) * 0.5f
+
+            modelBaseScale = fitScale
+            modelBasePosition = Position(
+                x = -centerX * fitScale,
+                y = -minY * fitScale,
+                z = -centerZ * fitScale
+            )
+
+            node.scale = Scale(fitScale)
+            node.position = modelBasePosition
+            root.addChildNode(node)
+            modelNode = node
+
+            originalMaterialInstances = node.materialInstances
+            clayMaterialInstance = sceneView.materialLoader.createColorInstance(
+                color = colorOf(0.76f, 0.78f, 0.82f, 1.0f),
+                metallic = 0.0f,
+                roughness = 0.72f
+            )
+
+            if (geometryData != null && geometryData.edgeIndices.isNotEmpty()) {
+                buildWireframeNode(sceneView, root, geometryData)
             }
 
-            sceneView.addChildNode(node)
-            modelNode = node
+            buildGroundGridNode(sceneView)
+
+            // Frame camera comfortably around the grounded model
+            val scaledH = sizeY * fitScale
+            val scaledW = sizeX * fitScale
+            val scaledD = sizeZ * fitScale
+            val boundingRadius = 0.5f * sqrt(scaledW * scaledW + scaledH * scaledH + scaledD * scaledD)
+            val dist = (boundingRadius * 2.45f).coerceIn(1.15f, 3.20f)
+
+            homeTargetPos = Position(0.0f, scaledH * 0.45f, 0.0f)
+            homeCameraPos = Position(dist * 0.35f, scaledH * 0.55f + dist * 0.38f, dist)
+            resetCameraView()
+
+            applyShadingMode(shadingMode)
+            applyBackdropTheme(isLightTheme)
+            gridNode?.isVisible = isGridVisible
         }.onFailure { err ->
             Toast.makeText(
                 requireContext(),
@@ -157,17 +294,243 @@ class ModelViewerFragment : Fragment() {
         }
     }
 
-    private fun setupToolbarButtons() {
+    private fun setupStudioLightingAndBackdrop(sceneView: SceneView) {
+        val engine = sceneView.engine
+
+        // Key light (warm studio directional)
+        sceneView.mainLightNode?.apply {
+            intensity = 110_000.0f
+            color = colorOf(1.0f, 0.98f, 0.95f, 1.0f)
+            lightDirection = Direction(0.40f, -0.80f, -0.45f)
+        }
+        sceneView.environment?.indirectLight?.intensity = 38_000.0f
+
+        // Cool fill light from opposite side
+        val fill = LightNode(
+            engine = engine,
+            type = LightManager.Type.DIRECTIONAL
+        ) {}.apply {
+            intensity = 45_000.0f
+            color = colorOf(0.84f, 0.91f, 1.0f, 1.0f)
+            lightDirection = Direction(-0.65f, -0.30f, -0.50f)
+        }
+        sceneView.addChildNode(fill)
+        fillLightNode = fill
+
+        // Rim / back light for crisp silhouette separation
+        val rim = LightNode(
+            engine = engine,
+            type = LightManager.Type.DIRECTIONAL
+        ) {}.apply {
+            intensity = 55_000.0f
+            color = colorOf(1.0f, 0.95f, 0.88f, 1.0f)
+            lightDirection = Direction(0.0f, -0.35f, 0.90f)
+        }
+        sceneView.addChildNode(rim)
+        rimLightNode = rim
+    }
+
+    private fun buildWireframeNode(
+        sceneView: SceneView,
+        parent: Node,
+        geometry: GlbGeometryData
+    ) {
+        val engine = sceneView.engine
+        val vertexCount = geometry.vertexCount
+        val edgeIndexCount = geometry.edgeIndices.size
+
+        val vbBuffer = ByteBuffer.allocateDirect(geometry.positions.size * 4)
+            .order(ByteOrder.nativeOrder())
+        vbBuffer.asFloatBuffer().put(geometry.positions)
+        vbBuffer.rewind()
+
+        val vb = VertexBuffer.Builder()
+            .vertexCount(vertexCount)
+            .bufferCount(1)
+            .attribute(
+                VertexBuffer.VertexAttribute.POSITION,
+                0,
+                VertexBuffer.AttributeType.FLOAT3,
+                0,
+                12
+            )
+            .build(engine)
+        vb.setBufferAt(engine, 0, vbBuffer)
+        wireframeVertexBuffer = vb
+
+        val ibBuffer = ByteBuffer.allocateDirect(edgeIndexCount * 4)
+            .order(ByteOrder.nativeOrder())
+        ibBuffer.asIntBuffer().put(geometry.edgeIndices)
+        ibBuffer.rewind()
+
+        val ib = IndexBuffer.Builder()
+            .indexCount(edgeIndexCount)
+            .bufferType(IndexBuffer.Builder.IndexType.UINT)
+            .build(engine)
+        ib.setBuffer(engine, ibBuffer)
+        wireframeIndexBuffer = ib
+
+        val wireMat = sceneView.materialLoader.createColorInstance(
+            color = colorOf(0.18f, 0.88f, 0.82f, 1.0f),
+            metallic = 0.0f,
+            roughness = 1.0f
+        )
+        wireframeMaterialInstance = wireMat
+
+        val box = Box(
+            (geometry.minX + geometry.maxX) * 0.5f,
+            (geometry.minY + geometry.maxY) * 0.5f,
+            (geometry.minZ + geometry.maxZ) * 0.5f,
+            max(1e-3f, geometry.widthMeters * 0.5f),
+            max(1e-3f, geometry.heightMeters * 0.5f),
+            max(1e-3f, geometry.depthMeters * 0.5f)
+        )
+
+        val entity = EntityManager.get().create()
+        val node = RenderableNode(
+            engine = engine,
+            entity = entity,
+            primitiveCount = 1,
+            boundingBox = box,
+            materialInstances = listOf(wireMat)
+        ) {
+            geometry(0, RenderableManager.PrimitiveType.LINES, vb, ib, 0, edgeIndexCount)
+            culling(false)
+            castShadows(false)
+            receiveShadows(false)
+        }
+        node.scale = Scale(modelBaseScale)
+        node.position = modelBasePosition
+        node.isVisible = false
+        parent.addChildNode(node)
+        wireframeNode = node
+    }
+
+    private fun buildGroundGridNode(sceneView: SceneView) {
+        val engine = sceneView.engine
+        val halfExtent = 0.85f
+        val divisions = 16
+        val linesPerAxis = divisions + 1
+        val totalLines = linesPerAxis * 2
+        val vertCount = totalLines * 2
+
+        val positions = FloatArray(vertCount * 3)
+        val indices = IntArray(vertCount)
+        var pIdx = 0
+        var vIdx = 0
+
+        for (i in 0..divisions) {
+            val t = -halfExtent + (2.0f * halfExtent * i) / divisions
+            // Line parallel to Z
+            positions[pIdx++] = t
+            positions[pIdx++] = 0.0f
+            positions[pIdx++] = -halfExtent
+            indices[vIdx] = vIdx++
+
+            positions[pIdx++] = t
+            positions[pIdx++] = 0.0f
+            positions[pIdx++] = halfExtent
+            indices[vIdx] = vIdx++
+
+            // Line parallel to X
+            positions[pIdx++] = -halfExtent
+            positions[pIdx++] = 0.0f
+            positions[pIdx++] = t
+            indices[vIdx] = vIdx++
+
+            positions[pIdx++] = halfExtent
+            positions[pIdx++] = 0.0f
+            positions[pIdx++] = t
+            indices[vIdx] = vIdx++
+        }
+
+        val vbBuffer = ByteBuffer.allocateDirect(positions.size * 4).order(ByteOrder.nativeOrder())
+        vbBuffer.asFloatBuffer().put(positions)
+        vbBuffer.rewind()
+
+        val vb = VertexBuffer.Builder()
+            .vertexCount(vertCount)
+            .bufferCount(1)
+            .attribute(
+                VertexBuffer.VertexAttribute.POSITION,
+                0,
+                VertexBuffer.AttributeType.FLOAT3,
+                0,
+                12
+            )
+            .build(engine)
+        vb.setBufferAt(engine, 0, vbBuffer)
+        gridVertexBuffer = vb
+
+        val ibBuffer = ByteBuffer.allocateDirect(indices.size * 4).order(ByteOrder.nativeOrder())
+        ibBuffer.asIntBuffer().put(indices)
+        ibBuffer.rewind()
+
+        val ib = IndexBuffer.Builder()
+            .indexCount(indices.size)
+            .bufferType(IndexBuffer.Builder.IndexType.UINT)
+            .build(engine)
+        ib.setBuffer(engine, ibBuffer)
+        gridIndexBuffer = ib
+
+        val gridMat = sceneView.materialLoader.createColorInstance(
+            color = colorOf(0.32f, 0.38f, 0.48f, 0.55f),
+            metallic = 0.0f,
+            roughness = 1.0f
+        )
+        gridMaterialInstance = gridMat
+
+        val entity = EntityManager.get().create()
+        val node = RenderableNode(
+            engine = engine,
+            entity = entity,
+            primitiveCount = 1,
+            boundingBox = Box(0f, 0f, 0f, halfExtent, 0.01f, halfExtent),
+            materialInstances = listOf(gridMat)
+        ) {
+            geometry(0, RenderableManager.PrimitiveType.LINES, vb, ib, 0, indices.size)
+            culling(false)
+            castShadows(false)
+            receiveShadows(false)
+        }
+        sceneView.addChildNode(node)
+        gridNode = node
+    }
+
+    private fun setupControls() {
         binding.btnBackToScanner.setOnClickListener {
             (activity as? MainActivity)?.navigateBackToScanner()
         }
 
-        binding.btnToggleWireframe.setOnClickListener {
-            isWireframeEnabled = !isWireframeEnabled
-            binding.btnToggleWireframe.text =
-                if (isWireframeEnabled) "Wireframe: On" else "Wireframe: Off"
-            applyWireframeState(isWireframeEnabled)
-            updateStatsBadge()
+        binding.btnModeShaded.setOnClickListener { selectShadingMode(ViewerShadingMode.SHADED) }
+        binding.btnModeShadedWire.setOnClickListener { selectShadingMode(ViewerShadingMode.SHADED_WIREFRAME) }
+        binding.btnModeWireframe.setOnClickListener { selectShadingMode(ViewerShadingMode.WIREFRAME) }
+        binding.btnModeClay.setOnClickListener { selectShadingMode(ViewerShadingMode.CLAY) }
+
+        binding.btnToggleGrid.setOnClickListener {
+            isGridVisible = !isGridVisible
+            gridNode?.isVisible = isGridVisible
+            updateControlVisualStates()
+        }
+
+        binding.btnToggleTheme.setOnClickListener {
+            isLightTheme = !isLightTheme
+            applyBackdropTheme(isLightTheme)
+            updateControlVisualStates()
+        }
+
+        binding.btnToggleRotate.setOnClickListener {
+            isAutoRotateEnabled = !isAutoRotateEnabled
+            if (isAutoRotateEnabled) {
+                startTurntableLoop()
+            } else {
+                stopTurntableLoop()
+            }
+            updateControlVisualStates()
+        }
+
+        binding.btnResetView.setOnClickListener {
+            resetCameraView()
         }
 
         binding.btnShareGlb.setOnClickListener {
@@ -179,40 +542,234 @@ class ModelViewerFragment : Fragment() {
         }
     }
 
-    private fun applyWireframeState(enabled: Boolean) {
-        runCatching {
-            val sceneView = binding.sceneView
-            if (enabled) {
-                if (wireframeOverlayNode == null) {
-                    val mat = sceneView.materialLoader.createColorInstance(
-                        color = io.github.sceneview.math.colorOf(0.0f, 0.90f, 0.78f, 0.28f),
-                        metallic = 0.1f,
-                        roughness = 0.8f
-                    )
-                    val boxSize = modelNode?.size ?: io.github.sceneview.math.Size(0.85f, 0.85f, 0.85f)
-                    wireframeOverlayNode = CubeNode(
-                        engine = sceneView.engine,
-                        size = boxSize,
-                        center = Position(0.0f, 0.0f, 0.0f),
-                        materialInstance = mat
-                    )
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupSceneTouchGestures() {
+        val gestureDetector = GestureDetector(
+            requireContext(),
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    resetCameraView()
+                    return true
                 }
-                wireframeOverlayNode?.let { sceneView.addChildNode(it) }
-            } else {
-                wireframeOverlayNode?.let { sceneView.removeChildNode(it) }
+            }
+        )
+
+        binding.sceneView.setOnTouchListener { _, event ->
+            gestureDetector.onTouchEvent(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> isUserTouchingScene = true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> isUserTouchingScene = false
+            }
+            // Return false so SceneView's camera manipulator handles orbit, pan, and pinch-zoom
+            false
+        }
+    }
+
+    private fun selectShadingMode(mode: ViewerShadingMode) {
+        shadingMode = mode
+        applyShadingMode(mode)
+        updateStatsBadge()
+        updateControlVisualStates()
+    }
+
+    private fun applyShadingMode(mode: ViewerShadingMode) {
+        val mNode = modelNode ?: return
+        val wNode = wireframeNode
+
+        when (mode) {
+            ViewerShadingMode.SHADED -> {
+                restoreOriginalMaterials(mNode)
+                setModelNodeVisible(mNode, true)
+                wNode?.isVisible = false
+            }
+            ViewerShadingMode.SHADED_WIREFRAME -> {
+                restoreOriginalMaterials(mNode)
+                setModelNodeVisible(mNode, true)
+                wNode?.let {
+                    it.scale = Scale(modelBaseScale * 1.0015f)
+                    it.isVisible = true
+                }
+            }
+            ViewerShadingMode.WIREFRAME -> {
+                setModelNodeVisible(mNode, false)
+                wNode?.let {
+                    it.scale = Scale(modelBaseScale)
+                    it.isVisible = true
+                }
+            }
+            ViewerShadingMode.CLAY -> {
+                clayMaterialInstance?.let { clayMat ->
+                    mNode.setMaterialInstance(clayMat)
+                }
+                setModelNodeVisible(mNode, true)
+                wNode?.isVisible = false
             }
         }
     }
 
+    private fun restoreOriginalMaterials(node: ModelNode) {
+        val originals = originalMaterialInstances ?: return
+        node.materialInstances = originals
+    }
+
+    private fun setModelNodeVisible(node: ModelNode, visible: Boolean) {
+        node.isVisible = visible
+        node.setLayerVisible(visible)
+    }
+
+    private fun applyBackdropTheme(light: Boolean) {
+        val sceneView = _binding?.sceneView ?: return
+        val engine = sceneView.engine
+
+        val newSkybox = if (light) {
+            Skybox.Builder().color(0.92f, 0.94f, 0.96f, 1.0f).build(engine)
+        } else {
+            Skybox.Builder().color(0.055f, 0.075f, 0.115f, 1.0f).build(engine)
+        }
+        val oldSkybox = customSkybox
+        sceneView.scene.skybox = newSkybox
+        customSkybox = newSkybox
+        oldSkybox?.let { runCatching { engine.destroySkybox(it) } }
+
+        // Adapt wireframe and grid colors for high contrast on dark vs light studio backdrop
+        wireframeMaterialInstance?.let { mat ->
+            val col = if (light) {
+                floatArrayOf(0.07f, 0.18f, 0.36f, 1.0f)
+            } else {
+                floatArrayOf(0.18f, 0.88f, 0.82f, 1.0f)
+            }
+            runCatching { mat.setParameter("color", col[0], col[1], col[2], col[3]) }
+        }
+        gridMaterialInstance?.let { mat ->
+            val col = if (light) {
+                floatArrayOf(0.55f, 0.60f, 0.68f, 0.65f)
+            } else {
+                floatArrayOf(0.32f, 0.38f, 0.48f, 0.55f)
+            }
+            runCatching { mat.setParameter("color", col[0], col[1], col[2], col[3]) }
+        }
+    }
+
+    private fun resetCameraView() {
+        val sceneView = _binding?.sceneView ?: return
+        turntableYawDeg = 0.0f
+        turntableRootNode?.rotation = Rotation(0.0f, 0.0f, 0.0f)
+
+        sceneView.cameraNode.position = homeCameraPos
+        sceneView.cameraManipulator = SceneView.createDefaultCameraManipulator(
+            orbitHomePosition = homeCameraPos,
+            targetPosition = homeTargetPos
+        )
+    }
+
+    private fun startTurntableLoop() {
+        lastFrameTimeNanos = 0L
+        Choreographer.getInstance().removeFrameCallback(turntableFrameCallback)
+        Choreographer.getInstance().postFrameCallback(turntableFrameCallback)
+    }
+
+    private fun stopTurntableLoop() {
+        lastFrameTimeNanos = 0L
+        Choreographer.getInstance().removeFrameCallback(turntableFrameCallback)
+    }
+
+    private fun updateDimensionsBadge(data: GlbGeometryData?) {
+        if (data == null) {
+            binding.tvModelDimensions.text = "— cm"
+            return
+        }
+        binding.tvModelDimensions.text = String.format(
+            Locale.US,
+            "%.1f × %.1f × %.1f cm",
+            data.widthMeters * 100.0f,
+            data.heightMeters * 100.0f,
+            data.depthMeters * 100.0f
+        )
+    }
+
     private fun updateStatsBadge() {
-        val modeLabel = if (isWireframeEnabled) "Wireframe + Bounds" else "PBR Shaded"
         binding.tvMeshStatsBadge.text = String.format(
             Locale.US,
-            "Vertices: %,d | Triangles: %,d | %s",
+            "%,d verts • %,d tris • %s",
             vertexCount,
             triangleCount,
-            modeLabel
+            shadingMode.label
         )
+    }
+
+    private fun updateControlVisualStates() {
+        if (_binding == null) return
+
+        val activeChipBg = ColorStateList.valueOf(Color.parseColor("#2563EB"))
+        val inactiveChipBg = ColorStateList.valueOf(Color.parseColor("#1F2937"))
+        val activeText = Color.parseColor("#FFFFFF")
+        val inactiveText = Color.parseColor("#D1D5DB")
+
+        val modeButtons = listOf(
+            binding.btnModeShaded to ViewerShadingMode.SHADED,
+            binding.btnModeShadedWire to ViewerShadingMode.SHADED_WIREFRAME,
+            binding.btnModeWireframe to ViewerShadingMode.WIREFRAME,
+            binding.btnModeClay to ViewerShadingMode.CLAY
+        )
+        for ((btn, mode) in modeButtons) {
+            val active = shadingMode == mode
+            btn.backgroundTintList = if (active) activeChipBg else inactiveChipBg
+            btn.setTextColor(if (active) activeText else inactiveText)
+        }
+
+        val onToggleBg = ColorStateList.valueOf(Color.parseColor("#0F766E"))
+        val offToggleBg = ColorStateList.valueOf(Color.parseColor("#374151"))
+
+        binding.btnToggleGrid.text = if (isGridVisible) "Grid: On" else "Grid: Off"
+        binding.btnToggleGrid.backgroundTintList = if (isGridVisible) onToggleBg else offToggleBg
+
+        binding.btnToggleTheme.text = if (isLightTheme) "Studio: Light" else "Studio: Dark"
+        binding.btnToggleTheme.backgroundTintList =
+            if (isLightTheme) ColorStateList.valueOf(Color.parseColor("#4F46E5")) else offToggleBg
+
+        binding.btnToggleRotate.text = if (isAutoRotateEnabled) "Rotate: On" else "Rotate: Off"
+        binding.btnToggleRotate.backgroundTintList = if (isAutoRotateEnabled) onToggleBg else offToggleBg
+    }
+
+    private fun cleanupFilamentResources() {
+        val engine: Engine = _binding?.sceneView?.engine ?: return
+        runCatching {
+            wireframeNode?.let {
+                turntableRootNode?.removeChildNode(it)
+                it.destroy()
+            }
+            gridNode?.let {
+                _binding?.sceneView?.removeChildNode(it)
+                it.destroy()
+            }
+            fillLightNode?.let {
+                _binding?.sceneView?.removeChildNode(it)
+                it.destroy()
+            }
+            rimLightNode?.let {
+                _binding?.sceneView?.removeChildNode(it)
+                it.destroy()
+            }
+            wireframeVertexBuffer?.let { engine.destroyVertexBuffer(it) }
+            wireframeIndexBuffer?.let { engine.destroyIndexBuffer(it) }
+            gridVertexBuffer?.let { engine.destroyVertexBuffer(it) }
+            gridIndexBuffer?.let { engine.destroyIndexBuffer(it) }
+            clayMaterialInstance?.let { engine.destroyMaterialInstance(it) }
+            wireframeMaterialInstance?.let { engine.destroyMaterialInstance(it) }
+            gridMaterialInstance?.let { engine.destroyMaterialInstance(it) }
+            customSkybox?.let {
+                _binding?.sceneView?.scene?.skybox = null
+                engine.destroySkybox(it)
+            }
+        }
+        wireframeVertexBuffer = null
+        wireframeIndexBuffer = null
+        gridVertexBuffer = null
+        gridIndexBuffer = null
+        clayMaterialInstance = null
+        wireframeMaterialInstance = null
+        gridMaterialInstance = null
+        customSkybox = null
     }
 
     private fun shareModelFile(file: File, mimeType: String, chooserTitle: String) {
@@ -256,6 +813,7 @@ class ModelViewerFragment : Fragment() {
         private const val ARG_TRIANGLE_COUNT = "arg_triangle_count"
         private const val ARG_GLB_PATH = "arg_glb_path"
         private const val ARG_OBJ_PATH = "arg_obj_path"
+        private const val TARGET_NORMALIZED_EXTENT = 0.95f
 
         fun newInstance(
             scanId: String,

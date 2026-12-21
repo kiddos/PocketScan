@@ -105,8 +105,8 @@ public:
     static constexpr size_t kQueueCapacity = 4;
     static constexpr size_t kMaxCachedKeyframesForReintegration = 240;
     static constexpr size_t kPreviewMeshMaxTriangles = 50000;
-    static constexpr int kPreviewMeshKeyframeInterval = 2;
-    static constexpr int64_t kPreviewMeshMinIntervalMs = 1000;
+    static constexpr int kPreviewMeshKeyframeInterval = 1;
+    static constexpr int64_t kPreviewMeshMinIntervalMs = 500;
 
     ReconstructionPipeline();
     ~ReconstructionPipeline();
@@ -184,6 +184,8 @@ public:
         float max_x, float max_y, float max_z);
 
     void SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_box_world);
+    void SetRoiClippingEnabled(bool enabled);
+    void SetMaxDepthMeters(float max_depth_m);
 
     /**
      * Optional override for the depth inference/alignment resolution (0 = use

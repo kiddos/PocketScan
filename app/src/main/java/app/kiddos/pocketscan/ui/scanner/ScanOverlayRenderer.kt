@@ -5,13 +5,11 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
-import app.kiddos.pocketscan.engine.RoiBoundingBox
 import app.kiddos.pocketscan.engine.ScanProgress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.cos
@@ -44,11 +42,9 @@ class ScanOverlayRenderer(
     private val showPipHeatmap = AtomicBoolean(true)
     private val showMeshPreview = AtomicBoolean(true)
     private val isHardwareArActive = AtomicBoolean(false)
-    private val activeRoiBox = AtomicReference(RoiBoundingBox())
 
     private var bgExternalProgram = 0
     private var bgGridProgram = 0
-    private var lineProgram = 0
     private var pointProgram = 0
     private var pipProgram = 0
     private var meshProgram = 0
@@ -65,6 +61,7 @@ class ScanOverlayRenderer(
     private val projMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
     private val vpMatrix = FloatArray(16)
+    private val cameraWorldPos = FloatArray(3)
     private var frameCount = 0L
     private var lastDisplayRotation = -1
 
@@ -117,7 +114,6 @@ class ScanOverlayRenderer(
         )
     )
 
-    private var roiWireframeBuffer: FloatBuffer = createFloatBuffer(FloatArray(72))
     private var sparsePointsBuffer: FloatBuffer = createFloatBuffer(FloatArray(256 * 4))
     private var currentSparsePointCount = 0
     private var hasValidPipTexture = false
@@ -136,10 +132,6 @@ class ScanOverlayRenderer(
         isHardwareArActive.set(active)
     }
 
-    fun updateRoiBoundingBox(roiBox: RoiBoundingBox) {
-        activeRoiBox.set(roiBox)
-    }
-
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glClearColor(0.05f, 0.07f, 0.11f, 1.0f)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
@@ -151,7 +143,6 @@ class ScanOverlayRenderer(
 
         bgExternalProgram = buildShaderProgram(QUAD_VERTEX_SHADER, EXTERNAL_OES_FRAGMENT_SHADER)
         bgGridProgram = buildShaderProgram(QUAD_VERTEX_SHADER, GRID_BG_FRAGMENT_SHADER)
-        lineProgram = buildShaderProgram(LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER)
         pointProgram = buildShaderProgram(POINT_VERTEX_SHADER, POINT_FRAGMENT_SHADER)
         pipProgram = buildShaderProgram(PIP_VERTEX_SHADER, PIP_HEATMAP_FRAGMENT_SHADER)
         meshProgram = buildShaderProgram(MESH_VERTEX_SHADER, MESH_FRAGMENT_SHADER)
@@ -200,18 +191,23 @@ class ScanOverlayRenderer(
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
 
         // 3. Compute view-projection matrix (AR camera VP matrix when tracking, gentle orbit in simulated mode)
-        val roi = activeRoiBox.get()
         val hasRealCameraPose = isHardwareArActive.get() && engine.getCameraViewProjectionMatrix(cameraVpMatrix)
         if (hasRealCameraPose) {
             System.arraycopy(cameraVpMatrix, 0, vpMatrix, 0, 16)
+            cameraWorldPos[0] = progress.posX
+            cameraWorldPos[1] = progress.posY
+            cameraWorldPos[2] = progress.posZ
         } else {
-            val cx = 0.5f * (roi.minX + roi.maxX)
-            val cy = 0.5f * (roi.minY + roi.maxY)
-            val cz = 0.5f * (roi.minZ + roi.maxZ)
+            val cx = 0f
+            val cy = 0f
+            val cz = -0.5f
             val angle = (frameCount % 720L).toFloat() * (Math.PI.toFloat() / 360.0f)
             val eyeX = cx + 2.15f * sin(angle * 0.35f)
             val eyeY = cy + 0.95f
             val eyeZ = cz + 2.95f * cos(angle * 0.35f)
+            cameraWorldPos[0] = eyeX
+            cameraWorldPos[1] = eyeY
+            cameraWorldPos[2] = eyeZ
 
             Matrix.setLookAtM(
                 viewMatrix, 0,
@@ -227,10 +223,7 @@ class ScanOverlayRenderer(
             updateAndDrawPreviewMesh()
         }
 
-        // 4. Render wireframe 3D Region-of-Interest (ROI) bounding box
-        drawRoiWireframeBox(roi)
-
-        // 5. Render sparse metric 3D feature points (ArPointCloud)
+        // 4. Render sparse metric 3D feature points (ArPointCloud)
         drawSparseFeaturePoints()
 
         // 6. Render Picture-in-Picture (PiP) debug metric depth heatmap in the corner
@@ -287,37 +280,6 @@ class ScanOverlayRenderer(
         GLES30.glDisableVertexAttribArray(1)
     }
 
-    private fun drawRoiWireframeBox(roi: RoiBoundingBox) {
-        if (lineProgram == 0) return
-        val nativeVerts = engine.getRoiWireframeVertices()
-        val verts = if (nativeVerts != null && nativeVerts.size == 72) {
-            nativeVerts
-        } else {
-            buildLocalRoiWireframe(roi)
-        }
-
-        if (roiWireframeBuffer.capacity() < verts.size) {
-            roiWireframeBuffer = createFloatBuffer(verts)
-        } else {
-            roiWireframeBuffer.clear()
-            roiWireframeBuffer.put(verts)
-            roiWireframeBuffer.position(0)
-        }
-
-        GLES30.glUseProgram(lineProgram)
-        val mvpLoc = GLES30.glGetUniformLocation(lineProgram, "uMvp")
-        val colorLoc = GLES30.glGetUniformLocation(lineProgram, "uColor")
-        GLES30.glUniformMatrix4fv(mvpLoc, 1, false, vpMatrix, 0)
-        GLES30.glUniform4f(colorLoc, 0.0f, 0.90f, 0.78f, 0.95f) // Cyan-teal ROI wireframe
-
-        GLES30.glLineWidth(3.0f)
-        roiWireframeBuffer.position(0)
-        GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 12, roiWireframeBuffer)
-        GLES30.glDrawArrays(GLES30.GL_LINES, 0, 24)
-        GLES30.glDisableVertexAttribArray(0)
-    }
-
     private fun drawSparseFeaturePoints() {
         if (pointProgram == 0) return
 
@@ -353,17 +315,32 @@ class ScanOverlayRenderer(
     private fun updateAndDrawPreviewMesh() {
         if (meshProgram == 0 || meshVboId == 0 || meshEboId == 0) return
 
-        val version = engine.getPreviewMeshVersion()
-        if (version != uploadedPreviewMeshVersion) {
+        val verBefore = engine.getPreviewMeshVersion()
+        if (verBefore != uploadedPreviewMeshVersion) {
             val vertices = engine.getPreviewMeshVertices()
             val indices = engine.getPreviewMeshIndices()
+            val verAfter = engine.getPreviewMeshVersion()
+            if (verAfter != verBefore) {
+                // Concurrent update occurred between vertex and index fetches; retry next frame
+                return
+            }
             if (vertices == null || indices == null ||
                 vertices.isEmpty() || indices.isEmpty() ||
                 vertices.size % 9 != 0 || indices.size % 3 != 0
             ) {
                 previewMeshIndexCount = 0
-                uploadedPreviewMeshVersion = version
+                uploadedPreviewMeshVersion = verBefore
             } else {
+                val vertexCount = vertices.size / 9
+                var indicesValid = true
+                for (idx in indices) {
+                    if (idx < 0 || idx >= vertexCount) {
+                        indicesValid = false
+                        break
+                    }
+                }
+                if (!indicesValid) return
+
                 val vertexBytes = vertices.size * 4
                 if (meshVertexByteBuffer.capacity() < vertexBytes) {
                     meshVertexByteBuffer =
@@ -403,7 +380,7 @@ class ScanOverlayRenderer(
                 GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
 
                 previewMeshIndexCount = indices.size
-                uploadedPreviewMeshVersion = version
+                uploadedPreviewMeshVersion = verBefore
             }
         }
 
@@ -412,8 +389,12 @@ class ScanOverlayRenderer(
         GLES30.glUseProgram(meshProgram)
         val mvpLoc = GLES30.glGetUniformLocation(meshProgram, "uMvp")
         val alphaLoc = GLES30.glGetUniformLocation(meshProgram, "uAlpha")
+        val camPosLoc = GLES30.glGetUniformLocation(meshProgram, "uCameraPos")
         GLES30.glUniformMatrix4fv(mvpLoc, 1, false, vpMatrix, 0)
-        GLES30.glUniform1f(alphaLoc, 0.60f)
+        GLES30.glUniform1f(alphaLoc, 0.68f)
+        if (camPosLoc >= 0) {
+            GLES30.glUniform3f(camPosLoc, cameraWorldPos[0], cameraWorldPos[1], cameraWorldPos[2])
+        }
 
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, meshVboId)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, meshEboId)
@@ -573,35 +554,6 @@ class ScanOverlayRenderer(
         return texId
     }
 
-    private fun buildLocalRoiWireframe(roi: RoiBoundingBox): FloatArray {
-        val corners = arrayOf(
-            floatArrayOf(roi.minX, roi.minY, roi.minZ),
-            floatArrayOf(roi.maxX, roi.minY, roi.minZ),
-            floatArrayOf(roi.maxX, roi.maxY, roi.minZ),
-            floatArrayOf(roi.minX, roi.maxY, roi.minZ),
-            floatArrayOf(roi.minX, roi.minY, roi.maxZ),
-            floatArrayOf(roi.maxX, roi.minY, roi.maxZ),
-            floatArrayOf(roi.maxX, roi.maxY, roi.maxZ),
-            floatArrayOf(roi.minX, roi.maxY, roi.maxZ)
-        )
-        val edges = arrayOf(
-            intArrayOf(0, 1), intArrayOf(1, 2), intArrayOf(2, 3), intArrayOf(3, 0),
-            intArrayOf(4, 5), intArrayOf(5, 6), intArrayOf(6, 7), intArrayOf(7, 4),
-            intArrayOf(0, 4), intArrayOf(1, 5), intArrayOf(2, 6), intArrayOf(3, 7)
-        )
-        val out = FloatArray(72)
-        var offset = 0
-        for (e in edges) {
-            for (idx in e) {
-                val c = corners[idx]
-                out[offset++] = c[0]
-                out[offset++] = c[1]
-                out[offset++] = c[2]
-            }
-        }
-        return out
-    }
-
     private fun buildShaderProgram(vertexSrc: String, fragmentSrc: String): Int {
         val vs = compileShader(GLES30.GL_VERTEX_SHADER, vertexSrc)
         val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentSrc)
@@ -680,23 +632,6 @@ class ScanOverlayRenderer(
             }
         """
 
-        private const val LINE_VERTEX_SHADER = """#version 300 es
-            layout(location = 0) in vec3 aPos;
-            uniform mat4 uMvp;
-            void main() {
-                gl_Position = uMvp * vec4(aPos, 1.0);
-            }
-        """
-
-        private const val LINE_FRAGMENT_SHADER = """#version 300 es
-            precision mediump float;
-            uniform vec4 uColor;
-            out vec4 fragColor;
-            void main() {
-                fragColor = uColor;
-            }
-        """
-
         private const val POINT_VERTEX_SHADER = """#version 300 es
             layout(location = 0) in vec4 aPointConf;
             uniform mat4 uMvp;
@@ -770,10 +705,12 @@ class ScanOverlayRenderer(
             layout(location = 1) in vec3 aNormal;
             layout(location = 2) in vec3 aColor;
             uniform mat4 uMvp;
+            out vec3 vWorldPos;
             out vec3 vNormal;
             out vec3 vColor;
             void main() {
                 gl_Position = uMvp * vec4(aPos, 1.0);
+                vWorldPos = aPos;
                 vNormal = aNormal;
                 vColor = aColor;
             }
@@ -781,19 +718,35 @@ class ScanOverlayRenderer(
 
         private const val MESH_FRAGMENT_SHADER = """#version 300 es
             precision mediump float;
+            in vec3 vWorldPos;
             in vec3 vNormal;
             in vec3 vColor;
             uniform float uAlpha;
+            uniform vec3 uCameraPos;
             out vec4 fragColor;
             void main() {
                 float lenSq = dot(vNormal, vNormal);
                 vec3 n = (lenSq > 1e-6) ? (vNormal * inversesqrt(lenSq)) : vec3(0.0, 1.0, 0.0);
-                vec3 keyDir = normalize(vec3(0.45, 0.80, 0.40));
-                vec3 fillDir = normalize(vec3(-0.55, 0.25, -0.75));
-                float diffKey = abs(dot(n, keyDir));
-                float diffFill = abs(dot(n, fillDir));
-                float lighting = 0.35 + 0.50 * diffKey + 0.15 * diffFill;
-                fragColor = vec4(clamp(vColor * lighting, 0.0, 1.0), uAlpha);
+
+                vec3 toCam = uCameraPos - vWorldPos;
+                float camDistSq = dot(toCam, toCam);
+                vec3 viewDir = (camDistSq > 1e-6) ? (toCam * inversesqrt(camDistSq)) : vec3(0.0, 0.0, 1.0);
+                if (dot(n, viewDir) < 0.0) {
+                    n = -n;
+                }
+
+                // Hemisphere ambient + camera-relative headlight + soft overhead key
+                vec3 hemiAmbient = mix(vec3(0.24, 0.27, 0.34), vec3(0.42, 0.44, 0.48), n.y * 0.5 + 0.5);
+                float headDiff = max(dot(n, viewDir), 0.0);
+                float keyDiff = max(dot(n, normalize(vec3(0.35, 0.85, 0.35))), 0.0);
+                vec3 litColor = vColor * (hemiAmbient + 0.45 * headDiff + 0.35 * keyDiff);
+
+                // Subtle Fresnel rim highlight so silhouettes read cleanly over camera feed
+                float fresnel = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 2.5);
+                vec3 rimCol = vec3(0.25, 0.85, 0.95) * (fresnel * 0.45);
+                float outAlpha = clamp(uAlpha + fresnel * 0.25, 0.0, 0.92);
+
+                fragColor = vec4(clamp(litColor + rimCol, 0.0, 1.0), outAlpha);
             }
         """
     }

@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -406,6 +408,18 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
                 PoseGraphOptimizer::kDefaultMaxLoopTranslationM);
         }
     }
+}
+
+void ReconstructionPipeline::SetRoiClippingEnabled(bool enabled) {
+    tsdf_manager_.SetRoiClippingEnabled(enabled);
+}
+
+void ReconstructionPipeline::SetMaxDepthMeters(float max_depth_m) {
+    const float clamped = std::clamp(max_depth_m, 0.50f, 5.00f);
+    tsdf_manager_.SetMaxIntegrationDepthM(clamped);
+    metric_aligner_.SetMaxDepthRangeM(clamped, clamped + 0.60f);
+    pose_graph_optimizer_.SetMaxLoopTranslationM(
+        std::clamp(clamped * 0.20f, PoseGraphOptimizer::kDefaultMaxLoopTranslationM, 0.90f));
 }
 
 void ReconstructionPipeline::SetTargetDepthResolution(int width, int height) {
@@ -829,30 +843,127 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
             packed_indices.push_back(static_cast<int32_t>(tri.z()));
         }
     } else {
-        // Uniformly subsample triangles to stay within the live rendering budget
-        std::vector<int32_t> remap(mesh->vertices_.size(), -1);
-        packed_vertices.reserve(kPreviewMeshMaxTriangles * 9u);
-        packed_indices.reserve(kPreviewMeshMaxTriangles * 3u);
-        int32_t next_vert = 0;
-        for (size_t out_t = 0; out_t < kPreviewMeshMaxTriangles; ++out_t) {
-            const size_t src_t = (out_t * total_tris) / kPreviewMeshMaxTriangles;
-            const Eigen::Vector3i& tri = mesh->triangles_[src_t];
-            if (tri.x() < 0 || static_cast<size_t>(tri.x()) >= mesh->vertices_.size() ||
-                tri.y() < 0 || static_cast<size_t>(tri.y()) >= mesh->vertices_.size() ||
-                tri.z() < 0 || static_cast<size_t>(tri.z()) >= mesh->vertices_.size()) {
-                continue;
-            }
-            for (int k = 0; k < 3; ++k) {
-                const size_t src_v = static_cast<size_t>(tri[k]);
-                int32_t dst_v = remap[src_v];
-                if (dst_v < 0) {
-                    dst_v = next_vert++;
-                    remap[src_v] = dst_v;
-                    append_vertex(packed_vertices, src_v);
-                }
-                packed_indices.push_back(dst_v);
-            }
+        // Fast spatial vertex-clustering decimation to keep the live preview watertight
+        // and within the rendering triangle budget without stalling TSDF fusion.
+        Eigen::Vector3d min_b(
+            std::numeric_limits<double>::max(),
+            std::numeric_limits<double>::max(),
+            std::numeric_limits<double>::max());
+        Eigen::Vector3d max_b(
+            std::numeric_limits<double>::lowest(),
+            std::numeric_limits<double>::lowest(),
+            std::numeric_limits<double>::lowest());
+        for (const Eigen::Vector3d& v : mesh->vertices_) {
+            min_b = min_b.cwiseMin(v);
+            max_b = max_b.cwiseMax(v);
         }
+        const Eigen::Vector3d extent = (max_b - min_b).cwiseMax(Eigen::Vector3d::Constant(1e-4));
+        const double max_extent = extent.maxCoeff();
+        // Estimate average vertex spacing from total_tris vs bounding box surface/extent
+        const double target_grid_res = std::max(
+            4.0, std::sqrt(static_cast<double>(kPreviewMeshMaxTriangles) * 0.5));
+        double cell_size = std::max(1e-4, max_extent / target_grid_res);
+
+        struct ClusterAccum {
+            Eigen::Vector3d pos_sum = Eigen::Vector3d::Zero();
+            Eigen::Vector3d norm_sum = Eigen::Vector3d::Zero();
+            Eigen::Vector3d color_sum = Eigen::Vector3d::Zero();
+            int count = 0;
+            int32_t out_index = -1;
+        };
+
+        auto pack_cell = [](int64_t ix, int64_t iy, int64_t iz) -> uint64_t {
+            constexpr int64_t kBias = 1LL << 20;
+            constexpr uint64_t kMask = (1ULL << 21) - 1ULL;
+            const uint64_t ux = static_cast<uint64_t>(ix + kBias) & kMask;
+            const uint64_t uy = static_cast<uint64_t>(iy + kBias) & kMask;
+            const uint64_t uz = static_cast<uint64_t>(iz + kBias) & kMask;
+            return (ux << 42) | (uy << 21) | uz;
+        };
+
+        std::vector<int32_t> vert_to_cluster(mesh->vertices_.size(), -1);
+        std::vector<ClusterAccum> clusters;
+        std::vector<int32_t> candidate_indices;
+
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            clusters.clear();
+            candidate_indices.clear();
+            std::unordered_map<uint64_t, int32_t> cell_map;
+            cell_map.reserve(std::min<size_t>(mesh->vertices_.size(), kPreviewMeshMaxTriangles));
+
+            const double inv_cell = 1.0 / cell_size;
+            for (size_t i = 0; i < mesh->vertices_.size(); ++i) {
+                const Eigen::Vector3d& v = mesh->vertices_[i];
+                const int64_t ix = static_cast<int64_t>(std::floor((v.x() - min_b.x()) * inv_cell));
+                const int64_t iy = static_cast<int64_t>(std::floor((v.y() - min_b.y()) * inv_cell));
+                const int64_t iz = static_cast<int64_t>(std::floor((v.z() - min_b.z()) * inv_cell));
+                const uint64_t key = pack_cell(ix, iy, iz);
+
+                auto [it, inserted] = cell_map.emplace(key, static_cast<int32_t>(clusters.size()));
+                if (inserted) {
+                    ClusterAccum acc;
+                    acc.out_index = static_cast<int32_t>(clusters.size());
+                    clusters.push_back(acc);
+                }
+                ClusterAccum& acc = clusters[static_cast<size_t>(it->second)];
+                acc.pos_sum += v;
+                acc.norm_sum += has_normals ? mesh->vertex_normals_[i] : Eigen::Vector3d(0.0, 1.0, 0.0);
+                acc.color_sum += has_colors ? mesh->vertex_colors_[i] : Eigen::Vector3d(0.75, 0.80, 0.88);
+                acc.count += 1;
+                vert_to_cluster[i] = acc.out_index;
+            }
+
+            candidate_indices.reserve(std::min(total_tris, kPreviewMeshMaxTriangles) * 3u);
+            for (const Eigen::Vector3i& tri : mesh->triangles_) {
+                if (tri.x() < 0 || static_cast<size_t>(tri.x()) >= mesh->vertices_.size() ||
+                    tri.y() < 0 || static_cast<size_t>(tri.y()) >= mesh->vertices_.size() ||
+                    tri.z() < 0 || static_cast<size_t>(tri.z()) >= mesh->vertices_.size()) {
+                    continue;
+                }
+                const int32_t c0 = vert_to_cluster[static_cast<size_t>(tri.x())];
+                const int32_t c1 = vert_to_cluster[static_cast<size_t>(tri.y())];
+                const int32_t c2 = vert_to_cluster[static_cast<size_t>(tri.z())];
+                if (c0 == c1 || c1 == c2 || c0 == c2 || c0 < 0 || c1 < 0 || c2 < 0) {
+                    continue;
+                }
+                candidate_indices.push_back(c0);
+                candidate_indices.push_back(c1);
+                candidate_indices.push_back(c2);
+            }
+
+            if (candidate_indices.size() / 3u <= kPreviewMeshMaxTriangles) {
+                break;
+            }
+            cell_size *= 1.45;
+        }
+
+        if (candidate_indices.size() / 3u > kPreviewMeshMaxTriangles) {
+            candidate_indices.resize(kPreviewMeshMaxTriangles * 3u);
+        }
+
+        packed_vertices.reserve(clusters.size() * 9u);
+        for (const ClusterAccum& acc : clusters) {
+            const double inv_cnt = 1.0 / static_cast<double>(std::max(1, acc.count));
+            const Eigen::Vector3d pos = acc.pos_sum * inv_cnt;
+            Eigen::Vector3d norm = acc.norm_sum * inv_cnt;
+            const double n_len = norm.norm();
+            if (n_len > 1e-6) {
+                norm /= n_len;
+            } else {
+                norm = Eigen::Vector3d(0.0, 1.0, 0.0);
+            }
+            const Eigen::Vector3d col = acc.color_sum * inv_cnt;
+            packed_vertices.push_back(static_cast<float>(pos.x()));
+            packed_vertices.push_back(static_cast<float>(pos.y()));
+            packed_vertices.push_back(static_cast<float>(pos.z()));
+            packed_vertices.push_back(static_cast<float>(norm.x()));
+            packed_vertices.push_back(static_cast<float>(norm.y()));
+            packed_vertices.push_back(static_cast<float>(norm.z()));
+            packed_vertices.push_back(static_cast<float>(std::clamp(col.x(), 0.0, 1.0)));
+            packed_vertices.push_back(static_cast<float>(std::clamp(col.y(), 0.0, 1.0)));
+            packed_vertices.push_back(static_cast<float>(std::clamp(col.z(), 0.0, 1.0)));
+        }
+        packed_indices = std::move(candidate_indices);
     }
 
     {
