@@ -27,6 +27,16 @@ struct MeshExportResult {
 };
 
 /**
+ * Runtime-tunable parameters for 4-stage TSDF mesh post-processing.
+ */
+struct TsdfPostProcessConfig {
+    int taubin_iterations = 8;
+    double taubin_lambda = 0.5;
+    double taubin_mu = -0.53;
+    size_t max_mesh_triangles = 150000;
+};
+
+/**
  * Step 4: Spatial Voxel Hashed TSDF Volume Manager & Multi-View Consistency Filter.
  *
  * Responsibilities:
@@ -113,6 +123,10 @@ public:
     float GetMaxRelativeDepthDiff() const;
     void SetMaxIntegrationDepthM(float max_depth_m);
     float GetMaxIntegrationDepthM() const;
+    void SetMinIntegrationDepthM(float min_depth_m);
+    float GetMinIntegrationDepthM() const;
+    void SetPostProcessConfig(const TsdfPostProcessConfig& config);
+    TsdfPostProcessConfig GetPostProcessConfig() const;
 
     /**
      * Prepares the masked depth buffer for keyframe k by applying:
@@ -180,6 +194,10 @@ public:
     static std::shared_ptr<open3d::geometry::TriangleMesh> PostProcessMesh(
         std::shared_ptr<open3d::geometry::TriangleMesh> mesh,
         size_t max_triangles = kDefaultMaxMeshTriangles);
+
+    static std::shared_ptr<open3d::geometry::TriangleMesh> PostProcessMesh(
+        std::shared_ptr<open3d::geometry::TriangleMesh> mesh,
+        const TsdfPostProcessConfig& config);
 
     /**
      * Extracts the zero-crossing iso-surface mesh via Marching Cubes and applies
@@ -259,7 +277,9 @@ private:
     bool multi_view_consistency_enabled_ = true;
     size_t consistency_window_size_ = kDefaultConsistencyWindowSize;
     float max_rel_depth_diff_ = kDefaultMaxRelativeDepthDiff;
+    float min_integration_depth_m_ = kMinIntegrationDepthM;
     float max_integration_depth_m_ = kMaxIntegrationDepthM;
+    TsdfPostProcessConfig post_process_config_{};
 
     int integrated_keyframe_count_ = 0;
     double last_integration_latency_ms_ = 0.0;

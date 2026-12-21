@@ -435,6 +435,30 @@ BaConfig ReconstructionPipeline::GetBaConfig() const {
     return pose_graph_optimizer_.GetBaConfig();
 }
 
+void ReconstructionPipeline::SetAlignerConfig(const MetricDepthAlignerConfig& config) {
+    metric_aligner_.SetConfig(config);
+}
+
+const MetricDepthAlignerConfig& ReconstructionPipeline::GetAlignerConfig() const noexcept {
+    return metric_aligner_.GetConfig();
+}
+
+void ReconstructionPipeline::SetGatekeeperConfig(const KeyframeGatekeeperConfig& config) noexcept {
+    arcore_tracker_.SetGatekeeperConfig(config);
+}
+
+const KeyframeGatekeeperConfig& ReconstructionPipeline::GetGatekeeperConfig() const noexcept {
+    return arcore_tracker_.GetGatekeeperConfig();
+}
+
+void ReconstructionPipeline::SetPostProcessConfig(const TsdfPostProcessConfig& config) {
+    tsdf_manager_.SetPostProcessConfig(config);
+}
+
+TsdfPostProcessConfig ReconstructionPipeline::GetPostProcessConfig() const {
+    return tsdf_manager_.GetPostProcessConfig();
+}
+
 ScanProgress ReconstructionPipeline::OnDrawFrame(uint32_t camera_texture_id) {
     bool captured = arcore_tracker_.UpdateAndCaptureKeyframe(
         camera_texture_id,

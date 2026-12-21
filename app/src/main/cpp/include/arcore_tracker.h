@@ -56,6 +56,23 @@ struct MockArFrameInput {
 };
 
 /**
+ * Runtime-tunable parameters for `ArCoreTracker`'s 3-stage keyframe gatekeeper.
+ */
+struct KeyframeGatekeeperConfig {
+    int min_valid_feature_points = 25;
+    float min_point_confidence = 0.2f;
+    float max_angular_velocity_rad_per_sec = 1.2f;
+    float min_translation_delta_m = 0.05f;
+    float min_rotation_delta_rad = 10.0f * 3.14159265358979323846f / 180.0f;
+    float min_textured_sharpness_baseline = 25.0f;
+    float guaranteed_crisp_sharpness = 110.0f;
+    float severe_blur_sharpness_ratio = 0.18f;
+    float motion_blur_sharpness_ratio = 0.38f;
+    float motion_blur_linear_velocity_mps = 0.08f;
+    float motion_blur_angular_velocity_rad_ps = 0.35f;
+};
+
+/**
  * Step 1: Real-Time Capture, VIO Pose Tracking & Keyframe Gatekeeper via ARCore C API.
  *
  * Responsibilities:
@@ -246,6 +263,13 @@ public:
      */
     void SetInitialAnchorPoseGl(const Eigen::Matrix4f& T_wa_gl);
 
+    void SetGatekeeperConfig(const KeyframeGatekeeperConfig& config) noexcept {
+        gatekeeper_config_ = config;
+    }
+    const KeyframeGatekeeperConfig& GetGatekeeperConfig() const noexcept {
+        return gatekeeper_config_;
+    }
+
     ArTrackingState GetTrackingState() const noexcept { return last_tracking_state_; }
     uint64_t GetAcceptedKeyframeCount() const noexcept { return accepted_keyframe_count_; }
     int GetLastValidFeaturePoints() const noexcept { return last_valid_feature_points_; }
@@ -302,6 +326,7 @@ private:
     float running_sharpness_baseline_ = 0.0f;
 
     // Keyframe baseline state (Gate 3)
+    KeyframeGatekeeperConfig gatekeeper_config_{};
     bool has_previous_keyframe_ = false;
     Eigen::Matrix4f last_keyframe_T_wc_ = Eigen::Matrix4f::Identity();
     uint64_t accepted_keyframe_count_ = 0;

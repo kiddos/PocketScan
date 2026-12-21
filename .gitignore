@@ -22,3 +22,6 @@ app/src/main/cpp/third_party/open3d/lib/
 build-host
 data
 test-result
+.venv/
+__pycache__/
+*.py[cod]

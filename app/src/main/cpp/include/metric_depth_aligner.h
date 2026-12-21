@@ -36,6 +36,41 @@ struct ScaleShiftResult {
 };
 
 /**
+ * Runtime-tunable parameters for `MetricDepthAligner`.
+ * Defaults match the `static constexpr` baseline constants on `MetricDepthAligner`.
+ */
+struct MetricDepthAlignerConfig {
+    float min_valid_depth_m = 0.10f;
+    float max_valid_depth_m = 2.50f;
+    float max_recovered_depth_m = 3.00f;
+    float min_point_confidence = 0.2f;
+    uint8_t min_raw_depth_confidence = 140;
+    float prev_keyframe_corr_weight = 0.35f;
+
+    size_t min_correspondences = 12;
+    int max_consecutive_prior_fallbacks = 2;
+    int irls_iterations = 5;
+    float huber_delta_inv_m = 0.15f;
+    float temporal_reg_lambda = 0.5f;
+    float min_physical_scale = 1e-5f;
+    float max_scale_jump_ratio = 2.5f;
+    size_t scale_history_window = 15;
+    float min_inlier_weight_fraction = 0.40f;
+
+    bool enable_planar_tilt = true;
+    size_t min_tilt_correspondences = 24;
+    float min_tilt_spatial_variance = 0.015f;
+    float tilt_ridge_lambda = 0.005f;
+    float max_tilt_inv_depth_fraction = 0.30f;
+
+    float max_silhouette_gradient_m_per_px = 0.04f;
+    int bilateral_radius = 2;
+    float bilateral_sigma_spatial_px = 2.0f;
+    float bilateral_sigma_color = 0.10f;
+    float bilateral_sigma_depth_m = 0.03f;
+};
+
+/**
  * Step 3: Metric Scale & Shift Aligner (Fixing Monocular Scale/Shift Ambiguity).
  *
  * Responsibilities:
@@ -100,6 +135,9 @@ public:
     void SetMaxDepthRangeM(float max_valid_depth_m, float max_recovered_depth_m = 0.0f);
     float GetMaxValidDepthM() const noexcept { return max_valid_depth_m_; }
     float GetMaxRecoveredDepthM() const noexcept { return max_recovered_depth_m_; }
+
+    void SetConfig(const MetricDepthAlignerConfig& config);
+    const MetricDepthAlignerConfig& GetConfig() const noexcept { return config_; }
 
     /**
      * Bilinearly samples a single-channel float image at subpixel coordinates (u, v).
@@ -180,6 +218,17 @@ public:
         int height,
         float* out_depth);
 
+    static void ApplyJointBilateralFilter(
+        const float* in_depth,
+        const uint8_t* guide_rgb,
+        int width,
+        int height,
+        float* out_depth,
+        int radius,
+        float sigma_spatial_px,
+        float sigma_color,
+        float sigma_depth_m);
+
     /**
      * Combined helper: recovers metric depth from (s, t), applies 3x3 Sobel
      * silhouette gradient masking, and refines interior depths with the 5x5
@@ -195,7 +244,12 @@ public:
         const uint8_t* guide_rgb = nullptr,
         float max_recovered_depth_m = kMaxRecoveredDepthM,
         float tilt_u = 0.0f,
-        float tilt_v = 0.0f);
+        float tilt_v = 0.0f,
+        float max_silhouette_grad_m_per_px = kMaxSilhouetteGradientMetersPerPx,
+        int bilateral_radius = kBilateralRadius,
+        float bilateral_sigma_spatial_px = kBilateralSigmaSpatialPx,
+        float bilateral_sigma_color = kBilateralSigmaColor,
+        float bilateral_sigma_depth_m = kBilateralSigmaDepthM);
 
     /**
      * Full Step 3 pipeline matching DESIGN.md Section 3.3.4:
@@ -251,8 +305,11 @@ private:
         const std::vector<Correspondence>& corrs,
         bool has_prior,
         float prior_s,
-        float prior_t);
+        float prior_t,
+        float huber_delta_inv_m = kHuberDeltaInvM,
+        float min_physical_scale = kMinPhysicalScale);
 
+    MetricDepthAlignerConfig config_{};
     float max_valid_depth_m_ = kMaxValidDepthM;
     float max_recovered_depth_m_ = kMaxRecoveredDepthM;
 

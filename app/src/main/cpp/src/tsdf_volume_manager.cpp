@@ -141,12 +141,32 @@ float TsdfVolumeManager::GetMaxRelativeDepthDiff() const {
 
 void TsdfVolumeManager::SetMaxIntegrationDepthM(float max_depth_m) {
     std::lock_guard<std::mutex> lock(volume_mutex_);
-    max_integration_depth_m_ = std::clamp(max_depth_m, kMinIntegrationDepthM + 0.10f, 5.0f);
+    max_integration_depth_m_ = std::clamp(max_depth_m, min_integration_depth_m_ + 0.10f, 5.0f);
 }
 
 float TsdfVolumeManager::GetMaxIntegrationDepthM() const {
     std::lock_guard<std::mutex> lock(volume_mutex_);
     return max_integration_depth_m_;
+}
+
+void TsdfVolumeManager::SetMinIntegrationDepthM(float min_depth_m) {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    min_integration_depth_m_ = std::clamp(min_depth_m, 0.02f, max_integration_depth_m_ - 0.10f);
+}
+
+float TsdfVolumeManager::GetMinIntegrationDepthM() const {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    return min_integration_depth_m_;
+}
+
+void TsdfVolumeManager::SetPostProcessConfig(const TsdfPostProcessConfig& config) {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    post_process_config_ = config;
+}
+
+TsdfPostProcessConfig TsdfVolumeManager::GetPostProcessConfig() const {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    return post_process_config_;
 }
 
 float TsdfVolumeManager::SampleReferenceDepth(
@@ -268,8 +288,8 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
             const int idx = v * width + u;
             const float z = in_metric_depth[idx];
 
-            // 1. Valid depth range filter: z in [0.10 m, max_integration_depth_m_]
-            if (!std::isfinite(z) || z < kMinIntegrationDepthM || z > max_integration_depth_m_) {
+            // 1. Valid depth range filter: z in [min_integration_depth_m_, max_integration_depth_m_]
+            if (!std::isfinite(z) || z < min_integration_depth_m_ || z > max_integration_depth_m_) {
                 out_filtered_depth[idx] = 0.0f;
                 continue;
             }
@@ -514,6 +534,14 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriang
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMesh(
     std::shared_ptr<open3d::geometry::TriangleMesh> mesh,
     size_t max_triangles) {
+    TsdfPostProcessConfig cfg;
+    cfg.max_mesh_triangles = max_triangles;
+    return PostProcessMesh(std::move(mesh), cfg);
+}
+
+std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMesh(
+    std::shared_ptr<open3d::geometry::TriangleMesh> mesh,
+    const TsdfPostProcessConfig& config) {
     if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
         return mesh;
     }
@@ -554,14 +582,16 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
     }
 
     // Stage 3 — Volume-Preserving Taubin Smoothing
-    mesh = mesh->FilterSmoothTaubin(
-        kDefaultTaubinIterations,
-        kDefaultTaubinLambda,
-        kDefaultTaubinMu);
+    if (config.taubin_iterations > 0) {
+        mesh = mesh->FilterSmoothTaubin(
+            config.taubin_iterations,
+            config.taubin_lambda,
+            config.taubin_mu);
+    }
 
     // Stage 4 — Quadric Decimation & Normal Computation
-    if (max_triangles > 0 && mesh->triangles_.size() > max_triangles) {
-        mesh = mesh->SimplifyQuadricDecimation(static_cast<int>(max_triangles));
+    if (config.max_mesh_triangles > 0 && mesh->triangles_.size() > config.max_mesh_triangles) {
+        mesh = mesh->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
     }
     mesh->ComputeVertexNormals();
 
@@ -571,17 +601,20 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractPostProcessedMesh(
     size_t max_triangles) {
     std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh;
+    TsdfPostProcessConfig cfg;
     {
         std::lock_guard<std::mutex> lock(volume_mutex_);
         if (!volume_) {
             return nullptr;
         }
+        cfg = post_process_config_;
         raw_mesh = volume_->ExtractTriangleMesh();
     }
     if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
         return raw_mesh;
     }
-    return PostProcessMesh(std::move(raw_mesh), max_triangles);
+    cfg.max_mesh_triangles = max_triangles;
+    return PostProcessMesh(std::move(raw_mesh), cfg);
 }
 
 MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(

@@ -159,6 +159,16 @@ else()
     set(POCKETSCAN_DEFAULT_BUILD_TESTS OFF)
 endif()
 option(POCKETSCAN_BUILD_TESTS "Build PocketScan GoogleTest native unit tests" ${POCKETSCAN_DEFAULT_BUILD_TESTS})
+option(POCKETSCAN_BUILD_TOOLS "Build PocketScan host benchmark/evaluation tools" ${POCKETSCAN_DEFAULT_BUILD_TESTS})
+
+if(POCKETSCAN_BUILD_TESTS OR POCKETSCAN_BUILD_TOOLS)
+    FetchContent_Declare(
+        stb
+        URL https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(stb)
+endif()
 
 if(POCKETSCAN_BUILD_TESTS)
     enable_testing()
@@ -168,13 +178,7 @@ if(POCKETSCAN_BUILD_TESTS)
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-
-    FetchContent_Declare(
-        stb
-        URL https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
-    FetchContent_MakeAvailable(googletest stb)
+    FetchContent_MakeAvailable(googletest)
 
     add_executable(pocketscan_step1_tests
         tests/test_helpers.cpp
@@ -472,4 +476,36 @@ if(POCKETSCAN_BUILD_TESTS)
         target_link_libraries(pocketscan_quality_tests PRIVATE OpenMP::OpenMP_CXX)
     endif()
     gtest_discover_tests(pocketscan_quality_tests)
+endif()
+
+if(POCKETSCAN_BUILD_TOOLS)
+    add_executable(pocketscan_pipeline_runner
+        tools/pipeline_runner.cpp
+        src/arcore_tracker.cpp
+        src/depth_estimator.cpp
+        src/image_preprocess_neon.cpp
+        src/metric_depth_aligner.cpp
+        src/pose_graph_optimizer.cpp
+        src/tsdf_volume_manager.cpp
+    )
+    target_include_directories(pocketscan_pipeline_runner PRIVATE
+        ${stb_SOURCE_DIR}
+    )
+    target_link_libraries(pocketscan_pipeline_runner
+        PRIVATE
+        Open3D
+        ${POCKETSCAN_G2O_LIBS}
+    )
+    if(ANDROID)
+        target_link_libraries(pocketscan_pipeline_runner PRIVATE
+            arcore_sdk_c
+            tflite_c
+            tflite_gpu_delegate
+            android
+            log
+        )
+    endif()
+    if(OpenMP_CXX_FOUND)
+        target_link_libraries(pocketscan_pipeline_runner PRIVATE OpenMP::OpenMP_CXX)
+    endif()
 endif()

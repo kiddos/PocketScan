@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Run and evaluate the PocketScan C++ reconstruction pipeline across benchmark datasets."""
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from PIL import Image
+
+BENCHMARK_DIR = Path(__file__).resolve().parent
+
+DATASETS = [
+    {
+        "name": "phone",
+        "data_dir": "data/phone",
+        "voxel": "0.004",
+        "trunc": "0.016",
+    },
+    {
+        "name": "piano",
+        "data_dir": "data/piano",
+        "voxel": "0.006",
+        "trunc": "0.030",
+    },
+    {
+        "name": "table2",
+        "data_dir": "data/table2",
+        "voxel": "0.004",
+        "trunc": "0.016",
+    },
+    {
+        "name": "table_scene",
+        "data_dir": "data/table_scene",
+        "voxel": "0.004",
+        "trunc": "0.016",
+    },
+]
+
+MODELS = [
+    ("da2_336", "app/src/main/assets/models/depth_anything_v2_small_336_fp16.tflite"),
+    ("da2_518", "app/src/main/assets/models/depth_anything_v2_small_fp16.tflite"),
+]
+
+
+def run_cmd(cmd):
+    print("+", " ".join(str(c) for c in cmd), flush=True)
+    subprocess.run([str(c) for c in cmd], check=True)
+
+
+def make_summary_figure(summaries, datasets, models, out_root: Path):
+    n_cols = max(1, len(datasets))
+    n_model_rows = max(1, len(models))
+    fig = plt.figure(figsize=(5 * n_cols, 4.8 * n_model_rows + 4.2), facecolor="#121417")
+    height_ratios = [1.1] * n_model_rows + [0.75]
+    gs = fig.add_gridspec(n_model_rows + 1, n_cols, height_ratios=height_ratios, hspace=0.22, wspace=0.08)
+
+    fig.suptitle(
+        "PocketScan End-to-End Reconstruction Pipeline Evaluation",
+        color="white",
+        fontsize=17,
+        fontweight="bold",
+        y=0.975,
+    )
+
+    for col, ds in enumerate(datasets):
+        name = ds["name"]
+        for row_idx, (m_key, _) in enumerate(models):
+            ax = fig.add_subplot(gs[row_idx, col])
+            img_path = out_root / name / m_key / "mesh_views.png"
+            if img_path.exists():
+                ax.imshow(Image.open(img_path))
+            s = summaries.get((name, m_key), {})
+            title = (
+                f"{name} | {m_key} (KFs {s.get('keyframes_aligned','?')}/{s.get('keyframes_accepted','?')})\n"
+                f"SfM_med={s.get('sfm_to_mesh_med_mm','?')}mm | "
+                f"F@30={s.get('fscore_30mm_pct','?')}% | F@50={s.get('fscore_50mm_pct','?')}%"
+            )
+            ax.set_title(title, color="#e6edf3", fontsize=9.0, pad=5)
+            ax.axis("off")
+
+    ax_tbl = fig.add_subplot(gs[n_model_rows, :])
+    ax_tbl.axis("off")
+    cols = [
+        "Dataset", "Model", "KFs", "Scale CV", "Depth MAE", "SfM->Mesh",
+        "Mesh->SfM", "Rec@30", "Prec@30", "F@30", "F@50", "Verts/Tris", "DoubleWall"
+    ]
+    rows_data = []
+    for ds in datasets:
+        name = ds["name"]
+        for m_key, _ in models:
+            s = summaries.get((name, m_key), {})
+            rows_data.append([
+                name,
+                m_key,
+                f"{s.get('keyframes_aligned','?')}/{s.get('keyframes_accepted','?')}",
+                f"{s.get('scale_cv_pct','?')}%",
+                f"{s.get('depth_med_mae_mm','?')} mm",
+                f"{s.get('sfm_to_mesh_med_mm','?')} mm",
+                f"{s.get('mesh_to_sfm_med_mm','?')} mm",
+                f"{s.get('recall_30mm_pct','?')}%",
+                f"{s.get('prec_30mm_pct','?')}%",
+                f"{s.get('fscore_30mm_pct','?')}%",
+                f"{s.get('fscore_50mm_pct','?')}%",
+                f"{s.get('verts','?')}/{s.get('tris','?')}",
+                f"{s.get('double_wall_cells_pct','?')}%",
+            ])
+
+    tbl = ax_tbl.table(
+        cellText=rows_data,
+        colLabels=cols,
+        loc="center",
+        cellLoc="center",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(9.5)
+    tbl.scale(1.0, 1.55)
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#2d333b")
+        if r == 0:
+            cell.set_facecolor("#21262d")
+            cell.set_text_props(color="white", fontweight="bold")
+        else:
+            cell.set_facecolor("#161b22" if r % 2 == 1 else "#1c2128")
+            cell.set_text_props(color="#e6edf3")
+
+    out_png = out_root / "all_datasets_summary.png"
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    plt.savefig(out_png, dpi=140, bbox_inches="tight", facecolor=fig.get_facecolor())
+    plt.close()
+    print(f"Saved {out_png}")
+
+
+def parse_list_arg(values):
+    if not values:
+        return None
+    items = []
+    for v in values:
+        items.extend([part.strip() for part in v.split(",") if part.strip()])
+    return items
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run PocketScan reconstruction benchmarks.")
+    parser.add_argument("--python", default=sys.executable, help="Python executable for helper scripts.")
+    parser.add_argument("--build-dir", default="build-host", help="Host CMake build directory.")
+    parser.add_argument("--runner", default=None, help="Path to pocketscan_pipeline_runner binary.")
+    parser.add_argument("--datasets", nargs="+", default=None, help="Subset of datasets (e.g. phone table2).")
+    parser.add_argument("--models", nargs="+", default=None, help="Subset of models (e.g. da2_336 da2_518).")
+    parser.add_argument("--out-root", default="test-result/pipeline_eval", help="Output directory for renders and summaries.")
+    parser.add_argument("--force-dump", action="store_true", help="Re-dump and re-run TFLite inference even if cached.")
+    parser.add_argument("--summary-only", action="store_true", help="Only regenerate summary figure from existing summary.json files.")
+    args = parser.parse_args()
+
+    selected_ds_names = parse_list_arg(args.datasets)
+    datasets = [d for d in DATASETS if not selected_ds_names or d["name"] in selected_ds_names]
+    if not datasets:
+        raise SystemExit(f"No matching datasets for {selected_ds_names}")
+
+    selected_model_keys = parse_list_arg(args.models)
+    models = [m for m in MODELS if not selected_model_keys or m[0] in selected_model_keys]
+    if not models:
+        raise SystemExit(f"No matching models for {selected_model_keys}")
+
+    build_dir = Path(args.build_dir)
+    runner = Path(args.runner) if args.runner else (build_dir / "pocketscan_pipeline_runner")
+    out_root = Path(args.out_root)
+    tflite_script = BENCHMARK_DIR / "run_tflite_batch.py"
+    eval_script = BENCHMARK_DIR / "eval_dataset_result.py"
+
+    summaries = {}
+    for ds in datasets:
+        name = ds["name"]
+        data_dir = ds["data_dir"]
+        for m_key, model_path in models:
+            cache_dir = build_dir / "pipeline_cache" / f"{name}_{m_key}"
+            out_dir = out_root / name / m_key
+            summary_path = out_dir / "summary.json"
+            if not args.summary_only:
+                if args.force_dump or not (cache_dir / "manifest.txt").exists():
+                    run_cmd([
+                        runner, "--mode", "dump",
+                        "--data-dir", data_dir,
+                        "--cache-dir", cache_dir,
+                        "--out-dir", out_dir,
+                        "--model-path", model_path,
+                        "--voxel", ds["voxel"],
+                        "--trunc", ds["trunc"],
+                    ])
+                    run_cmd([
+                        args.python, tflite_script,
+                        "--model", model_path,
+                        "--cache-dir", cache_dir,
+                    ])
+                run_cmd([
+                    runner, "--mode", "run",
+                    "--data-dir", data_dir,
+                    "--cache-dir", cache_dir,
+                    "--out-dir", out_dir,
+                    "--model-path", model_path,
+                    "--voxel", ds["voxel"],
+                    "--trunc", ds["trunc"],
+                ])
+                run_cmd([
+                    args.python, eval_script,
+                    "--run-dir", out_dir,
+                    "--data-dir", data_dir,
+                    "--label", f"{name} ({m_key})",
+                ])
+            if summary_path.exists():
+                summaries[(name, m_key)] = json.loads(summary_path.read_text())
+
+    # If running a subset, also load any existing summaries from the other datasets/models for the summary figure
+    all_summaries = {}
+    for ds in DATASETS:
+        for m_key, _ in MODELS:
+            p = out_root / ds["name"] / m_key / "summary.json"
+            if (ds["name"], m_key) in summaries:
+                all_summaries[(ds["name"], m_key)] = summaries[(ds["name"], m_key)]
+            elif p.exists():
+                all_summaries[(ds["name"], m_key)] = json.loads(p.read_text())
+
+    if len(all_summaries) == len(DATASETS) * len(MODELS):
+        make_summary_figure(all_summaries, DATASETS, MODELS, out_root)
+    else:
+        make_summary_figure(summaries, datasets, models, out_root)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

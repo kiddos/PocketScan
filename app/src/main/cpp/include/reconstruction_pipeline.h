@@ -200,6 +200,13 @@ public:
     void SetBaConfig(const BaConfig& config);
     BaConfig GetBaConfig() const;
 
+    void SetAlignerConfig(const MetricDepthAlignerConfig& config);
+    const MetricDepthAlignerConfig& GetAlignerConfig() const noexcept;
+    void SetGatekeeperConfig(const KeyframeGatekeeperConfig& config) noexcept;
+    const KeyframeGatekeeperConfig& GetGatekeeperConfig() const noexcept;
+    void SetPostProcessConfig(const TsdfPostProcessConfig& config);
+    TsdfPostProcessConfig GetPostProcessConfig() const;
+
     /**
      * Steps the ARCore session on the 60 FPS OpenGL render thread, enqueues a
      * `KeyframePacket` into `capture_to_depth_queue_` if the 3-stage keyframe

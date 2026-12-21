@@ -1,0 +1,34 @@
+# PocketScan Host Benchmark & Evaluation Scripts
+
+## 1. Python Environment Setup
+Using `uv` (recommended) from the repository root:
+```bash
+uv sync
+```
+Or with `pip`:
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+```
+
+## 2. Build Host C++ Tests & `pocketscan_pipeline_runner`
+```bash
+cmake -S app/src/main/cpp -B build-host
+cmake --build build-host -j
+ctest --test-dir build-host --output-on-failure
+```
+
+## 3. Run Benchmarks & Visualizations
+Run all 4 datasets (`phone`, `piano`, `table2`, `table_scene`) with both `da2_336` and `da2_518`:
+```bash
+uv run python scripts/benchmark/run_all_datasets.py
+```
+Run a subset:
+```bash
+uv run python scripts/benchmark/run_all_datasets.py --datasets phone table2 --models da2_336
+```
+Outputs are written to `test-result/pipeline_eval/<dataset>/<model>/` and `test-result/pipeline_eval/all_datasets_summary.png`.
+
+## 4. Regenerate COLMAP SfM Ground Truth (Optional)
+Scripts in `scripts/benchmark/sfm/` (`run_phone_sfm.py`, `run_piano_sfm.py`, `run_table2_sfm.py`, `run_table_scene_sfm.py`) generate `poses.txt`, `sparse_points/`, `sfm_points_metric.npy`, and `roi_box.txt` under `data/<dataset>/`.

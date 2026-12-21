@@ -398,14 +398,14 @@ bool ArCoreTracker::ShouldSelectKeyframe(const Eigen::Matrix4f& T_wc_curr) const
     const Eigen::Vector3f t_prev = last_keyframe_T_wc_.block<3, 1>(0, 3);
     const Eigen::Vector3f t_curr = T_wc_curr.block<3, 1>(0, 3);
     const float translation_dist = (t_curr - t_prev).norm();
-    if (translation_dist > kMinTranslationDeltaMeters) {
+    if (translation_dist > gatekeeper_config_.min_translation_delta_m) {
         return true;
     }
 
     const Eigen::Matrix3f R_prev = last_keyframe_T_wc_.block<3, 3>(0, 0);
     const Eigen::Matrix3f R_curr = T_wc_curr.block<3, 3>(0, 0);
     const float angle_rad = ComputeRotationAngleRad(R_prev, R_curr);
-    return angle_rad > kMinRotationDeltaRad;
+    return angle_rad > gatekeeper_config_.min_rotation_delta_rad;
 }
 
 float ArCoreTracker::ComputeLuminanceSharpnessScore(
@@ -466,13 +466,13 @@ bool ArCoreTracker::EvaluateAndUpdateSharpnessGate(float frame_sharpness) {
 
     bool rejected = false;
     const bool fast_motion =
-        (last_linear_velocity_m_s_ >= kMotionBlurLinearVelocityThresholdMps) ||
-        (last_angular_velocity_rad_s_ >= kMotionBlurAngularVelocityThresholdRadPs);
-    if (running_sharpness_baseline_ >= kMinTexturedSharpnessBaseline) {
+        (last_linear_velocity_m_s_ >= gatekeeper_config_.motion_blur_linear_velocity_mps) ||
+        (last_angular_velocity_rad_s_ >= gatekeeper_config_.motion_blur_angular_velocity_rad_ps);
+    if (running_sharpness_baseline_ >= gatekeeper_config_.min_textured_sharpness_baseline) {
         const float ratio = frame_sharpness / running_sharpness_baseline_;
-        const bool not_crisp = (frame_sharpness < kGuaranteedCrispSharpness);
-        if ((fast_motion && not_crisp && ratio < kMotionBlurSharpnessRatio) ||
-            (not_crisp && ratio < kSevereBlurSharpnessRatio && (fast_motion || frame_sharpness < 15.0f))) {
+        const bool not_crisp = (frame_sharpness < gatekeeper_config_.guaranteed_crisp_sharpness);
+        if ((fast_motion && not_crisp && ratio < gatekeeper_config_.motion_blur_sharpness_ratio) ||
+            (not_crisp && ratio < gatekeeper_config_.severe_blur_sharpness_ratio && (fast_motion || frame_sharpness < 15.0f))) {
             rejected = true;
         }
     }
@@ -499,7 +499,7 @@ bool ArCoreTracker::EvaluateKeyframeGates(
     int min_valid_points,
     float frame_sharpness) {
     last_tracking_state_ = tracking_state;
-    last_valid_feature_points_ = CountValidFeaturePoints(world_pts, kMinPointConfidence);
+    last_valid_feature_points_ = CountValidFeaturePoints(world_pts, gatekeeper_config_.min_point_confidence);
 
     // Update instantaneous frame-to-frame angular and linear velocity before evaluating gates
     bool blur_rejected = false;
@@ -515,7 +515,7 @@ bool ArCoreTracker::EvaluateKeyframeGates(
                     (T_wc_curr.block<3, 1>(0, 3) - prev_frame_T_wc_.block<3, 1>(0, 3)).norm();
                 last_angular_velocity_rad_s_ = dtheta_frame / dt_sec;
                 last_linear_velocity_m_s_ = dtrans_frame / dt_sec;
-                if (last_angular_velocity_rad_s_ >= kMaxAngularVelocityRadPerSec) {
+                if (last_angular_velocity_rad_s_ >= gatekeeper_config_.max_angular_velocity_rad_per_sec) {
                     blur_rejected = true;
                 }
             }
@@ -540,7 +540,10 @@ bool ArCoreTracker::EvaluateKeyframeGates(
     if (tracking_state != AR_TRACKING_STATE_TRACKING) {
         return false;
     }
-    if (last_valid_feature_points_ < min_valid_points) {
+    if (last_valid_feature_points_ <
+        (min_valid_points == kMinValidFeaturePoints
+             ? gatekeeper_config_.min_valid_feature_points
+             : min_valid_points)) {
         return false;
     }
 

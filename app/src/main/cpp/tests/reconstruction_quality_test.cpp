@@ -926,5 +926,126 @@ TEST(ReconstructionQualityTest, PlanarTiltAlignmentCorrectsMonocularDepthTiltAnd
     }
 }
 
+TEST(ReconstructionQualityTest, ExtendedDepthReferencePoseUpdatePreservesFarSurface) {
+    constexpr int kW = 64;
+    constexpr int kH = 48;
+    const Intrinsics K{80.0f, 80.0f, 32.0f, 24.0f, kW, kH};
+
+    // Disparity corresponding to z = 3.80 m (> static kMaxRecoveredDepthM = 3.00 m)
+    std::vector<float> disp(kW * kH, 0.0f);
+    std::vector<Eigen::Vector4f> pts;
+    for (int v = 0; v < kH; ++v) {
+        for (int u = 0; u < kW; ++u) {
+            const float u_norm = (static_cast<float>(u) + 0.5f) / static_cast<float>(kW) - 0.5f;
+            const float z_true = 3.60f + 0.40f * u_norm;
+            disp[static_cast<size_t>(v * kW + u)] = 1.0f / z_true;
+        }
+    }
+    for (int gv = 4; gv < kH - 4; gv += 8) {
+        for (int gu = 4; gu < kW - 4; gu += 8) {
+            const float u_norm = (static_cast<float>(gu) + 0.5f) / static_cast<float>(kW) - 0.5f;
+            const float z_true = 3.60f + 0.40f * u_norm;
+            const float x = (static_cast<float>(gu) - K.cx) * z_true / K.fx;
+            const float y = (static_cast<float>(gv) - K.cy) * z_true / K.fy;
+            pts.emplace_back(x, y, z_true, 0.9f);
+        }
+    }
+
+    MetricDepthAligner aligner;
+    aligner.SetMaxDepthRangeM(4.50f, 5.10f);
+    std::vector<float> out_depth(kW * kH, 0.0f);
+    const auto res0 = aligner.AlignDisparityToMetricDepth(
+        disp.data(), kW, kH, K, Eigen::Matrix4f::Identity(), pts, out_depth.data());
+    ASSERT_TRUE(res0.valid);
+    EXPECT_GT(out_depth[(kH / 2) * kW + (kW / 2)], 3.40f);
+
+    // Apply BA affine update and verify fallback propagation still has > 3.0 m reference points
+    aligner.UpdateReferenceKeyframePose(Eigen::Matrix4f::Identity(), 1.02f, 0.0f);
+    std::vector<float> out_depth2(kW * kH, 0.0f);
+    const auto res1 = aligner.AlignDisparityToMetricDepth(
+        disp.data(), kW, kH, K, Eigen::Matrix4f::Identity(), {}, out_depth2.data());
+    ASSERT_TRUE(res1.valid);
+    EXPECT_GT(res1.num_correspondences, 10u);
+    EXPECT_GT(out_depth2[(kH / 2) * kW + (kW / 2)], 3.20f);
+}
+
+TEST(ReconstructionQualityTest, ParameterizedConfigsOverrideDefaultsCleanly) {
+    // 1. MetricDepthAlignerConfig: disable planar tilt
+    {
+        constexpr int kW = 64, kH = 48;
+        const Intrinsics K{80.0f, 80.0f, 32.0f, 24.0f, kW, kH};
+        std::vector<float> disp(kW * kH, 2.0f);
+        std::vector<Eigen::Vector4f> pts;
+        for (int gv = 4; gv < kH - 4; gv += 6) {
+            for (int gu = 4; gu < kW - 4; gu += 6) {
+                const float u_norm = (static_cast<float>(gu) + 0.5f) / static_cast<float>(kW) - 0.5f;
+                const float v_norm = (static_cast<float>(gv) + 0.5f) / static_cast<float>(kH) - 0.5f;
+                const float z = 1.0f / (1.40f + 0.25f * u_norm - 0.30f * v_norm);
+                pts.emplace_back((static_cast<float>(gu) - K.cx) * z / K.fx,
+                                 (static_cast<float>(gv) - K.cy) * z / K.fy, z, 0.9f);
+            }
+        }
+        MetricDepthAligner aligner;
+        MetricDepthAlignerConfig cfg = aligner.GetConfig();
+        cfg.enable_planar_tilt = false;
+        aligner.SetConfig(cfg);
+        std::vector<float> out_depth(kW * kH, 0.0f);
+        const auto res = aligner.AlignDisparityToMetricDepth(
+            disp.data(), kW, kH, K, Eigen::Matrix4f::Identity(), pts, out_depth.data());
+        ASSERT_TRUE(res.valid);
+        EXPECT_EQ(res.tilt_u, 0.0f);
+        EXPECT_EQ(res.tilt_v, 0.0f);
+    }
+
+    // 2. KeyframeGatekeeperConfig: override min_translation_delta_m
+    {
+        ArCoreTracker tracker;
+        KeyframeGatekeeperConfig gk = tracker.GetGatekeeperConfig();
+        gk.min_translation_delta_m = 0.20f;
+        tracker.SetGatekeeperConfig(gk);
+
+        LockFreeRingBuffer<KeyframePacket, 4> queue;
+        std::vector<uint8_t> y(64 * 48, 128);
+        std::vector<uint8_t> uv(32 * 24, 128);
+        const auto pts = CreateMockPointCloud(30, 0.9f);
+
+        MockArFrameInput f;
+        f.frame_id = 0;
+        f.timestamp_ns = 1'000'000'000LL;
+        f.tracking_state = AR_TRACKING_STATE_TRACKING;
+        f.T_wc_gl = Eigen::Matrix4f::Identity();
+        f.cpu_intrinsics = {80.0f, 80.0f, 32.0f, 24.0f, 64, 48};
+        f.y_ptr = y.data();
+        f.u_ptr = uv.data();
+        f.v_ptr = uv.data();
+        f.y_row_stride = 64;
+        f.uv_row_stride = 32;
+        f.uv_pixel_stride = 1;
+        f.world_pts = pts;
+        EXPECT_TRUE(tracker.ProcessMockFrame(f, queue));
+
+        // 10 cm translation would pass default 5 cm gate, but must be rejected by 20 cm config
+        f.frame_id = 1;
+        f.timestamp_ns = 1'500'000'000LL;
+        f.T_wc_gl(0, 3) = 0.10f;
+        EXPECT_FALSE(tracker.ProcessMockFrame(f, queue));
+
+        // 25 cm passes
+        f.frame_id = 2;
+        f.timestamp_ns = 2'000'000'000LL;
+        f.T_wc_gl(0, 3) = 0.25f;
+        EXPECT_TRUE(tracker.ProcessMockFrame(f, queue));
+    }
+
+    // 3. TsdfPostProcessConfig: override taubin_iterations
+    {
+        TsdfVolumeManager tsdf;
+        TsdfPostProcessConfig pp = tsdf.GetPostProcessConfig();
+        pp.taubin_iterations = 2;
+        tsdf.SetPostProcessConfig(pp);
+        EXPECT_EQ(tsdf.GetPostProcessConfig().taubin_iterations, 2);
+    }
+}
+
 }  // namespace
 }  // namespace pocketscan
