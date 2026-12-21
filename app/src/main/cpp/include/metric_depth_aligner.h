@@ -18,6 +18,8 @@ struct Correspondence {
     float d_pred = 0.0f;
     float d_metric = 0.0f;
     float weight = 1.0f;
+    float u_norm = 0.0f;
+    float v_norm = 0.0f;
 };
 
 /**
@@ -29,6 +31,8 @@ struct ScaleShiftResult {
     bool valid = false;
     size_t num_correspondences = 0;
     size_t arcore_correspondences = 0;
+    float tilt_u = 0.0f;
+    float tilt_v = 0.0f;
 };
 
 /**
@@ -71,6 +75,10 @@ public:
     static constexpr float kMaxScaleJumpRatio = 2.5f;
     static constexpr size_t kScaleHistoryWindow = 15;
     static constexpr float kMinInlierWeightFraction = 0.40f;
+    static constexpr size_t kMinTiltCorrespondences = 24;
+    static constexpr float kMinTiltSpatialVariance = 0.015f;
+    static constexpr float kTiltRidgeLambda = 0.005f;
+    static constexpr float kMaxTiltInvDepthFraction = 0.30f;
 
     static constexpr float kMaxSilhouetteGradientMetersPerPx = 0.04f;
     static constexpr int kBilateralRadius = 2;  // 5x5 window
@@ -138,7 +146,9 @@ public:
         float scale,
         float shift,
         float* out_metric_depth,
-        float max_recovered_depth_m = kMaxRecoveredDepthM);
+        float max_recovered_depth_m = kMaxRecoveredDepthM,
+        float tilt_u = 0.0f,
+        float tilt_v = 0.0f);
 
     /**
      * Computes 3x3 Sobel depth gradients (grad_u Z, grad_v Z) and masks pixels
@@ -183,7 +193,9 @@ public:
         float shift,
         float* out_metric_depth,
         const uint8_t* guide_rgb = nullptr,
-        float max_recovered_depth_m = kMaxRecoveredDepthM);
+        float max_recovered_depth_m = kMaxRecoveredDepthM,
+        float tilt_u = 0.0f,
+        float tilt_v = 0.0f);
 
     /**
      * Full Step 3 pipeline matching DESIGN.md Section 3.3.4:

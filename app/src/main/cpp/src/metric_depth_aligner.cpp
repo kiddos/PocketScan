@@ -171,7 +171,9 @@ std::vector<Correspondence> MetricDepthAligner::BuildCorrespondences(
                 const float d_ref = std::max(std::min({d_pred, d_xp, d_xm, d_yp, d_ym}), 1e-3f);
                 const float rel_grad = std::hypot(gx, gy) / d_ref;
                 const float edge_w = 1.0f / (1.0f + (rel_grad / 0.12f) * (rel_grad / 0.12f));
-                corrs.push_back({d_pred, 1.0f / z_c, confidence * edge_w});
+                const float u_norm = (u + 0.5f) / static_cast<float>(width) - 0.5f;
+                const float v_norm = (v + 0.5f) / static_cast<float>(height) - 0.5f;
+                corrs.push_back({d_pred, 1.0f / z_c, confidence * edge_w, u_norm, v_norm});
             }
         } else {
             ++rej_bounds;
@@ -219,7 +221,9 @@ std::vector<Correspondence> MetricDepthAligner::BuildCorrespondences(
                     const float d_pred = BilinearSample(pred_disparity, width, height, u, v);
                     if (std::isfinite(d_pred) && d_pred > 1e-6f) {
                         const float w = static_cast<float>(conf) / 255.0f;
-                        corrs.push_back({d_pred, 1.0f / z_raw, w});
+                        const float u_norm = (u + 0.5f) / static_cast<float>(width) - 0.5f;
+                        const float v_norm = (v + 0.5f) / static_cast<float>(height) - 0.5f;
+                        corrs.push_back({d_pred, 1.0f / z_raw, w, u_norm, v_norm});
                     }
                 }
             }
@@ -462,7 +466,118 @@ ScaleShiftResult MetricDepthAligner::SolveScaleAndShift(
         scale_history_.erase(scale_history_.begin());
     }
 
-    return {s, t, true, corrs.size()};
+    float out_tilt_u = 0.0f;
+    float out_tilt_v = 0.0f;
+    if (corrs.size() >= kMinTiltCorrespondences) {
+        double mean_u = 0.0;
+        double mean_v = 0.0;
+        for (const auto& c : corrs) {
+            const double w = std::max(0.0, static_cast<double>(c.weight));
+            mean_u += w * static_cast<double>(c.u_norm);
+            mean_v += w * static_cast<double>(c.v_norm);
+        }
+        mean_u /= sum_w0;
+        mean_v /= sum_w0;
+
+        double var_u = 0.0;
+        double var_v = 0.0;
+        std::vector<float> d_metrics;
+        d_metrics.reserve(corrs.size());
+        for (const auto& c : corrs) {
+            const double w = std::max(0.0, static_cast<double>(c.weight));
+            const double du_c = static_cast<double>(c.u_norm) - mean_u;
+            const double dv_c = static_cast<double>(c.v_norm) - mean_v;
+            var_u += w * du_c * du_c;
+            var_v += w * dv_c * dv_c;
+            d_metrics.push_back(c.d_metric);
+        }
+        var_u /= sum_w0;
+        var_v /= sum_w0;
+
+        if (var_u >= static_cast<double>(kMinTiltSpatialVariance) &&
+            var_v >= static_cast<double>(kMinTiltSpatialVariance)) {
+            const double delta = static_cast<double>(kHuberDeltaInvM);
+            auto eval_huber_loss = [&](double dt_c, double tu_c, double tv_c) -> double {
+                double loss = 0.0;
+                for (const auto& c : corrs) {
+                    const double w = std::max(0.0, static_cast<double>(c.weight));
+                    const double r_base =
+                        static_cast<double>(c.d_metric) - (s_d * static_cast<double>(c.d_pred) + t_d);
+                    const double err = std::abs(
+                        r_base - (dt_c + tu_c * static_cast<double>(c.u_norm) +
+                                  tv_c * static_cast<double>(c.v_norm)));
+                    if (err <= delta) {
+                        loss += 0.5 * w * err * err;
+                    } else {
+                        loss += w * delta * (err - 0.5 * delta);
+                    }
+                }
+                return loss;
+            };
+
+            const double loss_before = eval_huber_loss(0.0, 0.0, 0.0);
+            double dt_res = 0.0;
+            double tu = 0.0;
+            double tv = 0.0;
+            const double reg_dt = 0.01 * sum_w0;
+            const double reg_tilt = static_cast<double>(kTiltRidgeLambda) * sum_w0;
+
+            for (int iter = 0; iter < 4; ++iter) {
+                Eigen::Matrix3d A3 = Eigen::Matrix3d::Zero();
+                Eigen::Vector3d b3 = Eigen::Vector3d::Zero();
+                for (const auto& c : corrs) {
+                    const double w0 = std::max(0.0, static_cast<double>(c.weight));
+                    const double r_base =
+                        static_cast<double>(c.d_metric) - (s_d * static_cast<double>(c.d_pred) + t_d);
+                    const double u_i = static_cast<double>(c.u_norm);
+                    const double v_i = static_cast<double>(c.v_norm);
+                    const double res = std::abs(r_base - (dt_res + tu * u_i + tv * v_i));
+                    double w = w0;
+                    if (res > 3.0 * delta) {
+                        const double ratio = delta / res;
+                        w *= ratio * ratio * ratio;
+                    } else if (res > delta) {
+                        w *= (delta / res);
+                    }
+
+                    const Eigen::Vector3d row(1.0, u_i, v_i);
+                    A3.noalias() += w * (row * row.transpose());
+                    b3.noalias() += (w * r_base) * row;
+                }
+                A3(0, 0) += reg_dt;
+                A3(1, 1) += reg_tilt;
+                A3(2, 2) += reg_tilt;
+                const Eigen::Vector3d sol3 = A3.ldlt().solve(b3);
+                if (sol3.allFinite()) {
+                    dt_res = sol3(0);
+                    tu = sol3(1);
+                    tv = sol3(2);
+                }
+            }
+
+            std::nth_element(d_metrics.begin(), d_metrics.begin() + d_metrics.size() / 2, d_metrics.end());
+            const double med_dm = static_cast<double>(d_metrics[d_metrics.size() / 2]);
+            const double max_tilt = static_cast<double>(kMaxTiltInvDepthFraction) * med_dm;
+            tu = std::clamp(tu, -max_tilt, max_tilt);
+            tv = std::clamp(tv, -max_tilt, max_tilt);
+
+            const double loss_after = eval_huber_loss(dt_res, tu, tv);
+            if (std::isfinite(loss_after) && loss_after < loss_before * 0.98) {
+                t += static_cast<float>(dt_res);
+                out_tilt_u = static_cast<float>(tu);
+                out_tilt_v = static_cast<float>(tv);
+            }
+        }
+    }
+
+    ScaleShiftResult out;
+    out.scale = s;
+    out.shift = t;
+    out.valid = true;
+    out.num_correspondences = corrs.size();
+    out.tilt_u = out_tilt_u;
+    out.tilt_v = out_tilt_v;
+    return out;
 }
 
 void MetricDepthAligner::RecoverMetricDepth(
@@ -472,23 +587,48 @@ void MetricDepthAligner::RecoverMetricDepth(
     float scale,
     float shift,
     float* out_metric_depth,
-    float max_recovered_depth_m) {
+    float max_recovered_depth_m,
+    float tilt_u,
+    float tilt_v) {
     if (pred_disparity == nullptr || out_metric_depth == nullptr || width <= 0 || height <= 0) {
         return;
     }
 
     const float min_inv_depth =
         1.0f / std::max(0.50f, max_recovered_depth_m);
-    const size_t total_pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (tilt_u == 0.0f && tilt_v == 0.0f) {
+        const size_t total_pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
 #pragma omp parallel for schedule(static)
-    for (size_t i = 0; i < total_pixels; ++i) {
-        const float d_hat = pred_disparity[i];
-        if (!std::isfinite(d_hat) || d_hat <= 0.0f) {
-            out_metric_depth[i] = 0.0f;
-            continue;
+        for (size_t i = 0; i < total_pixels; ++i) {
+            const float d_hat = pred_disparity[i];
+            if (!std::isfinite(d_hat) || d_hat <= 0.0f) {
+                out_metric_depth[i] = 0.0f;
+                continue;
+            }
+            const float inv_z = std::max(scale * d_hat + shift, min_inv_depth);
+            out_metric_depth[i] = 1.0f / inv_z;
         }
-        const float inv_z = std::max(scale * d_hat + shift, min_inv_depth);
-        out_metric_depth[i] = 1.0f / inv_z;
+        return;
+    }
+
+    const float inv_w = 1.0f / static_cast<float>(width);
+    const float inv_h = 1.0f / static_cast<float>(height);
+#pragma omp parallel for schedule(static)
+    for (int v = 0; v < height; ++v) {
+        const float v_norm = (static_cast<float>(v) + 0.5f) * inv_h - 0.5f;
+        const float row_tilt = shift + tilt_v * v_norm;
+        const size_t row_off = static_cast<size_t>(v) * static_cast<size_t>(width);
+        for (int u = 0; u < width; ++u) {
+            const size_t idx = row_off + static_cast<size_t>(u);
+            const float d_hat = pred_disparity[idx];
+            if (!std::isfinite(d_hat) || d_hat <= 0.0f) {
+                out_metric_depth[idx] = 0.0f;
+                continue;
+            }
+            const float u_norm = (static_cast<float>(u) + 0.5f) * inv_w - 0.5f;
+            const float inv_z = std::max(scale * d_hat + row_tilt + tilt_u * u_norm, min_inv_depth);
+            out_metric_depth[idx] = 1.0f / inv_z;
+        }
     }
 }
 
@@ -656,13 +796,16 @@ void MetricDepthAligner::ApplyScaleShiftAndMaskEdges(
     float shift,
     float* out_metric_depth,
     const uint8_t* guide_rgb,
-    float max_recovered_depth_m) {
+    float max_recovered_depth_m,
+    float tilt_u,
+    float tilt_v) {
     if (pred_disparity == nullptr || out_metric_depth == nullptr || width <= 0 || height <= 0) {
         return;
     }
 
     RecoverMetricDepth(
-        pred_disparity, width, height, scale, shift, out_metric_depth, max_recovered_depth_m);
+        pred_disparity, width, height, scale, shift, out_metric_depth,
+        max_recovered_depth_m, tilt_u, tilt_v);
     ApplySobelSilhouetteMask(out_metric_depth, width, height, kMaxSilhouetteGradientMetersPerPx);
     if (width >= 3 && height >= 3) {
         std::vector<float> pre_trim(
@@ -771,7 +914,9 @@ ScaleShiftResult MetricDepthAligner::AlignDisparityToMetricDepth(
                         v >= 1.0f && v < static_cast<float>(height - 2)) {
                         const float d_pred = BilinearSample(pred_disparity, width, height, u, v);
                         if (std::isfinite(d_pred) && d_pred > 1e-6f) {
-                            corrs.push_back({d_pred, 1.0f / p_curr.z(), kFallbackWeight});
+                            const float u_norm = (u + 0.5f) / static_cast<float>(width) - 0.5f;
+                            const float v_norm = (v + 0.5f) / static_cast<float>(height) - 0.5f;
+                            corrs.push_back({d_pred, 1.0f / p_curr.z(), kFallbackWeight, u_norm, v_norm});
                             ++added;
                         }
                     }
@@ -798,7 +943,9 @@ ScaleShiftResult MetricDepthAligner::AlignDisparityToMetricDepth(
         res.shift,
         out_metric_depth,
         guide_rgb,
-        max_recovered_depth_m_);
+        max_recovered_depth_m_,
+        res.tilt_u,
+        res.tilt_v);
 
     {
         std::lock_guard<std::mutex> lock(ref_mutex_);

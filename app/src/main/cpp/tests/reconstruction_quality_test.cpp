@@ -852,5 +852,79 @@ TEST(ReconstructionQualityTest, SharpnessGateAdaptsFromHighContrastToSmoothTextu
     EXPECT_EQ(tracker.GetAcceptedKeyframeCount(), 3u);
 }
 
+TEST(ReconstructionQualityTest, PlanarTiltAlignmentCorrectsMonocularDepthTiltAndPreservesZeroTilt) {
+    constexpr int kW = 64;
+    constexpr int kH = 64;
+    const Intrinsics K{80.0f, 80.0f, 32.0f, 32.0f, kW, kH};
+
+    std::vector<float> disp(kW * kH, 0.0f);
+    for (int v = 0; v < kH; ++v) {
+        for (int u = 0; u < kW; ++u) {
+            const float dx = static_cast<float>(u) - 32.0f;
+            const float dy = static_cast<float>(v) - 32.0f;
+            disp[static_cast<size_t>(v * kW + u)] =
+                2.0f + 1.5f * std::exp(-(dx * dx + dy * dy) / 320.0f);
+        }
+    }
+
+    auto make_anchors = [&](float true_tu, float true_tv) {
+        std::vector<Eigen::Vector4f> pts;
+        for (int gv = 6; gv < kH - 6; gv += 8) {
+            for (int gu = 6; gu < kW - 6; gu += 8) {
+                const float d_pred = disp[static_cast<size_t>(gv * kW + gu)];
+                const float u_norm = (static_cast<float>(gu) + 0.5f) / static_cast<float>(kW) - 0.5f;
+                const float v_norm = (static_cast<float>(gv) + 0.5f) / static_cast<float>(kH) - 0.5f;
+                const float d_metric = 0.30f * d_pred + 0.80f + true_tu * u_norm + true_tv * v_norm;
+                const float z = 1.0f / d_metric;
+                const float x = (static_cast<float>(gu) - K.cx) * z / K.fx;
+                const float y = (static_cast<float>(gv) - K.cy) * z / K.fy;
+                pts.emplace_back(x, y, z, 0.95f);
+            }
+        }
+        return pts;
+    };
+
+    // 1. Planar tilt present: recovers tilt_u ~ 0.25, tilt_v ~ -0.35 and < 5 mm median depth error
+    {
+        MetricDepthAligner aligner;
+        const auto pts = make_anchors(0.25f, -0.35f);
+        std::vector<float> out_depth(kW * kH, 0.0f);
+        const auto res = aligner.AlignDisparityToMetricDepth(
+            disp.data(), kW, kH, K, Eigen::Matrix4f::Identity(), pts, out_depth.data());
+        ASSERT_TRUE(res.valid);
+        EXPECT_NEAR(res.tilt_u, 0.25f, 0.06f);
+        EXPECT_NEAR(res.tilt_v, -0.35f, 0.06f);
+
+        std::vector<float> abs_errs_mm;
+        for (int v = 4; v < kH - 4; ++v) {
+            for (int u = 4; u < kW - 4; ++u) {
+                const float u_norm = (static_cast<float>(u) + 0.5f) / static_cast<float>(kW) - 0.5f;
+                const float v_norm = (static_cast<float>(v) + 0.5f) / static_cast<float>(kH) - 0.5f;
+                const float z_true = 1.0f / (0.30f * disp[static_cast<size_t>(v * kW + u)] + 0.80f +
+                                             0.25f * u_norm - 0.35f * v_norm);
+                const float z_est = out_depth[static_cast<size_t>(v * kW + u)];
+                if (z_est > 0.05f) {
+                    abs_errs_mm.push_back(std::abs(z_est - z_true) * 1000.0f);
+                }
+            }
+        }
+        ASSERT_GT(abs_errs_mm.size(), 1000u);
+        std::sort(abs_errs_mm.begin(), abs_errs_mm.end());
+        EXPECT_LT(abs_errs_mm[abs_errs_mm.size() / 2], 5.0f);
+    }
+
+    // 2. Zero-tilt affine frame: tilt parameters remain near zero
+    {
+        MetricDepthAligner aligner;
+        const auto pts = make_anchors(0.0f, 0.0f);
+        std::vector<float> out_depth(kW * kH, 0.0f);
+        const auto res = aligner.AlignDisparityToMetricDepth(
+            disp.data(), kW, kH, K, Eigen::Matrix4f::Identity(), pts, out_depth.data());
+        ASSERT_TRUE(res.valid);
+        EXPECT_LT(std::abs(res.tilt_u), 1e-3f);
+        EXPECT_LT(std::abs(res.tilt_v), 1e-3f);
+    }
+}
+
 }  // namespace
 }  // namespace pocketscan
