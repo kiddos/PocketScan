@@ -470,20 +470,22 @@ bool ArCoreTracker::EvaluateAndUpdateSharpnessGate(float frame_sharpness) {
         (last_angular_velocity_rad_s_ >= kMotionBlurAngularVelocityThresholdRadPs);
     if (running_sharpness_baseline_ >= kMinTexturedSharpnessBaseline) {
         const float ratio = frame_sharpness / running_sharpness_baseline_;
-        if ((fast_motion && ratio < kMotionBlurSharpnessRatio) ||
-            (ratio < kSevereBlurSharpnessRatio && (fast_motion || frame_sharpness < 15.0f))) {
+        const bool not_crisp = (frame_sharpness < kGuaranteedCrispSharpness);
+        if ((fast_motion && not_crisp && ratio < kMotionBlurSharpnessRatio) ||
+            (not_crisp && ratio < kSevereBlurSharpnessRatio && (fast_motion || frame_sharpness < 15.0f))) {
             rejected = true;
         }
     }
 
     // Asymmetric peak-tracking baseline: tracks crisp frames upward quickly, and adapts
-    // downward smoothly during slow/steady motion so smooth object sides do not stall.
+    // downward smoothly on accepted frames so transitioning to smooth object sides does not stall.
     if (frame_sharpness >= running_sharpness_baseline_) {
         running_sharpness_baseline_ =
             0.35f * frame_sharpness + 0.65f * running_sharpness_baseline_;
-    } else if (!rejected && !fast_motion) {
+    } else if (!rejected) {
+        const float alpha = fast_motion ? 0.10f : 0.15f;
         running_sharpness_baseline_ =
-            0.15f * frame_sharpness + 0.85f * running_sharpness_baseline_;
+            alpha * frame_sharpness + (1.0f - alpha) * running_sharpness_baseline_;
     }
 
     return rejected;
@@ -613,7 +615,8 @@ void ArCoreTracker::UpdateAnchorRelocalizationFromSession() {
 bool ArCoreTracker::ProcessMockFrame(
     const MockArFrameInput& mock_frame,
     LockFreeRingBuffer<KeyframePacket, 4>& out_queue,
-    KeyframePacket* out_captured_packet) {
+    KeyframePacket* out_captured_packet,
+    bool capture_enabled) {
     UpdateAnchorRelocalizationFromGlPose(
         mock_frame.tracking_state,
         mock_frame.has_anchor_pose,
@@ -650,6 +653,10 @@ bool ArCoreTracker::ProcessMockFrame(
             current_pos_transition_ = curr_pos - initial_camera_pos_;
         }
         current_trans_distance_ = current_pos_transition_.norm();
+    }
+
+    if (!capture_enabled) {
+        return false;
     }
 
     const float frame_sharpness = ComputeLuminanceSharpnessScore(
@@ -714,7 +721,8 @@ bool ArCoreTracker::ProcessMockFrame(
 
 bool ArCoreTracker::UpdateAndCaptureKeyframe(
     uint32_t camera_texture_id,
-    LockFreeRingBuffer<KeyframePacket, 4>& out_queue) {
+    LockFreeRingBuffer<KeyframePacket, 4>& out_queue,
+    bool capture_enabled) {
 #ifdef __ANDROID__
     if (session_ == nullptr || frame_ == nullptr) {
         return false;
@@ -873,6 +881,10 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
         } else {
             has_camera_vp_matrix_ = false;
         }
+    }
+
+    if (!capture_enabled) {
+        return false;
     }
 
     // 3. Evaluate Keyframe Gatekeeper (Tracking + Feature Density + Anti-Blur + SE(3) Baseline)

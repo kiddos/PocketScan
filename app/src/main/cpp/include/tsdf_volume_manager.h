@@ -55,7 +55,7 @@ public:
     static constexpr int kDefaultDepthSamplingStride = 4;
 
     static constexpr float kMinIntegrationDepthM = 0.10f;
-    static constexpr float kMaxIntegrationDepthM = 1.50f;
+    static constexpr float kMaxIntegrationDepthM = 2.50f;
     static constexpr size_t kDefaultConsistencyWindowSize = 2;
     // 8%: monocular depth after per-frame scale/shift alignment routinely disagrees by
     // 5-7% across views; a 5% gate discarded large fractions of valid surface.
@@ -109,6 +109,8 @@ public:
     size_t GetConsistencyWindowSize() const;
     void SetMaxRelativeDepthDiff(float max_rel_diff);
     float GetMaxRelativeDepthDiff() const;
+    void SetMaxIntegrationDepthM(float max_depth_m);
+    float GetMaxIntegrationDepthM() const;
 
     /**
      * Prepares the masked depth buffer for keyframe k by applying:
@@ -254,6 +256,7 @@ private:
     bool multi_view_consistency_enabled_ = true;
     size_t consistency_window_size_ = kDefaultConsistencyWindowSize;
     float max_rel_depth_diff_ = kDefaultMaxRelativeDepthDiff;
+    float max_integration_depth_m_ = kMaxIntegrationDepthM;
 
     int integrated_keyframe_count_ = 0;
     double last_integration_latency_ms_ = 0.0;

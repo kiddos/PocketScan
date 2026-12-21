@@ -555,14 +555,20 @@ void ScalableTSDFVolume::Integrate(
 
     const double unit_len = voxel_length_ * volume_unit_resolution_;
     std::unordered_set<BlockCoord, BlockCoordHash> touched_blocks;
+    auto compute_trunc = [this](double z_m) -> double {
+        return std::max(sdf_trunc_, 0.045 * std::max(0.0, z_m - 0.55));
+    };
 
-    const int stride = std::max(1, depth_sampling_stride_);
+    const int stride = std::clamp(std::min(width, height) / 96, 1, std::max(1, depth_sampling_stride_));
     for (int v = 0; v < height; v += stride) {
         for (int u = 0; u < width; u += stride) {
             const float d = depth_data[v * width + u];
             if (d <= 0.05f) continue;
 
-            for (double delta : {-sdf_trunc_, 0.0, sdf_trunc_}) {
+            const double trunc_d = compute_trunc(static_cast<double>(d));
+            const int n_steps = std::max(1, static_cast<int>(std::ceil(trunc_d / (0.5 * unit_len))));
+            for (int s = -n_steps; s <= n_steps; ++s) {
+                const double delta = (trunc_d * static_cast<double>(s)) / static_cast<double>(n_steps);
                 const double z = std::max(0.05, static_cast<double>(d) + delta);
                 Eigen::Vector3d p_c(
                     (u - intrinsic.cx_) * z / intrinsic.fx_,
@@ -666,10 +672,9 @@ void ScalableTSDFVolume::Integrate(
             }
 
             // Depth noise of monocular / ToF depth grows ~z^2: down-weight far
-            // observations relative to close-range ones (full weight at <= 0.6 m,
-            // the typical handheld object-scan range).
-            const float z_ratio = 0.60f / d;
-            w_obs *= std::clamp(z_ratio * z_ratio, 0.25f, 1.0f);
+            // observations relative to close-range ones (full weight at <= 0.85 m).
+            const float z_ratio = 0.85f / d;
+            w_obs *= std::clamp(z_ratio * z_ratio, 0.30f, 1.0f);
             weight_map[idx] = std::max(0.10f, w_obs);
         }
     }
@@ -698,7 +703,7 @@ void ScalableTSDFVolume::Integrate(
             (bc.y + 0.5) * unit_len,
             (bc.z + 0.5) * unit_len);
         const Eigen::Vector3d c_c = R_cw * c_w + t_cw;
-        if (c_c.z() + half_diag <= 0.05 || c_c.z() - half_diag >= 2.2) {
+        if (c_c.z() + half_diag <= 0.05 || c_c.z() - half_diag >= 5.0) {
             continue;
         }
         const double z_safe = std::max(0.10, c_c.z());
@@ -761,34 +766,59 @@ void ScalableTSDFVolume::Integrate(
                         }
                     }
 
+                    const double trunc_eff = compute_trunc(x_c.z());
                     const double sdf = static_cast<double>(d) - x_c.z();
-                    if (sdf < -sdf_trunc_) continue;
+                    if (sdf < -trunc_eff) continue;
 
                     Voxel& vox = voxels[(vz * res + vy) * res + vx];
                     // Free-space carving only updates previously observed occupied voxels
-                    if (sdf > sdf_trunc_ && vox.weight <= 0.0f) {
+                    if (sdf > trunc_eff && vox.weight <= 0.0f) {
                         continue;
                     }
 
-                    const float tsdf_val = static_cast<float>(std::min(1.0, sdf / sdf_trunc_));
+                    const float tsdf_val = static_cast<float>(std::min(1.0, sdf / trunc_eff));
                     const float w_obs = weight_map[static_cast<size_t>(v * width + u)];
                     if (w_obs <= 0.0f) continue;
+                    float w_eff = w_obs;
+                    if (sdf > trunc_eff) {
+                        const float r_surf = 0.85f / std::max(0.10f, d);
+                        const float wz_surf = std::clamp(r_surf * r_surf, 0.30f, 1.0f);
+                        const float r_vox = 0.85f / std::max(0.10f, static_cast<float>(x_c.z()));
+                        const float wz_vox = std::clamp(r_vox * r_vox, 0.30f, 1.0f);
+                        w_eff = std::min(1.0f, w_obs * (wz_vox / wz_surf));
+                    }
 
-                    const float w_new = std::min(vox.weight + w_obs, 100.0f);
-                    vox.tsdf = (vox.tsdf * vox.weight + tsdf_val * w_obs) / (vox.weight + w_obs);
+                    const float w_new = std::min(vox.weight + w_eff, 100.0f);
+                    vox.tsdf = (vox.tsdf * vox.weight + tsdf_val * w_eff) / (vox.weight + w_eff);
+                    const double color_trunc = std::min(trunc_eff, 2.0 * sdf_trunc_);
                     if (color_data && color_type_ == TSDFVolumeColorType::RGB8 &&
-                        std::abs(sdf) <= sdf_trunc_) {
+                        std::abs(sdf) <= color_trunc) {
                         // Track color_weight independently from TSDF weight (so free-space carving
                         // never dilutes color) and weight near-surface rays highest to limit color bleed.
-                        const float norm_sdf = static_cast<float>(sdf / sdf_trunc_);
-                        const float w_band = std::exp(-2.0f * norm_sdf * norm_sdf);
+                        const float norm_sdf = static_cast<float>(sdf / color_trunc);
+                        const float w_band = std::exp(-3.5f * norm_sdf * norm_sdf);
                         const float w_col = w_obs * w_band;
                         if (w_col > 1e-4f) {
-                            const int c_idx = (v * width + u) * 3;
+                            const float uf_c = std::clamp(static_cast<float>(uf), 0.0f, static_cast<float>(width - 1));
+                            const float vf_c = std::clamp(static_cast<float>(vf), 0.0f, static_cast<float>(height - 1));
+                            const int cu0 = static_cast<int>(std::floor(uf_c));
+                            const int cv0 = static_cast<int>(std::floor(vf_c));
+                            const int cu1 = std::min(cu0 + 1, width - 1);
+                            const int cv1 = std::min(cv0 + 1, height - 1);
+                            const float tx_c = uf_c - static_cast<float>(cu0);
+                            const float ty_c = vf_c - static_cast<float>(cv0);
+                            const float cw00 = (1.0f - tx_c) * (1.0f - ty_c);
+                            const float cw01 = tx_c * (1.0f - ty_c);
+                            const float cw10 = (1.0f - tx_c) * ty_c;
+                            const float cw11 = tx_c * ty_c;
+                            const uint8_t* p00 = color_data + (cv0 * width + cu0) * 3;
+                            const uint8_t* p01 = color_data + (cv0 * width + cu1) * 3;
+                            const uint8_t* p10 = color_data + (cv1 * width + cu0) * 3;
+                            const uint8_t* p11 = color_data + (cv1 * width + cu1) * 3;
                             Eigen::Vector3f c_obs(
-                                color_data[c_idx] / 255.0f,
-                                color_data[c_idx + 1] / 255.0f,
-                                color_data[c_idx + 2] / 255.0f);
+                                (cw00 * p00[0] + cw01 * p01[0] + cw10 * p10[0] + cw11 * p11[0]) / 255.0f,
+                                (cw00 * p00[1] + cw01 * p01[1] + cw10 * p10[1] + cw11 * p11[1]) / 255.0f,
+                                (cw00 * p00[2] + cw01 * p01[2] + cw10 * p10[2] + cw11 * p11[2]) / 255.0f);
                             const float cw_sum = vox.color_weight + w_col;
                             vox.color = (vox.color * vox.color_weight + c_obs * w_col) / cw_sum;
                             vox.color_weight = std::min(cw_sum, 100.0f);

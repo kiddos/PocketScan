@@ -178,8 +178,12 @@ public:
         const auto* v_pose_j = static_cast<const g2o::VertexSE3Expmap*>(_vertices[2]);
         const auto* v_aff_j = static_cast<const VertexAffineInvDepth*>(_vertices[3]);
 
-        const double d_i_corr = std::max(v_aff_i->estimate()[0] * d_i_ + v_aff_i->estimate()[1], 0.33);
-        const double d_j_corr = std::max(v_aff_j->estimate()[0] * d_j_ + v_aff_j->estimate()[1], 0.33);
+        const double d_i_corr = std::max(
+            v_aff_i->estimate()[0] * d_i_ + v_aff_i->estimate()[1],
+            PoseGraphOptimizer::kMinInvDepthM);
+        const double d_j_corr = std::max(
+            v_aff_j->estimate()[0] * d_j_ + v_aff_j->estimate()[1],
+            PoseGraphOptimizer::kMinInvDepthM);
 
         const Eigen::Vector3d p_i_c = ray_i_ / d_i_corr;
         const Eigen::Vector3d p_j_c = ray_j_ / d_j_corr;
@@ -306,7 +310,7 @@ float PoseGraphOptimizer::ComputeCovisibilityRatio(
         size_t visible_count = 0;
         for (const auto& pt_w : node_a.world_landmarks) {
             const Eigen::Vector3f p_c = R_cw_b * pt_w + t_cw_b;
-            if (p_c.z() < 0.10f || p_c.z() > 2.50f) {
+            if (p_c.z() < kMinValidDepthM || p_c.z() > kMaxValidDepthM) {
                 continue;
             }
             const float u = (node_b.intrinsics.fx * p_c.x() / p_c.z()) + node_b.intrinsics.cx;
@@ -544,7 +548,7 @@ size_t PoseGraphOptimizer::AddMetricKeyframe(
         for (int v = stride / 2; v < h; v += stride) {
             for (int u = stride / 2; u < w; u += stride) {
                 const float z = keyframe.metric_depth_m[static_cast<size_t>(v * w + u)];
-                if (z >= 0.10f && z <= 1.50f) {
+                if (z >= kMinValidDepthM && z <= kMaxValidDepthM) {
                     const Eigen::Vector3f p_c(
                         (static_cast<float>(u) - keyframe.depth_intrinsics.cx) * z / keyframe.depth_intrinsics.fx,
                         (static_cast<float>(v) - keyframe.depth_intrinsics.cy) * z / keyframe.depth_intrinsics.fy,
@@ -589,7 +593,7 @@ size_t PoseGraphOptimizer::AddMetricKeyframe(
                 continue;
             }
             const Eigen::Vector3f p_c = R_cw * pt.head<3>() + t_cw;
-            if (p_c.z() < 0.10f || p_c.z() > 2.50f) {
+            if (p_c.z() < kMinValidDepthM || p_c.z() > kMaxValidDepthM) {
                 continue;
             }
             const int u = static_cast<int>(std::lround((keyframe.depth_intrinsics.fx * p_c.x() / p_c.z()) + keyframe.depth_intrinsics.cx));
@@ -598,7 +602,7 @@ size_t PoseGraphOptimizer::AddMetricKeyframe(
                 continue;
             }
             const float z_kf = keyframe.metric_depth_m[static_cast<size_t>(v * w + u)];
-            if (std::isfinite(z_kf) && z_kf >= 0.10f && z_kf <= 2.50f) {
+            if (std::isfinite(z_kf) && z_kf >= kMinValidDepthM && z_kf <= kMaxValidDepthM) {
                 anchors.push_back({z_kf, p_c.z(), pt.w()});
             }
         }
@@ -813,7 +817,7 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
     }
 
     // Helper to add projective multi-view surface + inverse-depth factors between covisible KFs
-    auto add_surface_factors = [&](size_t idx_i, size_t idx_j, bool is_loop) {
+    auto add_surface_factors = [&](size_t idx_i, size_t idx_j, bool is_loop, const Eigen::Matrix4f* refined_T_ij = nullptr) {
         const PoseGraphNode& ni = nodes_[idx_i];
         const PoseGraphNode& nj = nodes_[idx_j];
         if (ni.icp_cloud.valid_count < 60 || nj.icp_cloud.valid_count < 60) {
@@ -823,7 +827,9 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
             return;
         }
 
-        const Eigen::Matrix4f T_ji = nj.T_wc.inverse() * ni.T_wc;
+        const Eigen::Matrix4f T_ji = (refined_T_ij != nullptr)
+            ? refined_T_ij->inverse().eval()
+            : (nj.T_wc.inverse() * ni.T_wc).eval();
         const Eigen::Matrix3f R_ji = T_ji.block<3, 3>(0, 0);
         const Eigen::Vector3f t_ji = T_ji.block<3, 1>(0, 3);
 
@@ -857,8 +863,9 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
                     continue;
                 }
 
-                const Eigen::Vector3f p_proj = R_ji * p_i + t_ji;
-                if (p_proj.z() < 0.10f || p_proj.z() > 2.50f) {
+                const Eigen::Vector3f p_i_scaled = p_i / std::max(kMinAffineScale, ni.affine_a);
+                const Eigen::Vector3f p_proj = R_ji * p_i_scaled + t_ji;
+                if (p_proj.z() < kMinValidDepthM || p_proj.z() > kMaxValidDepthM) {
                     continue;
                 }
 
@@ -875,7 +882,8 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
                     continue;
                 }
 
-                if (std::abs(p_proj.z() - p_j.z()) > 0.15f) {
+                const float depth_gate = std::max(kSurfaceDepthGateMinM, kSurfaceDepthGateRel * p_proj.z());
+                if (std::abs(p_proj.z() - p_j.z() / std::max(kMinAffineScale, nj.affine_a)) > depth_gate) {
                     continue;
                 }
                 const Eigen::Vector3f n_i_in_j = R_ji * n_i;
@@ -899,12 +907,16 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
             info(1, 1) = pair_norm * (1.0 / (0.15 * 0.15));
 
             for (const auto& c : pair_corrs) {
+                const double z_mean = 0.5 * ((1.0 / std::max(kMinInvDepthM, c.d_i)) +
+                                             (1.0 / std::max(kMinInvDepthM, c.d_j)));
+                const double z_factor = kSurfaceDepthWeightRefM / std::max(kSurfaceDepthWeightRefM, z_mean);
+                const Eigen::Matrix2d c_info = info * (z_factor * z_factor);
                 auto* surf_edge = new EdgeMultiViewSurface(c.ray_i, c.d_i, c.ray_j, c.d_j, c.normal_j);
                 surf_edge->setVertex(0, pose_vertices[li]);
                 surf_edge->setVertex(1, affine_vertices[li]);
                 surf_edge->setVertex(2, pose_vertices[lj]);
                 surf_edge->setVertex(3, affine_vertices[lj]);
-                surf_edge->setInformation(info);
+                surf_edge->setInformation(c_info);
 
                 if (is_loop) {
                     auto* rk = new g2o::RobustKernelDCS();
@@ -935,11 +947,51 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
     }
 
     // Loop-closure surface pairs within [start_idx, end_idx)
+    std::vector<bool> has_explicit_loop_target(end_idx, false);
     for (const auto& e : edges_) {
         if (e.is_loop_closure &&
             e.source_idx >= start_idx && e.source_idx < end_idx &&
             e.target_idx >= start_idx && e.target_idx < end_idx) {
-            add_surface_factors(e.source_idx, e.target_idx, true);
+            add_surface_factors(e.source_idx, e.target_idx, true, &e.T_ij);
+            has_explicit_loop_target[e.target_idx] = true;
+        }
+    }
+
+    // Long-baseline covisible loop surface pairs for 360-deg ARCore-anchored large-object scans
+    if (!has_refined_edges_) {
+        const float cos_max_loop_angle =
+            std::cos(kLoopSurfaceMaxAngleDeg * static_cast<float>(kPiD) / 180.0f);
+        for (size_t i = start_idx + min_loop_separation_; i < end_idx; ++i) {
+            if (has_explicit_loop_target[i] || nodes_[i].arcore_anchor_count < kLoopSurfaceMinAnchors) {
+                continue;
+            }
+            const Eigen::Vector3f fwd_i = nodes_[i].T_wc.block<3, 1>(0, 2).normalized();
+            size_t best_j = i;
+            float best_covis = 0.0f;
+            for (size_t j = start_idx; j + min_loop_separation_ <= i; ++j) {
+                if (nodes_[j].arcore_anchor_count < kLoopSurfaceMinAnchors) {
+                    continue;
+                }
+                const float trans_dist =
+                    (nodes_[i].T_wc.block<3, 1>(0, 3) - nodes_[j].T_wc.block<3, 1>(0, 3)).norm();
+                if (trans_dist > max_loop_translation_m_) {
+                    continue;
+                }
+                const Eigen::Vector3f fwd_j = nodes_[j].T_wc.block<3, 1>(0, 2).normalized();
+                if (fwd_i.dot(fwd_j) < cos_max_loop_angle) {
+                    continue;
+                }
+                const float covis_ab = ComputeCovisibilityRatio(nodes_[j], nodes_[i]);
+                const float covis_ba = ComputeCovisibilityRatio(nodes_[i], nodes_[j]);
+                const float covis = 0.5f * (covis_ab + covis_ba);
+                if (covis >= kLoopSurfaceMinCovisibility && covis > best_covis) {
+                    best_covis = covis;
+                    best_j = j;
+                }
+            }
+            if (best_j < i) {
+                add_surface_factors(best_j, i, /*is_loop=*/true);
+            }
         }
     }
 
@@ -1039,8 +1091,8 @@ size_t PoseGraphOptimizer::ApplyOptimizedPosesToKeyframes(
                 for (float& z : kf.metric_depth_m) {
                     if (z > 0.0f && std::isfinite(z)) {
                         const float d_new = a * (1.0f / z) + b;
-                        z = (d_new > 1.0f / 3.0f)
-                                ? std::clamp(1.0f / d_new, 0.10f, 3.0f)
+                        z = (d_new > 1.0f / kMaxRecoveredDepthM)
+                                ? std::clamp(1.0f / d_new, kMinValidDepthM, kMaxRecoveredDepthM)
                                 : 0.0f;
                     }
                 }
@@ -1112,12 +1164,12 @@ OrganizedSurfaceCloud PoseGraphOptimizer::BuildOrganizedSurfaceCloud(
             const int u_center = (u_start + u_end) / 2;
 
             float z_ref = keyframe.metric_depth_m[static_cast<size_t>(v_center * w + u_center)];
-            if (z_ref < 0.08f || z_ref > 1.80f || !std::isfinite(z_ref)) {
+            if (z_ref < kMinIcpDepthM || z_ref > kMaxValidDepthM || !std::isfinite(z_ref)) {
                 z_ref = 0.0f;
                 for (int y = v_start; y < v_end && z_ref == 0.0f; ++y) {
                     for (int x = u_start; x < u_end; ++x) {
                         const float candidate = keyframe.metric_depth_m[static_cast<size_t>(y * w + x)];
-                        if (candidate >= 0.08f && candidate <= 1.80f && std::isfinite(candidate)) {
+                        if (candidate >= kMinIcpDepthM && candidate <= kMaxValidDepthM && std::isfinite(candidate)) {
                             z_ref = candidate;
                             break;
                         }
@@ -1132,10 +1184,11 @@ OrganizedSurfaceCloud PoseGraphOptimizer::BuildOrganizedSurfaceCloud(
             double u_sum = 0.0;
             double v_sum = 0.0;
             int cnt = 0;
+            const float bin_tol = std::max(kCloudBinTolMinM, kCloudBinTolRel * z_ref);
             for (int y = v_start; y < v_end; ++y) {
                 for (int x = u_start; x < u_end; ++x) {
                     const float z = keyframe.metric_depth_m[static_cast<size_t>(y * w + x)];
-                    if (z >= 0.08f && z <= 1.80f && std::isfinite(z) && std::abs(z - z_ref) <= 0.04f) {
+                    if (z >= kMinIcpDepthM && z <= kMaxValidDepthM && std::isfinite(z) && std::abs(z - z_ref) <= bin_tol) {
                         z_sum += static_cast<double>(z);
                         u_sum += static_cast<double>(x);
                         v_sum += static_cast<double>(y);
@@ -1171,9 +1224,10 @@ OrganizedSurfaceCloud PoseGraphOptimizer::BuildOrganizedSurfaceCloud(
             const Eigen::Vector3f& pu = cloud.points_c[idx - icp_w];
             const Eigen::Vector3f& pd = cloud.points_c[idx + icp_w];
 
-            auto diff_pair = [&p](const Eigen::Vector3f& neg, const Eigen::Vector3f& pos, Eigen::Vector3f& out) {
-                const bool ok_neg = (neg.z() > 0.0f && std::abs(neg.z() - p.z()) <= 0.05f);
-                const bool ok_pos = (pos.z() > 0.0f && std::abs(pos.z() - p.z()) <= 0.05f);
+            const float normal_step_tol = std::max(kCloudNormalStepTolMinM, kCloudNormalStepTolRel * p.z());
+            auto diff_pair = [&p, normal_step_tol](const Eigen::Vector3f& neg, const Eigen::Vector3f& pos, Eigen::Vector3f& out) {
+                const bool ok_neg = (neg.z() > 0.0f && std::abs(neg.z() - p.z()) <= normal_step_tol);
+                const bool ok_pos = (pos.z() > 0.0f && std::abs(pos.z() - p.z()) <= normal_step_tol);
                 if (ok_neg && ok_pos) {
                     out = pos - neg;
                     return true;
@@ -1259,7 +1313,8 @@ void AccumulatePointToPlaneSystem(
             }
 
             const Eigen::Vector3d p = R_ij * pj_f.cast<double>() + t_ij;
-            if (p.z() < 0.08 || p.z() > 2.0) {
+            if (p.z() < static_cast<double>(PoseGraphOptimizer::kMinIcpDepthM) ||
+                p.z() > static_cast<double>(PoseGraphOptimizer::kMaxValidDepthM)) {
                 continue;
             }
             const Eigen::Vector3d n = R_ij * nj_f.cast<double>();

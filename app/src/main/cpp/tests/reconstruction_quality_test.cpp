@@ -634,5 +634,223 @@ TEST(ReconstructionQualityTest, TsdfColorWeightIsolationAndDecimationQuality) {
     EXPECT_NEAR(col.z(), 0.0f, 0.02f);
 }
 
+TEST(ReconstructionQualityTest, ExtendedDepthRangeAndDeadzoneCarvingPreserveConfirmedMidRangeSurface) {
+    constexpr int kW = 96;
+    constexpr int kH = 96;
+    const Intrinsics K{120.0f, 120.0f, 48.0f, 48.0f, kW, kH};
+
+    TsdfVolumeManager tsdf(/*voxel_length=*/0.008f, /*sdf_trunc=*/0.032f);
+    tsdf.SetRoiBoundingBox(-1.2f, -1.2f, 0.2f, 1.2f, 1.2f, 2.3f);
+    tsdf.SetMultiViewConsistencyEnabled(false);
+
+    // 1. Confirmed mid-range surface at z = 1.85 m (> old 1.50 m cutoff), followed by +3% jitter (+5.5 cm)
+    std::vector<float> depth_185(kW * kH, 1.85f);
+    std::vector<uint8_t> rgb(kW * kH * 3, 200);
+    tsdf.IntegrateKeyframe(rgb.data(), depth_185.data(), kW, kH, K, Eigen::Matrix4f::Identity());
+
+    float tsdf_val = 0.0f, weight_val = 0.0f;
+    ASSERT_TRUE(tsdf.QueryTsdfAtWorldPoint(Eigen::Vector3f(0.0f, 0.0f, 1.85f), tsdf_val, weight_val));
+    EXPECT_GT(weight_val, 0.2f);
+
+    std::vector<float> depth_jitter(kW * kH, 1.905f);  // +3% behind (inside dead-zone 0.04 * 1.85 = 7.4 cm)
+    tsdf.IntegrateKeyframe(rgb.data(), depth_jitter.data(), kW, kH, K, Eigen::Matrix4f::Identity());
+    tsdf.IntegrateKeyframe(rgb.data(), depth_jitter.data(), kW, kH, K, Eigen::Matrix4f::Identity());
+
+    auto mesh = tsdf.ExtractPostProcessedMesh(50000);
+    ASSERT_NE(mesh, nullptr);
+    ASSERT_GT(mesh->vertices_.size(), 20u);
+
+    // 2. True 30 cm foreground floater at z = 1.20 m IS carved away by background at z = 1.85 m
+    TsdfVolumeManager carve_tsdf(/*voxel_length=*/0.008f, /*sdf_trunc=*/0.032f);
+    carve_tsdf.SetRoiBoundingBox(-0.6f, -0.6f, 0.2f, 0.6f, 0.6f, 2.3f);
+    carve_tsdf.SetMultiViewConsistencyEnabled(false);
+
+    std::vector<float> depth_floater = depth_185;
+    for (int y = 32; y < 64; ++y) {
+        for (int x = 32; x < 64; ++x) {
+            depth_floater[static_cast<size_t>(y * kW + x)] = 1.20f;
+        }
+    }
+    carve_tsdf.IntegrateKeyframe(rgb.data(), depth_floater.data(), kW, kH, K, Eigen::Matrix4f::Identity());
+    carve_tsdf.IntegrateKeyframe(rgb.data(), depth_185.data(), kW, kH, K, Eigen::Matrix4f::Identity());
+    carve_tsdf.IntegrateKeyframe(rgb.data(), depth_185.data(), kW, kH, K, Eigen::Matrix4f::Identity());
+
+    auto carve_mesh = carve_tsdf.ExtractPostProcessedMesh(50000);
+    ASSERT_NE(carve_mesh, nullptr);
+    ASSERT_GT(carve_mesh->vertices_.size(), 20u);
+    for (const auto& v : carve_mesh->vertices_) {
+        EXPECT_GT(v.z(), 1.55) << "Genuine foreground floater at 1.20 m must still be carved";
+    }
+}
+
+TEST(ReconstructionQualityTest, LowReliefAlignerPreventsSlopeCollapseAndDownweightsDisparityEdges) {
+    constexpr int kW = 64;
+    constexpr int kH = 64;
+    const Intrinsics K{80.0f, 80.0f, 32.0f, 32.0f, kW, kH};
+
+    // Frame 0: wide disparity range establishing true scale s_true = 0.20, t_true = 0.30
+    MetricDepthAligner aligner;
+    std::vector<Correspondence> kf0;
+    for (int i = 0; i < 40; ++i) {
+        const float d_pred = 1.0f + 0.15f * static_cast<float>(i);
+        kf0.push_back({d_pred, 0.20f * d_pred + 0.30f, 0.9f});
+    }
+    const auto r0 = aligner.SolveScaleAndShift(kf0);
+    ASSERT_TRUE(r0.valid);
+    EXPECT_NEAR(r0.scale, 0.20f, 1e-3f);
+
+    // Frame 1: narrow low-relief disparity band (rel_spread < 0.05) with noisy slope perturbation
+    std::vector<Correspondence> kf1;
+    for (int i = 0; i < 20; ++i) {
+        const float d_pred = 3.0f + 0.02f * static_cast<float>(i);
+        const float noise = (i % 2 == 0) ? 0.03f : -0.03f;
+        kf1.push_back({d_pred, 0.20f * d_pred + 0.30f + noise, 0.8f});
+    }
+    const auto r1 = aligner.SolveScaleAndShift(kf1);
+    ASSERT_TRUE(r1.valid);
+    EXPECT_NEAR(r1.scale, 0.20f, 0.20f * 0.08f);
+
+    // Verify BuildCorrespondences downweights points on steep disparity edges
+    std::vector<float> disp(kW * kH, 2.0f);
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 32; x < kW; ++x) {
+            disp[static_cast<size_t>(y * kW + x)] = 6.0f;
+        }
+    }
+    std::vector<Eigen::Vector4f> pts = {
+        {0.0f, 0.0f, 1.0f, 0.9f},     // u = 32 (right on steep step edge)
+        {-0.20f, 0.0f, 1.0f, 0.9f},   // u = 16 (smooth interior)
+    };
+    const auto corrs = MetricDepthAligner::BuildCorrespondences(
+        disp.data(), kW, kH, K, Eigen::Matrix4f::Identity(), pts);
+    ASSERT_EQ(corrs.size(), 2u);
+    EXPECT_LT(corrs[0].weight, 0.10f);
+    EXPECT_NEAR(corrs[1].weight, 0.90f, 1e-4f);
+}
+
+TEST(ReconstructionQualityTest, SlopeAwareConsistencyPreservesSlantedPianoLidSurface) {
+    constexpr int kW = 128;
+    constexpr int kH = 96;
+    const Intrinsics K{120.0f, 120.0f, 64.0f, 48.0f, kW, kH};
+
+    // Slanted ~45 deg plane: z_w(x_w) = 1.20 + 0.95 * x_w
+    auto render_slanted = [&](float cam_x, float outlier_patch_scale) {
+        std::vector<float> depth(kW * kH, 0.0f);
+        for (int v = 0; v < kH; ++v) {
+            for (int u = 0; u < kW; ++u) {
+                const float rx = (static_cast<float>(u) - K.cx) / K.fx;
+                const float denom = 1.0f - 0.95f * rx;
+                if (denom > 0.15f) {
+                    const float z = (1.20f + 0.95f * cam_x) / denom;
+                    if (z >= 0.25f && z <= 2.30f) {
+                        depth[static_cast<size_t>(v * kW + u)] = z;
+                    }
+                }
+            }
+        }
+        if (outlier_patch_scale != 1.0f) {
+            for (int v = 40; v < 52; ++v) {
+                for (int u = 58; u < 70; ++u) {
+                    depth[static_cast<size_t>(v * kW + u)] *= outlier_patch_scale;
+                }
+            }
+        }
+        return depth;
+    };
+
+    MetricKeyframe ref;
+    ref.T_wc = Eigen::Matrix4f::Identity();
+    ref.depth_intrinsics = K;
+    ref.metric_depth_m = render_slanted(0.0f, 1.0f);
+    std::deque<MetricKeyframe> window{ref};
+
+    Eigen::Matrix4f T_wc_cur = Eigen::Matrix4f::Identity();
+    T_wc_cur(0, 3) = 0.06f;
+    std::vector<float> cur = render_slanted(0.06f, 0.80f);  // 20% foreground outlier patch
+
+    TsdfVolumeManager manager;
+    const Eigen::AlignedBox3f roi(Eigen::Vector3f(-2.0f, -2.0f, 0.1f), Eigen::Vector3f(2.0f, 2.0f, 2.4f));
+    std::vector<float> filtered(cur.size(), 0.0f);
+    size_t rejected = 0, accepted = 0;
+    manager.PrepareFilteredDepthBuffer(
+        cur.data(), kW, kH, K, T_wc_cur, roi, window,
+        true, TsdfVolumeManager::kDefaultMaxRelativeDepthDiff,
+        filtered.data(), &rejected, &accepted);
+
+    size_t clean_total = 0, clean_kept = 0, outlier_kept = 0;
+    for (int v = 0; v < kH; ++v) {
+        for (int u = 0; u < kW; ++u) {
+            const size_t idx = static_cast<size_t>(v * kW + u);
+            if (cur[idx] <= 0.0f) continue;
+            const bool in_patch = (v >= 40 && v < 52 && u >= 58 && u < 70);
+            if (in_patch) {
+                if (filtered[idx] > 0.0f) ++outlier_kept;
+            } else {
+                ++clean_total;
+                if (filtered[idx] > 0.0f) ++clean_kept;
+            }
+        }
+    }
+    ASSERT_GT(clean_total, 2000u);
+    EXPECT_GT(clean_kept, clean_total * 95 / 100);
+    EXPECT_EQ(outlier_kept, 0u);
+}
+
+TEST(ReconstructionQualityTest, SharpnessGateAdaptsFromHighContrastToSmoothTextureWithoutStalling) {
+    ArCoreTracker tracker;
+    LockFreeRingBuffer<KeyframePacket, 4> queue;
+    constexpr int kW = 128;
+    constexpr int kH = 96;
+    const auto pts = CreateMockPointCloud(35, 1.5f);
+
+    std::vector<uint8_t> y_high(kW * kH, 0);
+    std::vector<uint8_t> y_smooth_crisp(kW * kH, 0);
+    std::vector<uint8_t> y_blur(kW * kH, 128);
+    std::vector<uint8_t> uv_neutral((kW / 2) * (kH / 2), 128);
+    for (int r = 0; r < kH; ++r) {
+        for (int c = 0; c < kW; ++c) {
+            // High-contrast fine checkerboard (S > 8000)
+            y_high[static_cast<size_t>(r * kW + c)] = (((r / 2) + (c / 2)) % 2 == 0) ? 230 : 25;
+            // Crisp medium-contrast smooth pattern (S ~ 200..400, > kGuaranteedCrispSharpness)
+            y_smooth_crisp[static_cast<size_t>(r * kW + c)] =
+                static_cast<uint8_t>(128 + (((r / 4) + (c / 4)) % 2 == 0 ? 12 : -12));
+            // Severe motion blur (S ~ 36, < kGuaranteedCrispSharpness)
+            y_blur[static_cast<size_t>(r * kW + c)] =
+                static_cast<uint8_t>(128 + (((r / 4) % 2 == 0) ? 3 : -3));
+        }
+    }
+
+    auto make_frame = [&](uint64_t id, int64_t ts_ns, float x_m, const uint8_t* y_ptr) {
+        MockArFrameInput f;
+        f.frame_id = id;
+        f.timestamp_ns = ts_ns;
+        f.tracking_state = AR_TRACKING_STATE_TRACKING;
+        f.T_wc_gl = Eigen::Matrix4f::Identity();
+        f.T_wc_gl(0, 3) = x_m;
+        f.cpu_intrinsics = {150.0f, 150.0f, 64.0f, 48.0f, kW, kH};
+        f.y_ptr = y_ptr;
+        f.u_ptr = uv_neutral.data();
+        f.v_ptr = uv_neutral.data();
+        f.y_row_stride = kW;
+        f.uv_row_stride = kW / 2;
+        f.uv_pixel_stride = 1;
+        f.world_pts = pts;
+        return f;
+    };
+
+    ASSERT_TRUE(tracker.ProcessMockFrame(make_frame(0, 1'000'000'000LL, 0.00f, y_high.data()), queue));
+    const float initial_baseline = tracker.GetRunningSharpnessBaseline();
+
+    // Steady walking speed (0.35 m/s) around smooth matte side must NOT stall
+    EXPECT_TRUE(tracker.ProcessMockFrame(make_frame(1, 1'200'000'000LL, 0.07f, y_smooth_crisp.data()), queue));
+    EXPECT_TRUE(tracker.ProcessMockFrame(make_frame(2, 1'400'000'000LL, 0.14f, y_smooth_crisp.data()), queue));
+    EXPECT_EQ(tracker.GetAcceptedKeyframeCount(), 3u);
+    EXPECT_LT(tracker.GetRunningSharpnessBaseline(), initial_baseline);
+
+    // Genuine motion blur during fast motion must still be rejected
+    EXPECT_FALSE(tracker.ProcessMockFrame(make_frame(3, 1'600'000'000LL, 0.21f, y_blur.data()), queue));
+    EXPECT_EQ(tracker.GetAcceptedKeyframeCount(), 3u);
+}
+
 }  // namespace
 }  // namespace pocketscan

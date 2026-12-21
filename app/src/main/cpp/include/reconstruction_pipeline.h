@@ -103,7 +103,7 @@ struct PipelineConfig {
 class ReconstructionPipeline {
 public:
     static constexpr size_t kQueueCapacity = 4;
-    static constexpr size_t kMaxCachedKeyframesForReintegration = 80;
+    static constexpr size_t kMaxCachedKeyframesForReintegration = 240;
     static constexpr size_t kPreviewMeshMaxTriangles = 50000;
     static constexpr int kPreviewMeshKeyframeInterval = 2;
     static constexpr int64_t kPreviewMeshMinIntervalMs = 1000;
@@ -275,6 +275,10 @@ public:
     bool IsMeshPreviewEnabled() const noexcept {
         return mesh_preview_enabled_.load(std::memory_order_relaxed);
     }
+    void SetCaptureEnabled(bool enabled) noexcept;
+    bool IsCaptureEnabled() const noexcept {
+        return capture_enabled_.load(std::memory_order_acquire);
+    }
     uint64_t GetPreviewMeshVersion() const noexcept {
         return preview_mesh_version_.load(std::memory_order_acquire);
     }
@@ -344,6 +348,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> pausing_workers_{false};
+    std::atomic<bool> capture_enabled_{true};
     std::atomic<bool> depth_in_flight_{false};
     std::atomic<bool> tsdf_in_flight_{false};
 

@@ -86,6 +86,14 @@ public:
     void Reset();
 
     /**
+     * Configures the valid anchor depth range and maximum recovered depth for
+     * large-object or room-scale scans without altering static small-object defaults.
+     */
+    void SetMaxDepthRangeM(float max_valid_depth_m, float max_recovered_depth_m = 0.0f);
+    float GetMaxValidDepthM() const noexcept { return max_valid_depth_m_; }
+    float GetMaxRecoveredDepthM() const noexcept { return max_recovered_depth_m_; }
+
+    /**
      * Bilinearly samples a single-channel float image at subpixel coordinates (u, v).
      */
     static float BilinearSample(
@@ -109,7 +117,8 @@ public:
         const uint16_t* raw_depth_mm = nullptr,
         const uint8_t* raw_depth_conf = nullptr,
         int raw_depth_w = 0,
-        int raw_depth_h = 0);
+        int raw_depth_h = 0,
+        float max_valid_depth_m = kMaxValidDepthM);
 
     /**
      * Solves for optimal scale (s) and shift (t) from a correspondence set using
@@ -128,7 +137,8 @@ public:
         int height,
         float scale,
         float shift,
-        float* out_metric_depth);
+        float* out_metric_depth,
+        float max_recovered_depth_m = kMaxRecoveredDepthM);
 
     /**
      * Computes 3x3 Sobel depth gradients (grad_u Z, grad_v Z) and masks pixels
@@ -172,7 +182,8 @@ public:
         float scale,
         float shift,
         float* out_metric_depth,
-        const uint8_t* guide_rgb = nullptr);
+        const uint8_t* guide_rgb = nullptr,
+        float max_recovered_depth_m = kMaxRecoveredDepthM);
 
     /**
      * Full Step 3 pipeline matching DESIGN.md Section 3.3.4:
@@ -193,7 +204,8 @@ public:
         const uint16_t* raw_depth_mm = nullptr,
         const uint8_t* raw_depth_conf = nullptr,
         int raw_depth_w = 0,
-        int raw_depth_h = 0);
+        int raw_depth_h = 0,
+        float max_valid_depth_m = kMaxValidDepthM);
 
     /**
      * Aligns a KeyframePacket + predicted disparity map into a complete
@@ -228,6 +240,9 @@ private:
         bool has_prior,
         float prior_s,
         float prior_t);
+
+    float max_valid_depth_m_ = kMaxValidDepthM;
+    float max_recovered_depth_m_ = kMaxRecoveredDepthM;
 
     bool has_prior_ = false;
     float prev_s_ = 1.0f;

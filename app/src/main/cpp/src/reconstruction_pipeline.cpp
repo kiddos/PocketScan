@@ -191,6 +191,7 @@ bool ReconstructionPipeline::Init(const PipelineConfig& config) {
         latest_depth_h_ = 0;
     }
 
+    capture_enabled_.store(true, std::memory_order_release);
     pausing_workers_.store(false, std::memory_order_release);
     depth_in_flight_.store(false, std::memory_order_release);
     tsdf_in_flight_.store(false, std::memory_order_release);
@@ -311,6 +312,7 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
     ClearPreviewMesh();
 
     // 5. Unpause workers
+    capture_enabled_.store(true, std::memory_order_release);
     pausing_workers_.store(false, std::memory_order_seq_cst);
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();
@@ -330,6 +332,7 @@ void ReconstructionPipeline::ClearCachedKeyframes() {
 
 void ReconstructionPipeline::Shutdown() {
     running_.store(false, std::memory_order_release);
+    capture_enabled_.store(true, std::memory_order_release);
     pausing_workers_.store(false, std::memory_order_release);
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();
@@ -386,6 +389,23 @@ void ReconstructionPipeline::SetRoiBoundingBox(
 void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_box_world) {
     arcore_tracker_.SetRoiBoundingBox(roi_box_world);
     tsdf_manager_.SetRoiBoundingBox(roi_box_world);
+    if (!roi_box_world.isEmpty()) {
+        const float roi_diag = roi_box_world.sizes().norm();
+        if (roi_diag > 2.60f) {
+            const float max_valid = std::clamp(roi_diag * 0.80f, 2.50f, 4.50f);
+            tsdf_manager_.SetMaxIntegrationDepthM(max_valid);
+            metric_aligner_.SetMaxDepthRangeM(max_valid, max_valid + 0.60f);
+            pose_graph_optimizer_.SetMaxLoopTranslationM(
+                std::clamp(roi_diag * 0.18f, PoseGraphOptimizer::kDefaultMaxLoopTranslationM, 0.90f));
+        } else {
+            tsdf_manager_.SetMaxIntegrationDepthM(TsdfVolumeManager::kMaxIntegrationDepthM);
+            metric_aligner_.SetMaxDepthRangeM(
+                MetricDepthAligner::kMaxValidDepthM,
+                MetricDepthAligner::kMaxRecoveredDepthM);
+            pose_graph_optimizer_.SetMaxLoopTranslationM(
+                PoseGraphOptimizer::kDefaultMaxLoopTranslationM);
+        }
+    }
 }
 
 void ReconstructionPipeline::SetTargetDepthResolution(int width, int height) {
@@ -403,7 +423,9 @@ BaConfig ReconstructionPipeline::GetBaConfig() const {
 
 ScanProgress ReconstructionPipeline::OnDrawFrame(uint32_t camera_texture_id) {
     bool captured = arcore_tracker_.UpdateAndCaptureKeyframe(
-        camera_texture_id, capture_to_depth_queue_);
+        camera_texture_id,
+        capture_to_depth_queue_,
+        capture_enabled_.load(std::memory_order_acquire));
     tracking_state_.store(
         static_cast<int>(arcore_tracker_.GetTrackingState()),
         std::memory_order_relaxed);
@@ -419,7 +441,10 @@ ScanProgress ReconstructionPipeline::OnDrawFrame(uint32_t camera_texture_id) {
 
 ScanProgress ReconstructionPipeline::ProcessMockFrame(const MockArFrameInput& mock_frame) {
     const bool captured = arcore_tracker_.ProcessMockFrame(
-        mock_frame, capture_to_depth_queue_);
+        mock_frame,
+        capture_to_depth_queue_,
+        nullptr,
+        capture_enabled_.load(std::memory_order_acquire));
     tracking_state_.store(
         static_cast<int>(arcore_tracker_.GetTrackingState()),
         std::memory_order_relaxed);
@@ -528,6 +553,7 @@ void ReconstructionPipeline::ResetVolume() {
     }
     ClearPreviewMesh();
 
+    capture_enabled_.store(true, std::memory_order_release);
     pausing_workers_.store(false, std::memory_order_seq_cst);
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();
@@ -537,6 +563,10 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
     const std::string& output_glb_path,
     const std::string& output_obj_path,
     size_t max_triangles) {
+    // Stop capturing new keyframes while draining in-flight keyframes and reconstructing.
+    const bool prev_capture_enabled =
+        capture_enabled_.exchange(false, std::memory_order_seq_cst);
+
     // Drain all currently queued & in-flight keyframes cleanly first
     FlushInFlightQueues();
 
@@ -599,6 +629,7 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
     summary.error_message = res.error_message;
 
     pausing_workers_.store(false, std::memory_order_seq_cst);
+    capture_enabled_.store(prev_capture_enabled, std::memory_order_release);
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();
     return summary;
@@ -700,6 +731,10 @@ void ReconstructionPipeline::SetMeshPreviewEnabled(bool enabled) noexcept {
         last_preview_keyframe_count_ = 0;
         last_preview_extract_time_ = {};
     }
+}
+
+void ReconstructionPipeline::SetCaptureEnabled(bool enabled) noexcept {
+    capture_enabled_.store(enabled, std::memory_order_release);
 }
 
 bool ReconstructionPipeline::CopyPreviewMesh(PreviewMeshSnapshot& out_snapshot) const {

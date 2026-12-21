@@ -78,6 +78,7 @@ public:
     static constexpr float kMinTranslationDeltaMeters = 0.05f;
     static constexpr float kMinRotationDeltaRad = 10.0f * 3.14159265358979323846f / 180.0f;
     static constexpr float kMinTexturedSharpnessBaseline = 25.0f;
+    static constexpr float kGuaranteedCrispSharpness = 110.0f;
     static constexpr float kSevereBlurSharpnessRatio = 0.18f;
     static constexpr float kMotionBlurSharpnessRatio = 0.38f;
     static constexpr float kMotionBlurLinearVelocityThresholdMps = 0.08f;
@@ -133,7 +134,8 @@ public:
      */
     bool UpdateAndCaptureKeyframe(
         uint32_t camera_texture_id,
-        LockFreeRingBuffer<KeyframePacket, 4>& out_queue);
+        LockFreeRingBuffer<KeyframePacket, 4>& out_queue,
+        bool capture_enabled = true);
 
     /**
      * Processes a mock ARCore frame through the exact same coordinate conversion,
@@ -145,7 +147,8 @@ public:
     bool ProcessMockFrame(
         const MockArFrameInput& mock_frame,
         LockFreeRingBuffer<KeyframePacket, 4>& out_queue,
-        KeyframePacket* out_captured_packet = nullptr);
+        KeyframePacket* out_captured_packet = nullptr,
+        bool capture_enabled = true);
 
     /**
      * Converts a 4x4 Camera-to-World pose from ARCore OpenGL convention

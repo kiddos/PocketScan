@@ -129,6 +129,16 @@ float TsdfVolumeManager::GetMaxRelativeDepthDiff() const {
     return max_rel_depth_diff_;
 }
 
+void TsdfVolumeManager::SetMaxIntegrationDepthM(float max_depth_m) {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    max_integration_depth_m_ = std::clamp(max_depth_m, kMinIntegrationDepthM + 0.10f, 5.0f);
+}
+
+float TsdfVolumeManager::GetMaxIntegrationDepthM() const {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    return max_integration_depth_m_;
+}
+
 float TsdfVolumeManager::SampleReferenceDepth(
     const float* depth_map,
     int width,
@@ -248,8 +258,8 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
             const int idx = v * width + u;
             const float z = in_metric_depth[idx];
 
-            // 1. Valid depth range filter: z in [0.10 m, 1.50 m]
-            if (!std::isfinite(z) || z < kMinIntegrationDepthM || z > kMaxIntegrationDepthM) {
+            // 1. Valid depth range filter: z in [0.10 m, max_integration_depth_m_]
+            if (!std::isfinite(z) || z < kMinIntegrationDepthM || z > max_integration_depth_m_) {
                 out_filtered_depth[idx] = 0.0f;
                 continue;
             }
@@ -290,14 +300,36 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
                     continue;
                 }
 
-                const float rel_diff = (z_proj - d_ref) / d_ref;
-                if (rel_diff < -max_rel_depth_diff) {
+                // Slope-aware 1-px neighborhood interval (continuous surface guard <= 12%
+                // so occlusion cliffs do not widen the interval on silhouettes).
+                float d_ref_min = d_ref;
+                float d_ref_max = d_ref;
+                const int uc = static_cast<int>(std::lround(u_ref));
+                const int vc = static_cast<int>(std::lround(v_ref));
+                const int v_lo = std::max(0, vc - 1);
+                const int v_hi = std::min(ref.K.height - 1, vc + 1);
+                const int u_lo = std::max(0, uc - 1);
+                const int u_hi = std::min(ref.K.width - 1, uc + 1);
+                const float cont_tol = 0.12f * d_ref;
+                for (int nv = v_lo; nv <= v_hi; ++nv) {
+                    for (int nu = u_lo; nu <= u_hi; ++nu) {
+                        const float d_nb = ref.depth_ptr[nv * ref.K.width + nu];
+                        if (d_nb > 0.05f && std::abs(d_nb - d_ref) <= cont_tol) {
+                            d_ref_min = std::min(d_ref_min, d_nb);
+                            d_ref_max = std::max(d_ref_max, d_nb);
+                        }
+                    }
+                }
+
+                const float rel_diff_min = (z_proj - d_ref_min) / d_ref_min;
+                if (rel_diff_min < -max_rel_depth_diff) {
                     // X_w lies in front of the surface the reference camera observed:
                     // a free-space violation, which occlusion cannot explain.
                     is_consistent = false;
                     break;
                 }
-                if (rel_diff > max_rel_depth_diff) {
+                const float rel_diff_max = (z_proj - d_ref_max) / d_ref_max;
+                if (rel_diff_max > max_rel_depth_diff) {
                     // X_w lies behind the reference surface. That is either a depth
                     // error or a surface that was simply occluded in the reference view
                     // (e.g. table revealed past an object's silhouette while orbiting).
@@ -389,7 +421,7 @@ void TsdfVolumeManager::IntegrateKeyframe(
         color_img,
         depth_img,
         /*depth_scale=*/1.0,
-        /*depth_trunc=*/static_cast<double>(kMaxIntegrationDepthM),
+        /*depth_trunc=*/static_cast<double>(max_integration_depth_m_),
         /*convert_rgb_to_intensity=*/false);
 
     open3d::camera::PinholeCameraIntrinsic intrinsic(
@@ -490,8 +522,10 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
 
     if (!cluster_n_triangles.empty()) {
         const size_t max_tri = *std::max_element(cluster_n_triangles.begin(), cluster_n_triangles.end());
-        // Remove tiny floating debris (< 10% of largest cluster AND < 150 triangles)
-        const size_t min_cluster_triangles = std::max<size_t>(50, max_tri / 10);
+        // Remove tiny floating debris while preserving real multi-thousand-triangle sub-structures
+        // (e.g. piano bench) on large 150k+ triangle meshes.
+        const size_t min_cluster_triangles =
+            std::min<size_t>(2500, std::max<size_t>(50, max_tri / 10));
 
         std::vector<size_t> triangles_to_remove;
         for (size_t i = 0; i < cluster_indices.size(); ++i) {

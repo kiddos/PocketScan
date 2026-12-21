@@ -120,6 +120,23 @@ public:
     static constexpr float kDefaultMaxLoopAngleDeg = 35.0f;
     static constexpr float kDefaultMinCovisibilityRatio = 0.30f;
 
+    static constexpr float kMinValidDepthM = 0.10f;
+    static constexpr float kMaxValidDepthM = 4.50f;
+    static constexpr float kMaxRecoveredDepthM = 5.00f;
+    static constexpr double kMinInvDepthM = 0.18;
+    static constexpr float kMinIcpDepthM = 0.08f;
+    static constexpr float kMinAffineScale = 0.4f;
+    static constexpr float kSurfaceDepthGateMinM = 0.15f;
+    static constexpr float kSurfaceDepthGateRel = 0.08f;
+    static constexpr double kSurfaceDepthWeightRefM = 0.85;
+    static constexpr float kLoopSurfaceMaxAngleDeg = 45.0f;
+    static constexpr float kLoopSurfaceMinCovisibility = 0.38f;
+    static constexpr size_t kLoopSurfaceMinAnchors = 12;
+    static constexpr float kCloudBinTolMinM = 0.04f;
+    static constexpr float kCloudBinTolRel = 0.025f;
+    static constexpr float kCloudNormalStepTolMinM = 0.05f;
+    static constexpr float kCloudNormalStepTolRel = 0.035f;
+
     PoseGraphOptimizer() = default;
     ~PoseGraphOptimizer() = default;
 
@@ -131,7 +148,7 @@ public:
     /**
      * Computes the covisibility ratio in [0, 1] between two keyframe nodes:
      * fraction of node_a's 3D landmarks that project inside node_b's frustum
-     * with positive depth z_c in [0.10 m, 2.50 m] (combined with frustum ray
+     * with positive depth z_c in [0.10 m, 4.50 m] (combined with frustum ray
      * convergence if landmarks are sparse).
      */
     static float ComputeCovisibilityRatio(
