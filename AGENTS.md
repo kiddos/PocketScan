@@ -1,0 +1,175 @@
+# PocketScan — Repository Guide for Coding Agents
+
+PocketScan is an on-device Android 3D reconstruction app (Kotlin UI + C++20 native pipeline) combining ARCore VIO tracking, LiteRT monocular depth estimation, sparse-to-dense metric depth alignment, g2o pose-graph / bundle adjustment optimization, and Open3D `ScalableTSDFVolume` volumetric fusion.
+
+---
+
+## 1. Architecture & Dataflow
+
+The native pipeline (`ReconstructionPipeline`) runs across three threads connected by bounded lock-free SPSC ring buffers (`LockFreeRingBuffer`, capacity = 4, drop-oldest):
+
+1. **GL / AR Thread (`OnDrawFrame`)**:
+   - `ArCoreTracker` steps the ARCore C session, converts OpenGL poses (`+X` right, `+Y` up, `-Z` forward) to CV convention (`+X` right, `+Y` down, `+Z` forward) via `ConvertGlPoseToCvPose`, applies anchor relocalization on tracking resume, and runs the 3-stage keyframe gatekeeper (`KeyframeGatekeeperConfig`: tracking + feature count, angular/linear velocity + adaptive Laplacian sharpness blur gate, and SE(3) translation/rotation baseline).
+   - Converts `YUV_420_888` → `RGB888` (`image_preprocess_neon`) and pushes a `KeyframePacket` into `capture_to_depth_queue_`.
+2. **Depth Worker Thread (`depth_worker_`)**:
+   - Letterboxes RGB (`ResizeRgbLetterboxFloatNeon`) with neutral ImageNet-mean padding (`[0.485, 0.456, 0.406]` for models with built-in ImageNet norm, `[0, 0, 0]` otherwise).
+   - Runs LiteRT C API inference (`DepthEstimator`, XNNPACK 4-thread CPU) to predict relative disparity (or multi-output pointmap/mask/scale for `MoGe-2-LiteRT`) and unletterboxes to aspect-preserving target resolution.
+   - Runs `MetricDepthAligner` (`MetricDepthAlignerConfig`): projects sparse ARCore 3D world points (+ optional raw depth anchors), downweights disparity-edge anchors, solves 2-point RANSAC + 5-iteration standardized Huber IRLS for `(scale, shift)` with temporal regularization, applies regularized planar inverse-depth tilt `(tilt_u, tilt_v)`, masks silhouettes via 3×3 Sobel + 1-px ramp trim, and smooths interior surfaces with a 5×5 joint bilateral filter.
+   - Pushes `MetricKeyframe` into `depth_to_tsdf_queue_`.
+3. **TSDF & Optimization Worker Thread (`tsdf_worker_`)**:
+   - Registers the keyframe in `PoseGraphOptimizer` (`BaConfig`), runs sliding-window g2o joint BA every `sliding_window_interval` keyframes, and feeds updated pose/affine state back to `MetricDepthAligner::UpdateReferenceKeyframePose`.
+   - Integrates into `TsdfVolumeManager` (`ScalableTSDFVolume`) after depth-range clipping, optional ROI clipping, and slope-aware multi-view geometric consistency filtering against the last `M = 2` keyframes.
+   - Periodically extracts a decimated live preview mesh (`PreviewMeshSnapshot`) for the AR overlay.
+4. **Final Export (`ExtractAndExportMesh`)**:
+   - Flushes queues, runs export-time global g2o BA + projective ICP loop closures, and re-integrates all cached keyframes (`kMaxCachedKeyframesForReintegration = 240`, skipped if any keyframes were uncached) when pose or scale corrections exceed threshold.
+   - Runs Marching Cubes and 4-stage post-processing (`TsdfPostProcessConfig`: topology cleanup, floating-island removal, Taubin smoothing, quadric decimation) and exports `.glb` + `.obj`.
+
+---
+
+## 2. Repository Layout
+
+- `app/src/main/cpp/` — Native C++20 reconstruction pipeline, host tools, and unit tests:
+  - `include/` & `src/`:
+    - `arcore_tracker.{h,cpp}` — ARCore capture, pose conversion, relocalization, `KeyframeGatekeeperConfig`.
+    - `image_preprocess_neon.{h,cpp}` — YUV420→RGB888, bilinear resize, letterbox + normalization.
+    - `depth_estimator.{h,cpp}` — LiteRT C API inference, built-in norm detection, `MoGe-2` multi-output decoding.
+    - `metric_depth_aligner.{h,cpp}` — Sparse/raw-depth correspondence builder, RANSAC + Huber IRLS, planar tilt, Sobel masking, bilateral filter, `MetricDepthAlignerConfig`.
+    - `pose_graph_optimizer.{h,cpp}` — g2o sliding-window & global BA (`BaConfig`), degeneracy-aware projective ICP, loop closures.
+    - `tsdf_volume_manager.{h,cpp}` — Multi-view consistency filter, ROI/depth clipping, `ScalableTSDFVolume`, `TsdfPostProcessConfig`, `.glb`/`.obj` export.
+    - `reconstruction_pipeline.{h,cpp}` — Multi-threaded orchestrator, preview mesh clustering, config forwarding.
+    - `scan_config.h` — Shared presets, model paths, ROI wireframe & depth heatmap helpers.
+    - `jni_bridge.{h,cpp}` — JNI bindings to `NativeReconstructionEngine.kt`.
+  - `third_party/open3d/` — Mobile Open3D `ScalableTSDFVolume` & Marching Cubes (`open3d_mobile.cpp`).
+  - `tools/pipeline_runner.cpp` — Unified parameterized host runner (`pocketscan_pipeline_runner`).
+  - `tests/` — GoogleTest native test suite (82 tests across 8 test executables).
+- `app/src/main/java/app/kiddos/pocketscan/` — Android UI & engine bridge:
+  - `engine/NativeReconstructionEngine.kt`, `engine/ScanConfig.kt` — JNI wrapper, `VoxelQualityPreset`, `DepthModelType`, `BaSettings`.
+  - `ui/scanner/ArScanFragment.kt`, `ui/scanner/ScanOverlayRenderer.kt` — Live AR capture UI, Max Depth slider, live preview mesh overlay.
+  - `ui/viewer/ModelViewerFragment.kt`, `ui/viewer/GlbGeometryExtractor.kt` — Post-scan 3D GLB viewer.
+- `app/src/main/assets/models/` — Bundled `.tflite` models (gitignored).
+- `scripts/benchmark/` — Tracked host benchmark, evaluation, and visualization suite:
+  - `run_all_datasets.py` — End-to-end orchestrator across `phone`, `piano`, `table2`, `table_scene`.
+  - `run_tflite_batch.py` — Batch LiteRT (`ai_edge_litert`) inference over dumped keyframe tensors.
+  - `eval_dataset_result.py` — Quantitative metrics vs. `sfm_points_metric.npy` + multi-view mesh, depth, and timeline renders.
+  - `sfm/` — COLMAP SfM ground-truth generators (`run_phone_sfm.py`, `run_piano_sfm.py`, `run_table2_sfm.py`, `run_table_scene_sfm.py`).
+- `scripts/export_distill_any_depth.py` — HF → NHWC FP16 LiteRT exporter for Distill-Any-Depth Small.
+- `pyproject.toml` — Python dependencies for benchmark, evaluation, SfM, and optional `export` extra.
+- `data/`, `build-host/`, `test-result/`, `.venv/` — Local datasets, host build artifacts, evaluation outputs, and virtualenvs (all gitignored).
+
+---
+
+## 3. Supported Depth Models (`DepthModelType`)
+
+| Model | Asset Path | Input | Notes |
+| :--- | :--- | :---: | :--- |
+| `DEPTH_ANYTHING_V2_SMALL_336` | `models/depth_anything_v2_small_336_fp16.tflite` | 336×336 | App default; balanced speed/detail, built-in ImageNet norm |
+| `DEPTH_ANYTHING_V2_SMALL` | `models/depth_anything_v2_small_fp16.tflite` | 518×518 | Highest detail DA2; built-in ImageNet norm |
+| `DEPTH_ANYTHING_V2_SMALL_252` | `models/depth_anything_v2_small_252_fp16.tflite` | 252×252 | Fast DA2 variant |
+| `DISTILL_ANY_DEPTH_SMALL_336` | `models/distill_any_depth_small_336_fp16.tflite` | 336×336 | NHWC FP16 with baked-in ImageNet norm |
+| `MOGE_2_VITS` | `models/moge_2_vits_normal.tflite` | multi-out | Outputs 3D points + normals + mask + scale (`IsMogeMultiOutput()`) |
+| `MIDAS_V21_SMALL` | `models/midas_v21_small_256_fp16.tflite` | 256×256 | Ultra-fast fallback; built-in ImageNet norm |
+| `ARCORE_HARDWARE_DEPTH` | `arcore_hardware_depth` | hardware | Uses ARCore dense depth when supported, else falls back |
+
+---
+
+## 4. Build & Test Commands
+
+### Host C++ Build & Unit Tests (Required on every C++ change)
+```bash
+cmake -S app/src/main/cpp -B build-host
+cmake --build build-host -j
+ctest --test-dir build-host --output-on-failure
+```
+Builds all 8 GoogleTest binaries (`82` tests) **and** `build-host/pocketscan_pipeline_runner` (`POCKETSCAN_BUILD_TOOLS=ON`).
+
+### Python Benchmark Environment
+```bash
+uv sync
+```
+(Or use `build-host/.venv/bin/python` if already provisioned.)
+
+### Android Build & JVM Tests (Required when modifying Kotlin, JNI, Gradle, or Android resources)
+```bash
+./gradlew testDebugUnitTest assembleDebug
+```
+
+---
+
+## 5. Mandatory Benchmark & Quality Verification Gate (Large Changes)
+
+Whenever you make a **large or algorithmically significant change** to the reconstruction pipeline—including changes to:
+- `arcore_tracker.*` (keyframe gatekeeper, sharpness, relocalization)
+- `image_preprocess_neon.*` or `depth_estimator.*` (letterboxing, normalization, model output decoding)
+- `metric_depth_aligner.*` (scale/shift IRLS, planar tilt, Sobel masking, bilateral filter)
+- `pose_graph_optimizer.*` (g2o BA, ICP, loop closure, re-integration)
+- `tsdf_volume_manager.*` or `open3d_mobile.cpp` (multi-view consistency, free-space carving, voxel/truncation, mesh post-processing)
+- `reconstruction_pipeline.*` (threading, queue capacities, depth/ROI wiring)
+
+you **MUST** run the end-to-end host benchmark and visually inspect the reconstructed meshes before concluding:
+
+### Step A: Rebuild Host Tools & Run Unit Tests
+```bash
+cmake --build build-host -j && ctest --test-dir build-host --output-on-failure
+```
+
+### Step B: Run the 4-Dataset Benchmark
+- If you modified `arcore_tracker.*`, `image_preprocess_neon.*`, or `depth_estimator.*` preprocessing, pass `--force-dump` so keyframe inputs and cached TFLite disparities in `build-host/pipeline_cache/` are regenerated:
+  ```bash
+  uv run python scripts/benchmark/run_all_datasets.py --force-dump
+  ```
+- Otherwise (changes only to alignment, pose graph, TSDF, or post-processing), reuse cached TFLite disparities:
+  ```bash
+  uv run python scripts/benchmark/run_all_datasets.py
+  ```
+- For targeted iteration on a single dataset/model before the full 4-dataset run:
+  ```bash
+  uv run python scripts/benchmark/run_all_datasets.py --datasets piano --models da2_518
+  ```
+  `pocketscan_pipeline_runner` also exposes CLI flags for ablation without recompiling: `--voxel`, `--trunc`, `--max-depth`, `--roi-clipping`, `--roi`, `--enable-tilt`, `--tilt-lambda`, `--silhouette-grad`, `--max-rel-diff`, `--ba-enabled`, `--min-trans-delta`, `--min-rot-deg`.
+
+### Benchmark Datasets
+- `phone` (1080×1920, voxel 4 mm / trunc 16 mm): close-range desk keyboard/mouse scan; tests fine detail and low-noise alignment.
+- `piano` (1080×1920, voxel 6 mm / trunc 30 mm): ~3 m glossy black grand piano walkaround; stresses extended depth range (> 2.5 m), specular surfaces, slanted lid consistency, and 113-keyframe BA.
+- `table2` (1080×1920, voxel 4 mm / trunc 16 mm): cluttered desk with monitor, keyboard, speaker, and walls; tests vertical surfaces and clutter.
+- `table_scene` (739×458, voxel 4 mm / trunc 16 mm): multi-object tabletop loop (teddy bear, remote, ornament, backdrop); tests loop consistency and landscape aspect ratio.
+
+### Step C: Verify Quantitative Quality Against Baseline
+Check `test-result/pipeline_eval/<dataset>/<model>/summary.json` and the summary table in `test-result/pipeline_eval/all_datasets_summary.png`.
+
+Reference baseline (`8769c12`, `da2_336` and `da2_518`):
+
+| Dataset | Model | KFs | Depth MAE | SfM→Mesh Med | F@30mm | F@50mm |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `phone` | `da2_336` | 13/13 | 9.4 mm | 6.0 mm | 83.3% | 91.7% |
+| `phone` | `da2_518` | 13/13 | 8.8 mm | 4.9 mm | 91.1% | 96.3% |
+| `piano` | `da2_336` | 113/113 | 164.8 mm | 48.5 mm | 18.1% | 37.0% |
+| `piano` | `da2_518` | 113/113 | 151.5 mm | 32.5 mm | 28.1% | 49.8% |
+| `table2` | `da2_336` | 30/30 | 24.6 mm | 14.9 mm | 78.6% | 90.9% |
+| `table2` | `da2_518` | 30/30 | 21.8 mm | 10.6 mm | 80.7% | 92.1% |
+| `table_scene` | `da2_336` | 87/91 | 27.8 mm | 8.7 mm | 51.2% | 69.3% |
+| `table_scene` | `da2_518` | 85/91 | 19.5 mm | 6.4 mm | 59.3% | 80.4% |
+
+Flag and investigate any regression such as:
+- Empty/failed mesh export or significant drop in `keyframes_aligned`.
+- `F@30mm` or `F@50mm` dropping more than ~2–3 percentage points without an explicit tradeoff.
+- `SfM→Mesh` median error, `Depth MAE`, or `double_wall_cells_pct` spiking.
+
+### Step D: Visual Inspection (Required)
+Open and visually inspect the rendered outputs directly (do not rely on numbers alone):
+- `test-result/pipeline_eval/all_datasets_summary.png`
+- Per-dataset `test-result/pipeline_eval/<dataset>/<model>/mesh_views.png`
+
+Confirm there are no floating artifacts, double walls, missing major surfaces, inverted normals/heights, or severe warping. If diagnosing a regression, inspect:
+- `keyframe_diagnostics.png` — RGB, raw disparity, and aligned metric depth maps (catches bad scale/shift, over-aggressive silhouette masking, or tilt distortion).
+- `metrics_timeline.png` & `keyframe_metrics.csv` — per-keyframe scale drift, depth MAE spikes, and consistency rejection %.
+- `raw_mesh.obj` vs `model.obj` — isolates TSDF integration issues from 4-stage post-processing issues.
+
+---
+
+## 6. Engineering Conventions & Pitfalls
+
+- **Parameterize constants**: Add new tunable parameters to `MetricDepthAlignerConfig`, `KeyframeGatekeeperConfig`, `TsdfPostProcessConfig`, or `BaConfig` (preserving `static constexpr` defaults for backward compatibility) rather than hardcoding magic numbers in algorithm loops.
+- **Coordinate conventions**: ARCore poses arrive in OpenGL space (`+X` right, `+Y` up, `-Z` forward) and must be converted to CV space (`+X` right, `+Y` down, `+Z` forward) via `ArCoreTracker::ConvertGlPoseToCvPose` before alignment, pose-graph optimization, and TSDF integration.
+- **Extended depth ranges**: When configuring `max_depth > 2.5 m` (e.g., `piano`), ensure `MetricDepthAligner`, `TsdfVolumeManager`, and `PoseGraphOptimizer` all receive the updated bounds via `ReconstructionPipeline::SetMaxDepthMeters()` / `SetRoiBoundingBox()`, and never clamp against static `kMaxRecoveredDepthM` when instance `max_recovered_depth_m_` is set.
+- **JNI & Kotlin sync**: When changing `VoxelQualityPreset`, `DepthModelType`, `BaConfig`, or JNI signatures, keep `scan_config.h`, `jni_bridge.{h,cpp}`, `ScanConfig.kt`, and `NativeReconstructionEngine.kt` in sync and run `./gradlew testDebugUnitTest`.
+- **Git hygiene**: Never commit files inside `build-host/`, `data/`, `test-result/`, `.venv/`, or `__pycache__/`. Put reusable host tools in `app/src/main/cpp/tools/` and benchmark/SfM scripts in `scripts/benchmark/`.
