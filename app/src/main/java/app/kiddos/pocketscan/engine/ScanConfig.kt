@@ -159,9 +159,26 @@ data class BaSettings(
 )
 
 /**
+ * Runtime sequential projective ICP edge-refinement gates editable from the scanner Settings panel.
+ */
+data class SequentialIcpSettings(
+    val enabled: Boolean = true,
+    val usePlaneToPlaneGicp: Boolean = true,
+    val enableSiftRansac: Boolean = false,
+    val maxCorrespondenceDistM: Float = 0.05f,
+    val maxRmseM: Float = 0.005f,
+    val maxSameGateRmseRatio: Float = 0.70f,
+    val minInliers: Int = 100,
+    val minWellConstrainedDofs: Int = 3,
+    val maxDeltaTranslationM: Float = 0.020f,
+    val maxDeltaRotationDeg: Float = 2.5f,
+    val edgeWeight: Float = 1.5f
+)
+
+/**
  * Immutable scan configuration state holding the active voxel quality preset,
  * depth estimation model, 3D ROI bounding box, PiP heatmap visibility flag,
- * and g2o Bundle Adjustment parameters.
+ * g2o Bundle Adjustment parameters, and sequential ICP refinement gates.
  */
 data class ScanConfig(
     val qualityPreset: VoxelQualityPreset = VoxelQualityPreset.BALANCED,
@@ -170,7 +187,8 @@ data class ScanConfig(
     val roiBox: RoiBoundingBox = RoiBoundingBox(),
     val showDepthPip: Boolean = true,
     val showMeshPreview: Boolean = true,
-    val baSettings: BaSettings = BaSettings()
+    val baSettings: BaSettings = BaSettings(),
+    val sequentialIcpSettings: SequentialIcpSettings = SequentialIcpSettings()
 ) {
     val voxelSizeMeters: Float get() = qualityPreset.voxelSizeMeters
     val sdfTruncMeters: Float get() = qualityPreset.sdfTruncMeters

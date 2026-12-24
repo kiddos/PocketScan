@@ -435,6 +435,14 @@ BaConfig ReconstructionPipeline::GetBaConfig() const {
     return pose_graph_optimizer_.GetBaConfig();
 }
 
+void ReconstructionPipeline::SetSequentialIcpConfig(const SequentialIcpConfig& config) {
+    pose_graph_optimizer_.SetSequentialIcpConfig(config);
+}
+
+SequentialIcpConfig ReconstructionPipeline::GetSequentialIcpConfig() const {
+    return pose_graph_optimizer_.GetSequentialIcpConfig();
+}
+
 void ReconstructionPipeline::SetAlignerConfig(const MetricDepthAlignerConfig& config) {
     metric_aligner_.SetConfig(config);
 }

@@ -77,6 +77,23 @@ set(DISABLE_SSE4_A ON CACHE BOOL "" FORCE)
 
 add_subdirectory("${POCKETSCAN_ROOT_DIR}/reference/g2o" "${CMAKE_CURRENT_BINARY_DIR}/g2o" EXCLUDE_FROM_ALL)
 
+# Minimal BSD-2-Clause VLFeat SIFT static library (pure C, portable across host & Android NDK)
+set(POCKETSCAN_VLFEAT_DIR "${POCKETSCAN_ROOT_DIR}/reference/colmap/src/thirdparty/VLFeat")
+add_library(vlfeat_sift STATIC
+    "${POCKETSCAN_VLFEAT_DIR}/generic.c"
+    "${POCKETSCAN_VLFEAT_DIR}/host.c"
+    "${POCKETSCAN_VLFEAT_DIR}/imopv.c"
+    "${POCKETSCAN_VLFEAT_DIR}/mathop.c"
+    "${POCKETSCAN_VLFEAT_DIR}/random.c"
+    "${POCKETSCAN_VLFEAT_DIR}/sift.c"
+    "${POCKETSCAN_VLFEAT_DIR}/stringop.c"
+)
+target_include_directories(vlfeat_sift PUBLIC "${POCKETSCAN_VLFEAT_DIR}")
+target_compile_definitions(vlfeat_sift PRIVATE VL_DISABLE_AVX VL_DISABLE_SSE2 VL_DISABLE_OPENMP)
+target_compile_options(vlfeat_sift PRIVATE -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable -Wno-unused-function)
+find_package(Threads REQUIRED)
+target_link_libraries(vlfeat_sift PUBLIC Threads::Threads)
+
 set(POCKETSCAN_G2O_LIBS
     g2o::core
     g2o::stuff
@@ -85,6 +102,7 @@ set(POCKETSCAN_G2O_LIBS
     g2o::types_sba
     g2o::types_icp
     g2o::types_sim3
+    vlfeat_sift
 )
 
 include_directories(

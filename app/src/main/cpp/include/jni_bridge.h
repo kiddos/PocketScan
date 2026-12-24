@@ -406,6 +406,23 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     jint sliding_window_size,
     jint global_iterations);
 
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequentialIcpConfig(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jboolean enabled,
+    jboolean use_plane_to_plane_gicp,
+    jboolean enable_sift_ransac,
+    jfloat max_correspondence_dist_m,
+    jfloat max_rmse_m,
+    jfloat max_same_gate_rmse_ratio,
+    jint min_inliers,
+    jint min_well_constrained_dofs,
+    jfloat max_delta_translation_m,
+    jfloat max_delta_rotation_deg,
+    jfloat edge_weight);
+
 JNIEXPORT jstring JNICALL
 Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(
     JNIEnv* env,

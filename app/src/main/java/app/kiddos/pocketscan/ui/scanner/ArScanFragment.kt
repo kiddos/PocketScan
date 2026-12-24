@@ -30,6 +30,7 @@ import app.kiddos.pocketscan.engine.MeshExportSummary
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
 import app.kiddos.pocketscan.engine.ScanConfig
 import app.kiddos.pocketscan.engine.ScanProgress
+import app.kiddos.pocketscan.engine.SequentialIcpSettings
 import app.kiddos.pocketscan.engine.VoxelQualityPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -404,7 +405,7 @@ class ArScanFragment : Fragment() {
         val sheet = BottomSheetBaSettingsBinding.inflate(layoutInflater)
         dialog.setContentView(sheet.root)
 
-        fun bindUi(s: BaSettings) {
+        fun bindUi(s: BaSettings, icp: SequentialIcpSettings) {
             sheet.switchBaEnabled.isChecked = s.enabled
             sheet.switchEnableGlobalBa.isChecked = s.enableGlobalBa
             sheet.switchLockDepthShift.isChecked = s.lockDepthShift
@@ -422,10 +423,31 @@ class ArScanFragment : Fragment() {
                 if (s.slidingWindowInterval <= 0) "Off" else "Every ${s.slidingWindowInterval} KFs"
             sheet.tvSlidingSizeValue.text = "${s.slidingWindowSize} KFs"
             sheet.tvGlobalItersValue.text = "${s.globalIterations}"
+
+            sheet.switchSeqIcpEnabled.isChecked = icp.enabled
+            sheet.checkSeqIcpUseGicp.isChecked = icp.usePlaneToPlaneGicp
+            sheet.checkSeqIcpSiftRansac.isChecked = icp.enableSiftRansac
+            sheet.seekSeqIcpMaxDist.progress = ((icp.maxCorrespondenceDistM - 0.01f) * 100f).toInt().coerceIn(0, 14)
+            sheet.seekSeqIcpMaxRmse.progress = ((icp.maxRmseM - 0.002f) * 1000f).toInt().coerceIn(0, 28)
+            sheet.seekSeqIcpErrorRatio.progress = ((icp.maxSameGateRmseRatio - 0.50f) * 100f).toInt().coerceIn(0, 50)
+            sheet.seekSeqIcpMinInliers.progress = ((icp.minInliers - 40) / 10).coerceIn(0, 18)
+            sheet.seekSeqIcpMinDofs.progress = (icp.minWellConstrainedDofs - 1).coerceIn(0, 5)
+            sheet.seekSeqIcpMaxDeltaT.progress = ((icp.maxDeltaTranslationM - 0.005f) * 1000f).toInt().coerceIn(0, 45)
+            sheet.seekSeqIcpMaxDeltaR.progress = ((icp.maxDeltaRotationDeg - 1.0f) * 2f).toInt().coerceIn(0, 18)
+            sheet.seekSeqIcpWeight.progress = ((icp.edgeWeight - 0.5f) * 10f).toInt().coerceIn(0, 25)
+
+            sheet.tvSeqIcpMaxDistValue.text = String.format(Locale.US, "%d cm", (icp.maxCorrespondenceDistM * 100f).toInt())
+            sheet.tvSeqIcpMaxRmseValue.text = String.format(Locale.US, "%d mm", (icp.maxRmseM * 1000f).toInt())
+            sheet.tvSeqIcpErrorRatioValue.text = String.format(Locale.US, "%.2fx", icp.maxSameGateRmseRatio)
+            sheet.tvSeqIcpMinInliersValue.text = "${icp.minInliers}"
+            sheet.tvSeqIcpMinDofsValue.text = "${icp.minWellConstrainedDofs} / 6"
+            sheet.tvSeqIcpMaxDeltaTValue.text = String.format(Locale.US, "%d mm", (icp.maxDeltaTranslationM * 1000f).toInt())
+            sheet.tvSeqIcpMaxDeltaRValue.text = String.format(Locale.US, "%.1f°", icp.maxDeltaRotationDeg)
+            sheet.tvSeqIcpWeightValue.text = String.format(Locale.US, "%.1fx", icp.edgeWeight)
         }
 
         fun readAndApplyFromUi() {
-            val updated = BaSettings(
+            val updatedBa = BaSettings(
                 enabled = sheet.switchBaEnabled.isChecked,
                 enableGlobalBa = sheet.switchEnableGlobalBa.isChecked,
                 lockDepthShift = sheet.switchLockDepthShift.isChecked,
@@ -436,19 +458,42 @@ class ArScanFragment : Fragment() {
                 slidingWindowSize = 4 + sheet.seekSlidingSize.progress,
                 globalIterations = 5 + sheet.seekGlobalIters.progress
             )
-            scanConfig = scanConfig.copy(baSettings = updated)
-            engine.setBaConfig(updated)
+            val updatedIcp = SequentialIcpSettings(
+                enabled = sheet.switchSeqIcpEnabled.isChecked,
+                usePlaneToPlaneGicp = sheet.checkSeqIcpUseGicp.isChecked,
+                enableSiftRansac = sheet.checkSeqIcpSiftRansac.isChecked,
+                maxCorrespondenceDistM = 0.01f + sheet.seekSeqIcpMaxDist.progress / 100f,
+                maxRmseM = 0.002f + sheet.seekSeqIcpMaxRmse.progress / 1000f,
+                maxSameGateRmseRatio = 0.50f + sheet.seekSeqIcpErrorRatio.progress / 100f,
+                minInliers = 40 + sheet.seekSeqIcpMinInliers.progress * 10,
+                minWellConstrainedDofs = 1 + sheet.seekSeqIcpMinDofs.progress,
+                maxDeltaTranslationM = 0.005f + sheet.seekSeqIcpMaxDeltaT.progress / 1000f,
+                maxDeltaRotationDeg = 1.0f + sheet.seekSeqIcpMaxDeltaR.progress / 2f,
+                edgeWeight = 0.5f + sheet.seekSeqIcpWeight.progress / 10f
+            )
+            scanConfig = scanConfig.copy(baSettings = updatedBa, sequentialIcpSettings = updatedIcp)
+            engine.setBaConfig(updatedBa)
+            engine.setSequentialIcpConfig(updatedIcp)
 
             sheet.tvMaxScaleDevValue.text = String.format(Locale.US, "±%d%%", sheet.seekMaxScaleDev.progress)
-            sheet.tvSurfaceWeightValue.text = String.format(Locale.US, "%.1fx", updated.surfaceWeightScale)
-            sheet.tvVioPriorValue.text = String.format(Locale.US, "%.1fx", updated.vioPriorScale)
+            sheet.tvSurfaceWeightValue.text = String.format(Locale.US, "%.1fx", updatedBa.surfaceWeightScale)
+            sheet.tvVioPriorValue.text = String.format(Locale.US, "%.1fx", updatedBa.vioPriorScale)
             sheet.tvSlidingIntervalValue.text =
-                if (updated.slidingWindowInterval <= 0) "Off" else "Every ${updated.slidingWindowInterval} KFs"
-            sheet.tvSlidingSizeValue.text = "${updated.slidingWindowSize} KFs"
-            sheet.tvGlobalItersValue.text = "${updated.globalIterations}"
+                if (updatedBa.slidingWindowInterval <= 0) "Off" else "Every ${updatedBa.slidingWindowInterval} KFs"
+            sheet.tvSlidingSizeValue.text = "${updatedBa.slidingWindowSize} KFs"
+            sheet.tvGlobalItersValue.text = "${updatedBa.globalIterations}"
+
+            sheet.tvSeqIcpMaxDistValue.text = String.format(Locale.US, "%d cm", (updatedIcp.maxCorrespondenceDistM * 100f).toInt())
+            sheet.tvSeqIcpMaxRmseValue.text = String.format(Locale.US, "%d mm", (updatedIcp.maxRmseM * 1000f).toInt())
+            sheet.tvSeqIcpErrorRatioValue.text = String.format(Locale.US, "%.2fx", updatedIcp.maxSameGateRmseRatio)
+            sheet.tvSeqIcpMinInliersValue.text = "${updatedIcp.minInliers}"
+            sheet.tvSeqIcpMinDofsValue.text = "${updatedIcp.minWellConstrainedDofs} / 6"
+            sheet.tvSeqIcpMaxDeltaTValue.text = String.format(Locale.US, "%d mm", (updatedIcp.maxDeltaTranslationM * 1000f).toInt())
+            sheet.tvSeqIcpMaxDeltaRValue.text = String.format(Locale.US, "%.1f°", updatedIcp.maxDeltaRotationDeg)
+            sheet.tvSeqIcpWeightValue.text = String.format(Locale.US, "%.1fx", updatedIcp.edgeWeight)
         }
 
-        bindUi(scanConfig.baSettings)
+        bindUi(scanConfig.baSettings, scanConfig.sequentialIcpSettings)
 
         val seekListener = object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -468,11 +513,25 @@ class ArScanFragment : Fragment() {
         sheet.seekSlidingSize.setOnSeekBarChangeListener(seekListener)
         sheet.seekGlobalIters.setOnSeekBarChangeListener(seekListener)
 
+        sheet.switchSeqIcpEnabled.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.checkSeqIcpUseGicp.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.checkSeqIcpSiftRansac.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.seekSeqIcpMaxDist.setOnSeekBarChangeListener(seekListener)
+        sheet.seekSeqIcpMaxRmse.setOnSeekBarChangeListener(seekListener)
+        sheet.seekSeqIcpErrorRatio.setOnSeekBarChangeListener(seekListener)
+        sheet.seekSeqIcpMinInliers.setOnSeekBarChangeListener(seekListener)
+        sheet.seekSeqIcpMinDofs.setOnSeekBarChangeListener(seekListener)
+        sheet.seekSeqIcpMaxDeltaT.setOnSeekBarChangeListener(seekListener)
+        sheet.seekSeqIcpMaxDeltaR.setOnSeekBarChangeListener(seekListener)
+        sheet.seekSeqIcpWeight.setOnSeekBarChangeListener(seekListener)
+
         sheet.btnResetBaDefaults.setOnClickListener {
-            val defaults = BaSettings()
-            scanConfig = scanConfig.copy(baSettings = defaults)
-            engine.setBaConfig(defaults)
-            bindUi(defaults)
+            val defaultBa = BaSettings()
+            val defaultIcp = SequentialIcpSettings()
+            scanConfig = scanConfig.copy(baSettings = defaultBa, sequentialIcpSettings = defaultIcp)
+            engine.setBaConfig(defaultBa)
+            engine.setSequentialIcpConfig(defaultIcp)
+            bindUi(defaultBa, defaultIcp)
         }
 
         sheet.btnCloseBaSettings.setOnClickListener {

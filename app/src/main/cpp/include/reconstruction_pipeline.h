@@ -200,6 +200,9 @@ public:
     void SetBaConfig(const BaConfig& config);
     BaConfig GetBaConfig() const;
 
+    void SetSequentialIcpConfig(const SequentialIcpConfig& config);
+    SequentialIcpConfig GetSequentialIcpConfig() const;
+
     void SetAlignerConfig(const MetricDepthAlignerConfig& config);
     const MetricDepthAlignerConfig& GetAlignerConfig() const noexcept;
     void SetGatekeeperConfig(const KeyframeGatekeeperConfig& config) noexcept;

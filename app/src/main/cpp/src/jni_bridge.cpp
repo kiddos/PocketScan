@@ -850,6 +850,46 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
          cfg.sliding_window_interval, cfg.sliding_window_size, cfg.global_iterations);
 }
 
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequentialIcpConfig(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled,
+    jboolean use_plane_to_plane_gicp,
+    jboolean enable_sift_ransac,
+    jfloat max_correspondence_dist_m,
+    jfloat max_rmse_m,
+    jfloat max_same_gate_rmse_ratio,
+    jint min_inliers,
+    jint min_well_constrained_dofs,
+    jfloat max_delta_translation_m,
+    jfloat max_delta_rotation_deg,
+    jfloat edge_weight) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return;
+    }
+    pocketscan::SequentialIcpConfig cfg = pipeline->GetSequentialIcpConfig();
+    cfg.enabled = (enabled == JNI_TRUE);
+    cfg.use_plane_to_plane_gicp = (use_plane_to_plane_gicp == JNI_TRUE);
+    cfg.enable_sift_ransac = (enable_sift_ransac == JNI_TRUE);
+    cfg.max_correspondence_dist_m = static_cast<float>(max_correspondence_dist_m);
+    cfg.max_rmse_m = static_cast<float>(max_rmse_m);
+    cfg.max_same_gate_rmse_ratio = static_cast<float>(max_same_gate_rmse_ratio);
+    cfg.min_inliers = static_cast<int>(min_inliers);
+    cfg.min_well_constrained_dofs = static_cast<int>(min_well_constrained_dofs);
+    cfg.max_delta_translation_m = static_cast<float>(max_delta_translation_m);
+    cfg.max_delta_rotation_deg = static_cast<float>(max_delta_rotation_deg);
+    cfg.edge_weight = static_cast<float>(edge_weight);
+    pipeline->SetSequentialIcpConfig(cfg);
+    LOGI("nativeSetSequentialIcpConfig: enabled=%d, gicp=%d, sift_ransac=%d, dist=%.3fm, max_rmse=%.4fm, ratio=%.2f, inliers=%d, dofs=%d, max_t=%.3fm, max_r=%.1fdeg, w=%.2f",
+         cfg.enabled ? 1 : 0, cfg.use_plane_to_plane_gicp ? 1 : 0, cfg.enable_sift_ransac ? 1 : 0,
+         cfg.max_correspondence_dist_m, cfg.max_rmse_m,
+         cfg.max_same_gate_rmse_ratio, cfg.min_inliers, cfg.min_well_constrained_dofs,
+         cfg.max_delta_translation_m, cfg.max_delta_rotation_deg, cfg.edge_weight);
+}
+
 JNIEXPORT jstring JNICALL
 Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(
     JNIEnv* env,

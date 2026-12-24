@@ -153,6 +153,8 @@ def main() -> int:
     parser.add_argument("--models", nargs="+", default=None, help="Subset of models (e.g. da2_336 da2_518).")
     parser.add_argument("--out-root", default="test-result/pipeline_eval", help="Output directory for renders and summaries.")
     parser.add_argument("--force-dump", action="store_true", help="Re-dump and re-run TFLite inference even if cached.")
+    parser.add_argument("--icp-gicp", type=int, default=1, choices=[0, 1], help="Use Plane-to-Plane GICP (1) or Point-to-Plane (0).")
+    parser.add_argument("--sift-ransac", type=int, default=0, help="Enable SIFT RANSAC in ICP (0 or 1).")
     parser.add_argument("--summary-only", action="store_true", help="Only regenerate summary figure from existing summary.json files.")
     args = parser.parse_args()
 
@@ -204,6 +206,8 @@ def main() -> int:
                     "--model-path", model_path,
                     "--voxel", ds["voxel"],
                     "--trunc", ds["trunc"],
+                    "--icp-gicp", str(args.icp_gicp),
+                    "--sift-ransac", str(args.sift_ransac),
                 ])
                 run_cmd([
                     args.python, eval_script,

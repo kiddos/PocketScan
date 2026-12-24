@@ -99,6 +99,7 @@ class NativeReconstructionEngine {
             setRoiClippingEnabled(false)
             setMaxDepthMeters(config.maxDepthMeters)
             setBaConfig(config.baSettings)
+            setSequentialIcpConfig(config.sequentialIcpSettings)
         }
         return ok
     }
@@ -143,6 +144,7 @@ class NativeReconstructionEngine {
             setRoiClippingEnabled(false)
             setMaxDepthMeters(config.maxDepthMeters)
             setBaConfig(config.baSettings)
+            setSequentialIcpConfig(config.sequentialIcpSettings)
         }
         return ok
     }
@@ -352,6 +354,27 @@ class NativeReconstructionEngine {
         }
     }
 
+    fun setSequentialIcpConfig(settings: SequentialIcpSettings) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetSequentialIcpConfig(
+                    nativeHandle,
+                    settings.enabled,
+                    settings.usePlaneToPlaneGicp,
+                    settings.enableSiftRansac,
+                    settings.maxCorrespondenceDistM,
+                    settings.maxRmseM,
+                    settings.maxSameGateRmseRatio,
+                    settings.minInliers,
+                    settings.minWellConstrainedDofs,
+                    settings.maxDeltaTranslationM,
+                    settings.maxDeltaRotationDeg,
+                    settings.edgeWeight
+                )
+            }
+        }
+    }
+
     fun destroy() {
         writeLock.withLock {
             if (nativeHandle != 0L) {
@@ -422,6 +445,21 @@ class NativeReconstructionEngine {
         slidingWindowInterval: Int,
         slidingWindowSize: Int,
         globalIterations: Int
+    )
+
+    external fun nativeSetSequentialIcpConfig(
+        handle: Long,
+        enabled: Boolean,
+        usePlaneToPlaneGicp: Boolean,
+        enableSiftRansac: Boolean,
+        maxCorrespondenceDistM: Float,
+        maxRmseM: Float,
+        maxSameGateRmseRatio: Float,
+        minInliers: Int,
+        minWellConstrainedDofs: Int,
+        maxDeltaTranslationM: Float,
+        maxDeltaRotationDeg: Float,
+        edgeWeight: Float
     )
 
     companion object {
