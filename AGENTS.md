@@ -34,17 +34,17 @@ The native pipeline (`ReconstructionPipeline`) runs across three threads connect
     - `image_preprocess_neon.{h,cpp}` — YUV420→RGB888, bilinear resize, letterbox + normalization.
     - `depth_estimator.{h,cpp}` — LiteRT C API inference, built-in norm detection, `MoGe-2` multi-output decoding.
     - `metric_depth_aligner.{h,cpp}` — Sparse/raw-depth correspondence builder, RANSAC + Huber IRLS, planar tilt, Sobel masking, bilateral filter, `MetricDepthAlignerConfig`.
-    - `pose_graph_optimizer.{h,cpp}` — g2o sliding-window & global BA (`BaConfig`), degeneracy-aware projective ICP, loop closures.
+    - `pose_graph_optimizer.{h,cpp}` — g2o sliding-window & global BA (`BaConfig`), degeneracy-aware projective ICP (`IcpConfig`, `SequentialIcpConfig`: Plane-to-Plane GICP / Point-to-Plane, 7-DOF relative depth scale, hybrid VLFeat RootSIFT 2D reprojection + optional 3-pt Kabsch RANSAC, `SeqICP`/`LoopICP` RMSE logging), and loop closures.
     - `tsdf_volume_manager.{h,cpp}` — Multi-view consistency filter, ROI/depth clipping, `ScalableTSDFVolume`, `TsdfPostProcessConfig`, `.glb`/`.obj` export.
     - `reconstruction_pipeline.{h,cpp}` — Multi-threaded orchestrator, preview mesh clustering, config forwarding.
     - `scan_config.h` — Shared presets, model paths, ROI wireframe & depth heatmap helpers.
     - `jni_bridge.{h,cpp}` — JNI bindings to `NativeReconstructionEngine.kt`.
   - `third_party/open3d/` — Mobile Open3D `ScalableTSDFVolume` & Marching Cubes (`open3d_mobile.cpp`).
   - `tools/pipeline_runner.cpp` — Unified parameterized host runner (`pocketscan_pipeline_runner`).
-  - `tests/` — GoogleTest native test suite (82 tests across 8 test executables).
+  - `tests/` — GoogleTest native test suite (85 tests across 8 test executables).
 - `app/src/main/java/app/kiddos/pocketscan/` — Android UI & engine bridge:
-  - `engine/NativeReconstructionEngine.kt`, `engine/ScanConfig.kt` — JNI wrapper, `VoxelQualityPreset`, `DepthModelType`, `BaSettings`.
-  - `ui/scanner/ArScanFragment.kt`, `ui/scanner/ScanOverlayRenderer.kt` — Live AR capture UI, Max Depth slider, live preview mesh overlay.
+  - `engine/NativeReconstructionEngine.kt`, `engine/ScanConfig.kt` — JNI wrapper, `VoxelQualityPreset`, `DepthModelType`, `BaSettings`, `SequentialIcpSettings`.
+  - `ui/scanner/ArScanFragment.kt`, `ui/scanner/ScanOverlayRenderer.kt` — Live AR capture UI, Max Depth & BA/Sequential ICP Settings bottom sheet, live preview mesh overlay.
   - `ui/viewer/ModelViewerFragment.kt`, `ui/viewer/GlbGeometryExtractor.kt` — Post-scan 3D GLB viewer.
 - `app/src/main/assets/models/` — Bundled `.tflite` models (gitignored).
 - `scripts/benchmark/` — Tracked host benchmark, evaluation, and visualization suite:
@@ -80,7 +80,7 @@ cmake -S app/src/main/cpp -B build-host
 cmake --build build-host -j
 ctest --test-dir build-host --output-on-failure
 ```
-Builds all 8 GoogleTest binaries (`82` tests) **and** `build-host/pocketscan_pipeline_runner` (`POCKETSCAN_BUILD_TOOLS=ON`).
+Builds all 8 GoogleTest binaries (`85` tests) **and** `build-host/pocketscan_pipeline_runner` (`POCKETSCAN_BUILD_TOOLS=ON`, linking `vlfeat_sift` from `reference/colmap/src/thirdparty/VLFeat/`).
 
 ### Python Benchmark Environment
 ```bash
@@ -125,7 +125,7 @@ cmake --build build-host -j && ctest --test-dir build-host --output-on-failure
   ```bash
   uv run python scripts/benchmark/run_all_datasets.py --datasets piano --models da2_518
   ```
-  `pocketscan_pipeline_runner` also exposes CLI flags for ablation without recompiling: `--voxel`, `--trunc`, `--max-depth`, `--roi-clipping`, `--roi`, `--enable-tilt`, `--tilt-lambda`, `--silhouette-grad`, `--max-rel-diff`, `--ba-enabled`, `--min-trans-delta`, `--min-rot-deg`.
+  `pocketscan_pipeline_runner` also exposes CLI flags for ablation without recompiling: `--voxel`, `--trunc`, `--max-depth`, `--roi-clipping`, `--roi`, `--enable-tilt`, `--tilt-lambda`, `--silhouette-grad`, `--max-rel-diff`, `--ba-enabled`, `--icp-gicp`, `--icp-rel-scale`, `--icp-sift-weight`, `--sift-ransac`, `--icp-prior-reg`, `--icp-degen-weight`, `--min-trans-delta`, `--min-rot-deg`, plus `--mode eval_icp` for pairwise ICP A/B evaluation across unperturbed and perturbed poses.
 
 ### Benchmark Datasets
 - `phone` (1080×1920, voxel 4 mm / trunc 16 mm): close-range desk keyboard/mouse scan; tests fine detail and low-noise alignment.
@@ -168,8 +168,12 @@ Confirm there are no floating artifacts, double walls, missing major surfaces, i
 
 ## 6. Engineering Conventions & Pitfalls
 
-- **Parameterize constants**: Add new tunable parameters to `MetricDepthAlignerConfig`, `KeyframeGatekeeperConfig`, `TsdfPostProcessConfig`, or `BaConfig` (preserving `static constexpr` defaults for backward compatibility) rather than hardcoding magic numbers in algorithm loops.
+- **Parameterize constants**: Add new tunable parameters to `MetricDepthAlignerConfig`, `KeyframeGatekeeperConfig`, `TsdfPostProcessConfig`, `BaConfig`, `IcpConfig`, or `SequentialIcpConfig` (preserving `static constexpr` or struct defaults for backward compatibility) rather than hardcoding magic numbers in algorithm loops.
 - **Coordinate conventions**: ARCore poses arrive in OpenGL space (`+X` right, `+Y` up, `-Z` forward) and must be converted to CV space (`+X` right, `+Y` down, `+Z` forward) via `ArCoreTracker::ConvertGlPoseToCvPose` before alignment, pose-graph optimization, and TSDF integration.
+- **ICP / GICP math & tuning pitfalls**:
+  - **Left-SE(3) Jacobian sign**: For `ExpSe3([dv; dw]) * T_ij`, `p' ≈ p + dv - [p]_× dw`, so `J_3x6 = [I_3, -[p]_×]` where `-[p]_× = [[0, pz, -py], [-pz, 0, px], [py, -px, 0]]`. Inverting the sign diverges rotation.
+  - **GICP bisector-normal scaling**: In `AccumulatePlaneToPlaneGicpSystem`, scale `Omega = lambda_min(C) * C.inverse()` with `lambda_min(C) = 2 - (1 - eps)(1 + n·m)` (not constant `2 * eps`) so normal stiffness stays `1.0` when `n != m` on curved surfaces; otherwise `H_s` eigenvalues collapse below `lambda_degenerate`.
+  - **Monocular depth scale bias in ICP**: Do not lower `prior_translation_reg` / `prior_rotation_reg` globally to unstick ICP—frame-to-frame depth scale jitter shifts the rigid SE(3) minimum along Z. Keep 7-DOF `enable_relative_depth_scale` + `sift_reproj_weight` enabled to absorb scale bias and constrain lateral/yaw DOFs.
 - **Extended depth ranges**: When configuring `max_depth > 2.5 m` (e.g., `piano`), ensure `MetricDepthAligner`, `TsdfVolumeManager`, and `PoseGraphOptimizer` all receive the updated bounds via `ReconstructionPipeline::SetMaxDepthMeters()` / `SetRoiBoundingBox()`, and never clamp against static `kMaxRecoveredDepthM` when instance `max_recovered_depth_m_` is set.
-- **JNI & Kotlin sync**: When changing `VoxelQualityPreset`, `DepthModelType`, `BaConfig`, or JNI signatures, keep `scan_config.h`, `jni_bridge.{h,cpp}`, `ScanConfig.kt`, and `NativeReconstructionEngine.kt` in sync and run `./gradlew testDebugUnitTest`.
+- **JNI & Kotlin sync**: When changing `VoxelQualityPreset`, `DepthModelType`, `BaConfig`, `SequentialIcpConfig`, or JNI signatures, keep `scan_config.h`, `jni_bridge.{h,cpp}`, `ScanConfig.kt`, and `NativeReconstructionEngine.kt` in sync and run `./gradlew testDebugUnitTest`.
 - **Git hygiene**: Never commit files inside `build-host/`, `data/`, `test-result/`, `.venv/`, or `__pycache__/`. Put reusable host tools in `app/src/main/cpp/tools/` and benchmark/SfM scripts in `scripts/benchmark/`.

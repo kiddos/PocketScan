@@ -430,13 +430,22 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
                 nodes_[curr_idx].icp_cloud,
                 prior_T_ij,
                 seq_icp_cfg);
-            if (icp.converged &&
+            const bool accepted =
+                icp.converged &&
                 icp.inlier_count >= seq_cfg.min_inliers &&
                 icp.well_constrained_dofs >= seq_cfg.min_well_constrained_dofs &&
                 icp.rmse_m < seq_cfg.max_rmse_m &&
                 icp.same_gate_rmse_ratio < seq_cfg.max_same_gate_rmse_ratio &&
                 icp.delta_translation_m <= seq_cfg.max_delta_translation_m &&
-                icp.delta_rotation_deg <= seq_cfg.max_delta_rotation_deg) {
+                icp.delta_rotation_deg <= seq_cfg.max_delta_rotation_deg;
+            LOGI("SeqICP [%zu->%zu] %s (%s): rmse=%.2f->%.2fmm (ratio=%.3f), inl=%d, sift=%d(%.2fpx), dofs=%d, dt=%.1fmm, dr=%.2fdeg",
+                 prev_idx, curr_idx,
+                 accepted ? "ACCEPTED" : (icp.converged ? "REJECTED" : "NO_CONV"),
+                 seq_icp_cfg.use_plane_to_plane_gicp ? "GICP" : "P2PL",
+                 icp.initial_rmse_m * 1000.0f, icp.rmse_m * 1000.0f, icp.same_gate_rmse_ratio,
+                 icp.inlier_count, icp.sift_inlier_count, icp.sift_reproj_rmse_px,
+                 icp.well_constrained_dofs, icp.delta_translation_m * 1000.0f, icp.delta_rotation_deg);
+            if (accepted) {
                 odom_edge.T_ij = icp.T_ij;
                 odom_edge.weight = seq_cfg.edge_weight;
                 has_refined_edges_ = true;
@@ -511,13 +520,22 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
                 // monocular depth noise from introducing spurious drift on accurate poses.
                 const bool clear_error_reduction =
                     (loop_icp.same_gate_rmse_ratio < 0.75f);
-                if (loop_icp.converged &&
+                const bool accepted =
+                    loop_icp.converged &&
                     loop_icp.inlier_count >= 60 &&
                     loop_icp.well_constrained_dofs >= 2 &&
                     loop_icp.rmse_m <= 0.015f &&
                     clear_error_reduction &&
                     loop_icp.delta_translation_m <= std::min(max_loop_translation_m_, 0.05f) &&
-                    loop_icp.delta_rotation_deg <= std::min(max_loop_angle_deg_, 8.0f)) {
+                    loop_icp.delta_rotation_deg <= std::min(max_loop_angle_deg_, 8.0f);
+                LOGI("LoopICP [%zu->%zu] %s (%s): rmse=%.2f->%.2fmm (ratio=%.3f), inl=%d, sift=%d(%.2fpx), dofs=%d, dt=%.1fmm, dr=%.2fdeg",
+                     best_cand_idx, curr_idx,
+                     accepted ? "ACCEPTED" : (loop_icp.converged ? "REJECTED" : "NO_CONV"),
+                     loop_icp_cfg.use_plane_to_plane_gicp ? "GICP" : "P2PL",
+                     loop_icp.initial_rmse_m * 1000.0f, loop_icp.rmse_m * 1000.0f, loop_icp.same_gate_rmse_ratio,
+                     loop_icp.inlier_count, loop_icp.sift_inlier_count, loop_icp.sift_reproj_rmse_px,
+                     loop_icp.well_constrained_dofs, loop_icp.delta_translation_m * 1000.0f, loop_icp.delta_rotation_deg);
+                if (accepted) {
                     measured_T_ij = loop_icp.T_ij;
                     edge_weight = 0.5f;
                     add_edge = true;
