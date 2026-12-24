@@ -164,7 +164,9 @@ data class BaSettings(
 data class SequentialIcpSettings(
     val enabled: Boolean = true,
     val usePlaneToPlaneGicp: Boolean = true,
+    val enableRelativeDepthScale: Boolean = true,
     val enableSiftRansac: Boolean = false,
+    val siftReprojWeight: Float = 3.0f,
     val maxCorrespondenceDistM: Float = 0.05f,
     val maxRmseM: Float = 0.005f,
     val maxSameGateRmseRatio: Float = 0.70f,

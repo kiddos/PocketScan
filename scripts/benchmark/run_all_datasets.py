@@ -154,6 +154,8 @@ def main() -> int:
     parser.add_argument("--out-root", default="test-result/pipeline_eval", help="Output directory for renders and summaries.")
     parser.add_argument("--force-dump", action="store_true", help="Re-dump and re-run TFLite inference even if cached.")
     parser.add_argument("--icp-gicp", type=int, default=1, choices=[0, 1], help="Use Plane-to-Plane GICP (1) or Point-to-Plane (0).")
+    parser.add_argument("--icp-rel-scale", type=int, default=1, choices=[0, 1], help="Enable 7-DOF relative depth scale in ICP (1 or 0).")
+    parser.add_argument("--icp-sift-weight", type=float, default=3.0, help="SIFT reprojection weight in ICP (0 disables SIFT).")
     parser.add_argument("--sift-ransac", type=int, default=0, help="Enable SIFT RANSAC in ICP (0 or 1).")
     parser.add_argument("--summary-only", action="store_true", help="Only regenerate summary figure from existing summary.json files.")
     args = parser.parse_args()
@@ -207,6 +209,8 @@ def main() -> int:
                     "--voxel", ds["voxel"],
                     "--trunc", ds["trunc"],
                     "--icp-gicp", str(args.icp_gicp),
+                    "--icp-rel-scale", str(args.icp_rel_scale),
+                    "--icp-sift-weight", str(args.icp_sift_weight),
                     "--sift-ransac", str(args.sift_ransac),
                 ])
                 run_cmd([

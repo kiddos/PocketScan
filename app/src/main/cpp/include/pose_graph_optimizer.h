@@ -74,7 +74,7 @@ struct IcpConfig {
 
     // Hybrid VLFeat SIFT 2D reprojection term (complements depth ICP on lateral/yaw DOFs)
     bool enable_sift_visual_term = true;
-    double sift_reproj_weight = 1.0;
+    double sift_reproj_weight = 3.0;
     double sift_huber_px = 3.0;
     double sift_coarse_gate_px = 30.0;
     double sift_fine_gate_px = 10.0;
@@ -92,12 +92,19 @@ struct IcpConfig {
     // Plane-to-plane Generalized ICP (GICP, Segal et al. / g2o::EdgeGICP)
     bool use_plane_to_plane_gicp = true;
     double gicp_plane_epsilon = 0.01;
+
+    // 7-DOF joint relative depth scale nuisance parameter (absorbs monocular scale jitter)
+    bool enable_relative_depth_scale = true;
+    double prior_scale_reg = 0.01;
+    double max_relative_scale_deviation = 0.15;
 };
 
 struct SequentialIcpConfig {
     bool enabled = true;
     bool use_plane_to_plane_gicp = true;
+    bool enable_relative_depth_scale = true;
     bool enable_sift_ransac = false;
+    float sift_reproj_weight = 3.0f;
     int min_cloud_points = 60;
     float min_covisibility = 0.25f;
     float max_correspondence_dist_m = 0.05f;

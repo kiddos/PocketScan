@@ -421,6 +421,9 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
             seq_icp_cfg.prior_rotation_reg = seq_cfg.prior_rotation_reg;
             seq_icp_cfg.max_iterations = seq_cfg.max_iterations;
             seq_icp_cfg.use_plane_to_plane_gicp = seq_cfg.use_plane_to_plane_gicp;
+            seq_icp_cfg.enable_relative_depth_scale = seq_cfg.enable_relative_depth_scale;
+            seq_icp_cfg.enable_sift_visual_term = (seq_cfg.sift_reproj_weight > 0.0f);
+            seq_icp_cfg.sift_reproj_weight = static_cast<double>(seq_cfg.sift_reproj_weight);
             seq_icp_cfg.enable_sift_ransac = seq_cfg.enable_sift_ransac;
             const IcpRefinementResult icp = RefineRelativePoseProjectiveIcp(
                 nodes_[prev_idx].icp_cloud,
@@ -494,6 +497,9 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
                 loop_icp_cfg.prior_rotation_reg = 0.015f;
                 loop_icp_cfg.max_iterations = 10;
                 loop_icp_cfg.use_plane_to_plane_gicp = seq_icp_config_.use_plane_to_plane_gicp;
+                loop_icp_cfg.enable_relative_depth_scale = seq_icp_config_.enable_relative_depth_scale;
+                loop_icp_cfg.enable_sift_visual_term = (seq_icp_config_.sift_reproj_weight > 0.0f);
+                loop_icp_cfg.sift_reproj_weight = static_cast<double>(seq_icp_config_.sift_reproj_weight);
                 loop_icp_cfg.enable_sift_ransac = seq_icp_config_.enable_sift_ransac;
                 const IcpRefinementResult loop_icp = RefineRelativePoseProjectiveIcp(
                     nodes_[best_cand_idx].icp_cloud,
@@ -693,6 +699,7 @@ void PoseGraphOptimizer::SetSequentialIcpConfig(const SequentialIcpConfig& confi
     seq_icp_config_.max_delta_translation_m = std::clamp(seq_icp_config_.max_delta_translation_m, 0.002f, 0.150f);
     seq_icp_config_.max_delta_rotation_deg = std::clamp(seq_icp_config_.max_delta_rotation_deg, 0.5f, 15.0f);
     seq_icp_config_.edge_weight = std::clamp(seq_icp_config_.edge_weight, 0.1f, 10.0f);
+    seq_icp_config_.sift_reproj_weight = std::clamp(seq_icp_config_.sift_reproj_weight, 0.0f, 10.0f);
 }
 
 SequentialIcpConfig PoseGraphOptimizer::GetSequentialIcpConfig() const {
@@ -1321,16 +1328,19 @@ namespace {
 
 using Matrix6d = Eigen::Matrix<double, 6, 6>;
 using Vector6d = Eigen::Matrix<double, 6, 1>;
+using Matrix7d = Eigen::Matrix<double, 7, 7>;
+using Vector7d = Eigen::Matrix<double, 7, 1>;
 
 void AccumulatePointToPlaneSystem(
     const OrganizedSurfaceCloud& target_i,
     const OrganizedSurfaceCloud& source_j,
     const Eigen::Matrix4d& T_ij,
+    double source_scale,
     int step,
     float max_dist_m,
     const IcpConfig& config,
-    Matrix6d& out_H,
-    Vector6d& out_b,
+    Matrix7d& out_H,
+    Vector7d& out_b,
     int& out_inliers,
     double& out_sum_sq_err,
     double& out_sum_sq_range) {
@@ -1366,7 +1376,8 @@ void AccumulatePointToPlaneSystem(
                 continue;
             }
 
-            const Eigen::Vector3d p = R_ij * pj_f.cast<double>() + t_ij;
+            const Eigen::Vector3d p_rot = R_ij * (source_scale * pj_f.cast<double>());
+            const Eigen::Vector3d p = p_rot + t_ij;
             if (p.z() < static_cast<double>(PoseGraphOptimizer::kMinIcpDepthM) ||
                 p.z() > static_cast<double>(PoseGraphOptimizer::kMaxValidDepthM)) {
                 continue;
@@ -1404,9 +1415,10 @@ void AccumulatePointToPlaneSystem(
             const double abs_r = std::abs(r);
             const double w = (abs_r <= huber_delta_m) ? 1.0 : (huber_delta_m / abs_r);
 
-            Vector6d J;
+            Vector7d J;
             J.head<3>() = m;
-            J.tail<3>() = p.cross(m);
+            J.segment<3>(3) = p.cross(m);
+            J(6) = m.dot(p_rot);
 
             out_H += w * (J * J.transpose());
             out_b -= (w * r) * J;
@@ -1421,11 +1433,12 @@ void AccumulatePlaneToPlaneGicpSystem(
     const OrganizedSurfaceCloud& target_i,
     const OrganizedSurfaceCloud& source_j,
     const Eigen::Matrix4d& T_ij,
+    double source_scale,
     int step,
     float max_dist_m,
     const IcpConfig& config,
-    Matrix6d& out_H,
-    Vector6d& out_b,
+    Matrix7d& out_H,
+    Vector7d& out_b,
     int& out_inliers,
     double& out_sum_sq_err,
     double& out_sum_sq_range) {
@@ -1463,7 +1476,8 @@ void AccumulatePlaneToPlaneGicpSystem(
                 continue;
             }
 
-            const Eigen::Vector3d p = R_ij * pj_f.cast<double>() + t_ij;
+            const Eigen::Vector3d p_rot = R_ij * (source_scale * pj_f.cast<double>());
+            const Eigen::Vector3d p = p_rot + t_ij;
             if (p.z() < static_cast<double>(PoseGraphOptimizer::kMinIcpDepthM) ||
                 p.z() > static_cast<double>(PoseGraphOptimizer::kMaxValidDepthM)) {
                 continue;
@@ -1512,14 +1526,15 @@ void AccumulatePlaneToPlaneGicpSystem(
 
             const double w = (d <= huber_delta_m) ? 1.0 : (huber_delta_m / d);
 
-            // Left-SE(3) Jacobian J_3x6 = [I_3, -[p]_x] for ExpSe3([dv; dw]) * T_ij
-            Eigen::Matrix<double, 3, 6> J;
+            // Left-SE(3) + log-scale Jacobian J_3x7 = [I_3, -[p]_x, p_rot]
+            Eigen::Matrix<double, 3, 7> J;
             J.block<3, 3>(0, 0) = Eigen::Matrix3d::Identity();
             J(0, 3) =  0.0;    J(0, 4) =  p.z(); J(0, 5) = -p.y();
             J(1, 3) = -p.z();  J(1, 4) =  0.0;   J(1, 5) =  p.x();
             J(2, 3) =  p.y();  J(2, 4) = -p.x(); J(2, 5) =  0.0;
+            J.col(6) = p_rot;
 
-            const Eigen::Matrix<double, 3, 6> Omega_J = Omega * J;
+            const Eigen::Matrix<double, 3, 7> Omega_J = Omega * J;
             out_H += w * (J.transpose() * Omega_J);
             out_b -= w * (Omega_J.transpose() * diff);
             ++out_inliers;
@@ -1990,10 +2005,11 @@ void AccumulateSiftReprojectionSystem(
     const OrganizedSurfaceCloud& source_j,
     const std::vector<std::pair<size_t, size_t>>& matches,
     const Eigen::Matrix4d& T_ij,
+    double source_scale,
     double reproj_gate_px,
     const IcpConfig& config,
-    Matrix6d& out_H,
-    Vector6d& out_b,
+    Matrix7d& out_H,
+    Vector7d& out_b,
     int& out_inliers,
     double& out_sum_sq_px) {
     out_H.setZero();
@@ -2035,7 +2051,8 @@ void AccumulateSiftReprojectionSystem(
         int err_cnt = 0;
 
         if (try_fwd) {
-            const Eigen::Vector3d p = R_ij * kp_j.point_c.cast<double>() + t_ij;
+            const Eigen::Vector3d p_rot = R_ij * (source_scale * kp_j.point_c.cast<double>());
+            const Eigen::Vector3d p = p_rot + t_ij;
             if (p.z() >= min_z && p.z() <= max_z) {
                 const double x_pred = p.x() / p.z();
                 const double y_pred = p.y() / p.z();
@@ -2051,9 +2068,11 @@ void AccumulateSiftReprojectionSystem(
                     const double r0 = p.z() * e_u;
                     const double r1 = p.z() * e_v;
 
-                    Vector6d J0, J1;
-                    J0 << 1.0, 0.0, -x_pred, -p.x() * y_pred, p.z() + p.x() * x_pred, -p.y();
-                    J1 << 0.0, 1.0, -y_pred, -(p.z() + p.y() * y_pred), p.y() * x_pred, p.x();
+                    Vector7d J0, J1;
+                    J0 << 1.0, 0.0, -x_pred, -p.x() * y_pred, p.z() + p.x() * x_pred, -p.y(),
+                          p_rot.x() - x_pred * p_rot.z();
+                    J1 << 0.0, 1.0, -y_pred, -(p.z() + p.y() * y_pred), p.y() * x_pred, p.x(),
+                          p_rot.y() - y_pred * p_rot.z();
 
                     out_H += w * (J0 * J0.transpose() + J1 * J1.transpose());
                     out_b -= w * (r0 * J0 + r1 * J1);
@@ -2084,11 +2103,13 @@ void AccumulateSiftReprojectionSystem(
 
                     const Eigen::Vector3d g0 = R_ij * Eigen::Vector3d(1.0, 0.0, -x_pred_j);
                     const Eigen::Vector3d g1 = R_ij * Eigen::Vector3d(0.0, 1.0, -y_pred_j);
-                    Vector6d J0_j, J1_j;
+                    Vector7d J0_j, J1_j;
                     J0_j.head<3>() = -g0;
-                    J0_j.tail<3>() = g0.cross(p_i);
+                    J0_j.segment<3>(3) = g0.cross(p_i);
+                    J0_j(6) = 0.0;
                     J1_j.head<3>() = -g1;
-                    J1_j.tail<3>() = g1.cross(p_i);
+                    J1_j.segment<3>(3) = g1.cross(p_i);
+                    J1_j(6) = 0.0;
 
                     out_H += w * (J0_j * J0_j.transpose() + J1_j * J1_j.transpose());
                     out_b -= w * (r0_j * J0_j + r1_j * J1_j);
@@ -2142,28 +2163,32 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
 
     Eigen::Matrix4d T_ij = clean_prior.cast<double>();
     const Eigen::Matrix4d T_prior_inv = T_ij.inverse();
+    double log_scale = 0.0;
+    double source_scale = 1.0;
+    const double max_log_scale = std::log(1.0 + std::clamp(config.max_relative_scale_deviation, 0.01, 0.35));
 
-    Matrix6d H;
-    Vector6d b;
+    Matrix7d H;
+    Vector7d b;
     int inliers = 0;
     double sum_sq = 0.0;
     double sum_sq_range = 0.0;
 
     auto accumulate_depth = [&](const Eigen::Matrix4d& T,
+                                double s_scale,
                                 int step,
                                 float gate_m,
-                                Matrix6d& out_H,
-                                Vector6d& out_b,
+                                Matrix7d& out_H,
+                                Vector7d& out_b,
                                 int& out_inl,
                                 double& out_ssq,
                                 double& out_rng) {
         if (config.use_plane_to_plane_gicp) {
             AccumulatePlaneToPlaneGicpSystem(
-                target_i, source_j, T, step, gate_m, config,
+                target_i, source_j, T, s_scale, step, gate_m, config,
                 out_H, out_b, out_inl, out_ssq, out_rng);
         } else {
             AccumulatePointToPlaneSystem(
-                target_i, source_j, T, step, gate_m, config,
+                target_i, source_j, T, s_scale, step, gate_m, config,
                 out_H, out_b, out_inl, out_ssq, out_rng);
         }
     };
@@ -2171,7 +2196,7 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
     // Evaluate baseline prior RMSE at both coarse and fine gates before iterations
     const float max_corr_dist = config.max_correspondence_dist_m;
     const float fine_gate = std::min(max_corr_dist, config.fine_gate_m);
-    accumulate_depth(T_ij, 1, max_corr_dist, H, b, inliers, sum_sq, sum_sq_range);
+    accumulate_depth(T_ij, 1.0, 1, max_corr_dist, H, b, inliers, sum_sq, sum_sq_range);
     if (inliers < config.min_iter_inliers) {
         return result;
     }
@@ -2181,11 +2206,11 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
     int initial_inliers_fine = initial_inliers_coarse;
     double initial_rmse_fine = initial_rmse_coarse;
     if (max_corr_dist > fine_gate + 1e-4f) {
-        Matrix6d H_f;
-        Vector6d b_f;
+        Matrix7d H_f;
+        Vector7d b_f;
         double sum_sq_f = 0.0;
         double range_f = 0.0;
-        accumulate_depth(T_ij, 1, fine_gate, H_f, b_f, initial_inliers_fine, sum_sq_f, range_f);
+        accumulate_depth(T_ij, 1.0, 1, fine_gate, H_f, b_f, initial_inliers_fine, sum_sq_f, range_f);
         if (initial_inliers_fine >= config.min_iter_inliers) {
             initial_rmse_fine = std::sqrt(sum_sq_f / static_cast<double>(initial_inliers_fine));
         }
@@ -2235,6 +2260,7 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
 
     std::vector<std::pair<size_t, size_t>> sift_matches;
     if (config.enable_sift_visual_term &&
+        config.sift_reproj_weight > 0.0 &&
         !target_i.sift_keypoints.empty() &&
         !source_j.sift_keypoints.empty() &&
         target_i.sift_intrinsics.fx > 0.0f &&
@@ -2262,7 +2288,7 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
         const int step = is_coarse ? config.coarse_step : 1;
         const float dist_gate = is_coarse ? max_corr_dist : fine_gate;
 
-        accumulate_depth(T_ij, step, dist_gate, H, b, inliers, sum_sq, sum_sq_range);
+        accumulate_depth(T_ij, source_scale, step, dist_gate, H, b, inliers, sum_sq, sum_sq_range);
         if (inliers < config.min_iter_inliers) {
             return result;
         }
@@ -2271,25 +2297,25 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
             std::sqrt(sum_sq_range / static_cast<double>(std::max(1, inliers))),
             config.min_range_scale_m,
             config.max_range_scale_m);
-        Vector6d d_fwd;
-        d_fwd << 1.0, 1.0, 1.0, L, L, L;
-        Vector6d d_inv;
-        d_inv << 1.0, 1.0, 1.0, 1.0 / L, 1.0 / L, 1.0 / L;
+        Vector7d d_fwd;
+        d_fwd << 1.0, 1.0, 1.0, L, L, L, L;
+        Vector7d d_inv;
+        d_inv << 1.0, 1.0, 1.0, 1.0 / L, 1.0 / L, 1.0 / L, 1.0 / L;
 
-        Matrix6d H_combined = H;
-        Vector6d b_combined = b;
+        Matrix7d H_combined = H;
+        Vector7d b_combined = b;
         const double inv_n = 1.0 / static_cast<double>(std::max(1, inliers));
-        Matrix6d H_s_comb = inv_n * (d_inv.asDiagonal() * H * d_inv.asDiagonal());
-        Vector6d b_s_comb = inv_n * (d_inv.asDiagonal() * b);
+        Matrix7d H_s_comb = inv_n * (d_inv.asDiagonal() * H * d_inv.asDiagonal());
+        Vector7d b_s_comb = inv_n * (d_inv.asDiagonal() * b);
 
         if (!sift_matches.empty()) {
-            Matrix6d H_vis;
-            Vector6d b_vis;
+            Matrix7d H_vis;
+            Vector7d b_vis;
             int vis_inliers = 0;
             double vis_sum_sq_px = 0.0;
             const double reproj_gate = is_coarse ? config.sift_coarse_gate_px : config.sift_fine_gate_px;
             AccumulateSiftReprojectionSystem(
-                target_i, source_j, sift_matches, T_ij, reproj_gate, config,
+                target_i, source_j, sift_matches, T_ij, source_scale, reproj_gate, config,
                 H_vis, b_vis, vis_inliers, vis_sum_sq_px);
             if (vis_inliers >= config.sift_min_matches) {
                 const double inv_nv = 1.0 / static_cast<double>(vis_inliers);
@@ -2305,10 +2331,9 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
         double L_unused = L;
         Matrix6d H_s;
         Matrix6d P_degen;
-        compute_eigen_observability(H_combined, inliers, sum_sq_range, L_unused, H_s, P_degen);
+        compute_eigen_observability(H_combined.topLeftCorner<6, 6>(), inliers, sum_sq_range, L_unused, H_s, P_degen);
 
-        const Vector6d b_s = b_s_comb;
-        const Vector6d xi_err_s = d_fwd.asDiagonal() * LogSe3(T_ij * T_prior_inv);
+        const Vector6d xi_err_s = d_fwd.head<6>().asDiagonal() * LogSe3(T_ij * T_prior_inv);
 
         // Combine base VIO prior regularization with eigen-projected degeneracy lock
         // so unobservable planar-sliding or symmetry modes stay anchored to VIO prior.
@@ -2320,14 +2345,34 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
             P_total(k + 3, k + 3) += wr_scaled;
         }
 
-        Matrix6d H_total_s = H_s + P_total + config.damping_eps * Matrix6d::Identity();
-        const Vector6d b_total_s = b_s - P_total * xi_err_s;
+        Vector6d delta_xi;
+        double delta_log_scale = 0.0;
+        if (config.enable_relative_depth_scale) {
+            Matrix7d H_total_s7 = 0.5 * (H_s_comb + H_s_comb.transpose());
+            H_total_s7.topLeftCorner<6, 6>() += P_total;
+            H_total_s7(6, 6) += config.prior_scale_reg;
+            H_total_s7 += config.damping_eps * Matrix7d::Identity();
 
-        const Vector6d delta_xi_s = H_total_s.ldlt().solve(b_total_s);
-        if (!delta_xi_s.allFinite()) {
-            return result;
+            Vector7d b_total_s7 = b_s_comb;
+            b_total_s7.head<6>() -= P_total * xi_err_s;
+            b_total_s7(6) -= config.prior_scale_reg * (L * log_scale);
+
+            const Vector7d delta_xi_s7 = H_total_s7.ldlt().solve(b_total_s7);
+            if (!delta_xi_s7.allFinite()) {
+                return result;
+            }
+            delta_xi = d_inv.head<6>().asDiagonal() * delta_xi_s7.head<6>();
+            delta_log_scale = delta_xi_s7(6) / L;
+        } else {
+            Matrix6d H_total_s = H_s + P_total + config.damping_eps * Matrix6d::Identity();
+            const Vector6d b_total_s = b_s_comb.head<6>() - P_total * xi_err_s;
+
+            const Vector6d delta_xi_s = H_total_s.ldlt().solve(b_total_s);
+            if (!delta_xi_s.allFinite()) {
+                return result;
+            }
+            delta_xi = d_inv.head<6>().asDiagonal() * delta_xi_s;
         }
-        const Vector6d delta_xi = d_inv.asDiagonal() * delta_xi_s;
 
         // Cap per-iteration step size to stay inside local linearization basin
         if (delta_xi.head<3>().norm() > config.max_step_translation_m ||
@@ -2336,12 +2381,16 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
         }
 
         T_ij = ExpSe3(delta_xi) * T_ij;
-        if (delta_xi.norm() < config.convergence_delta_norm) {
+        if (config.enable_relative_depth_scale) {
+            log_scale = std::clamp(log_scale + delta_log_scale, -max_log_scale, max_log_scale);
+            source_scale = std::exp(log_scale);
+        }
+        if (delta_xi.norm() + std::abs(delta_log_scale) < config.convergence_delta_norm) {
             break;
         }
     }
 
-    accumulate_depth(T_ij, 1, fine_gate, H, b, inliers, sum_sq, sum_sq_range);
+    accumulate_depth(T_ij, source_scale, 1, fine_gate, H, b, inliers, sum_sq, sum_sq_range);
     if (inliers < config.min_final_inliers) {
         return result;
     }
@@ -2351,15 +2400,15 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
         return result;
     }
 
-    Matrix6d H_final_comb = H;
+    Matrix6d H_final_comb = H.topLeftCorner<6, 6>();
     int final_sift_inliers = 0;
     double final_sift_rmse_px = 0.0;
     if (!sift_matches.empty()) {
-        Matrix6d H_vis_f;
-        Vector6d b_vis_f;
+        Matrix7d H_vis_f;
+        Vector7d b_vis_f;
         double sum_sq_px_f = 0.0;
         AccumulateSiftReprojectionSystem(
-            target_i, source_j, sift_matches, T_ij, config.sift_fine_gate_px, config,
+            target_i, source_j, sift_matches, T_ij, source_scale, config.sift_fine_gate_px, config,
             H_vis_f, b_vis_f, final_sift_inliers, sum_sq_px_f);
         if (final_sift_inliers > 0) {
             final_sift_rmse_px = std::sqrt(sum_sq_px_f / static_cast<double>(final_sift_inliers));
@@ -2367,7 +2416,7 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
         if (final_sift_inliers >= config.sift_min_matches) {
             const double vis_w = config.sift_reproj_weight *
                 std::min(1.0, static_cast<double>(final_sift_inliers) / 30.0);
-            H_final_comb += (vis_w * static_cast<double>(inliers) / static_cast<double>(final_sift_inliers)) * H_vis_f;
+            H_final_comb += (vis_w * static_cast<double>(inliers) / static_cast<double>(final_sift_inliers)) * H_vis_f.topLeftCorner<6, 6>();
         }
     }
 
@@ -2381,12 +2430,12 @@ IcpRefinementResult PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
     // cannot fake lower RMSE by discarding correspondences via a narrower gate.
     double same_gate_ratio = (initial_rmse_fine > 1e-6) ? (final_rmse / initial_rmse_fine) : 1.0;
     if (max_corr_dist > fine_gate + 1e-4f) {
-        Matrix6d H_same;
-        Vector6d b_same;
+        Matrix7d H_same;
+        Vector7d b_same;
         int inliers_same = 0;
         double sum_sq_same = 0.0;
         double sum_sq_range_same = 0.0;
-        accumulate_depth(T_ij, 1, max_corr_dist, H_same, b_same, inliers_same, sum_sq_same, sum_sq_range_same);
+        accumulate_depth(T_ij, source_scale, 1, max_corr_dist, H_same, b_same, inliers_same, sum_sq_same, sum_sq_range_same);
         if (inliers_same < static_cast<int>(config.min_coarse_inlier_retention * initial_inliers_coarse)) {
             return result;
         }

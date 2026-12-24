@@ -426,7 +426,11 @@ class ArScanFragment : Fragment() {
 
             sheet.switchSeqIcpEnabled.isChecked = icp.enabled
             sheet.checkSeqIcpUseGicp.isChecked = icp.usePlaneToPlaneGicp
+            sheet.checkSeqIcpRelScale.isChecked = icp.enableRelativeDepthScale
             sheet.checkSeqIcpSiftRansac.isChecked = icp.enableSiftRansac
+            sheet.seekSeqIcpSiftWeight.progress = (icp.siftReprojWeight * 2f).toInt().coerceIn(0, 12)
+            sheet.tvSeqIcpSiftWeightValue.text =
+                if (icp.siftReprojWeight <= 0f) "Off" else String.format(Locale.US, "%.1fx", icp.siftReprojWeight)
             sheet.seekSeqIcpMaxDist.progress = ((icp.maxCorrespondenceDistM - 0.01f) * 100f).toInt().coerceIn(0, 14)
             sheet.seekSeqIcpMaxRmse.progress = ((icp.maxRmseM - 0.002f) * 1000f).toInt().coerceIn(0, 28)
             sheet.seekSeqIcpErrorRatio.progress = ((icp.maxSameGateRmseRatio - 0.50f) * 100f).toInt().coerceIn(0, 50)
@@ -461,7 +465,9 @@ class ArScanFragment : Fragment() {
             val updatedIcp = SequentialIcpSettings(
                 enabled = sheet.switchSeqIcpEnabled.isChecked,
                 usePlaneToPlaneGicp = sheet.checkSeqIcpUseGicp.isChecked,
+                enableRelativeDepthScale = sheet.checkSeqIcpRelScale.isChecked,
                 enableSiftRansac = sheet.checkSeqIcpSiftRansac.isChecked,
+                siftReprojWeight = sheet.seekSeqIcpSiftWeight.progress * 0.5f,
                 maxCorrespondenceDistM = 0.01f + sheet.seekSeqIcpMaxDist.progress / 100f,
                 maxRmseM = 0.002f + sheet.seekSeqIcpMaxRmse.progress / 1000f,
                 maxSameGateRmseRatio = 0.50f + sheet.seekSeqIcpErrorRatio.progress / 100f,
@@ -483,6 +489,8 @@ class ArScanFragment : Fragment() {
             sheet.tvSlidingSizeValue.text = "${updatedBa.slidingWindowSize} KFs"
             sheet.tvGlobalItersValue.text = "${updatedBa.globalIterations}"
 
+            sheet.tvSeqIcpSiftWeightValue.text =
+                if (updatedIcp.siftReprojWeight <= 0f) "Off" else String.format(Locale.US, "%.1fx", updatedIcp.siftReprojWeight)
             sheet.tvSeqIcpMaxDistValue.text = String.format(Locale.US, "%d cm", (updatedIcp.maxCorrespondenceDistM * 100f).toInt())
             sheet.tvSeqIcpMaxRmseValue.text = String.format(Locale.US, "%d mm", (updatedIcp.maxRmseM * 1000f).toInt())
             sheet.tvSeqIcpErrorRatioValue.text = String.format(Locale.US, "%.2fx", updatedIcp.maxSameGateRmseRatio)
@@ -515,7 +523,9 @@ class ArScanFragment : Fragment() {
 
         sheet.switchSeqIcpEnabled.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
         sheet.checkSeqIcpUseGicp.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.checkSeqIcpRelScale.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
         sheet.checkSeqIcpSiftRansac.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.seekSeqIcpSiftWeight.setOnSeekBarChangeListener(seekListener)
         sheet.seekSeqIcpMaxDist.setOnSeekBarChangeListener(seekListener)
         sheet.seekSeqIcpMaxRmse.setOnSeekBarChangeListener(seekListener)
         sheet.seekSeqIcpErrorRatio.setOnSeekBarChangeListener(seekListener)

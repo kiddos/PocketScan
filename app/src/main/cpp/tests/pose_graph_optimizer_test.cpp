@@ -272,7 +272,9 @@ TEST(PoseGraphOptimizerTest, SequentialIcpConfigClampsAndPersistsAcrossCalls) {
     const SequentialIcpConfig defaults = pgo.GetSequentialIcpConfig();
     EXPECT_TRUE(defaults.enabled);
     EXPECT_TRUE(defaults.use_plane_to_plane_gicp);
+    EXPECT_TRUE(defaults.enable_relative_depth_scale);
     EXPECT_FALSE(defaults.enable_sift_ransac);
+    EXPECT_FLOAT_EQ(defaults.sift_reproj_weight, 3.0f);
     EXPECT_FLOAT_EQ(defaults.max_rmse_m, 0.005f);
     EXPECT_FLOAT_EQ(defaults.max_same_gate_rmse_ratio, 0.70f);
     EXPECT_EQ(defaults.min_inliers, 100);
@@ -281,7 +283,9 @@ TEST(PoseGraphOptimizerTest, SequentialIcpConfigClampsAndPersistsAcrossCalls) {
     SequentialIcpConfig custom;
     custom.enabled = false;
     custom.use_plane_to_plane_gicp = false;
+    custom.enable_relative_depth_scale = false;
     custom.enable_sift_ransac = true;
+    custom.sift_reproj_weight = 4.5f;
     custom.max_correspondence_dist_m = 0.12f;
     custom.max_rmse_m = 0.015f;
     custom.max_same_gate_rmse_ratio = 0.85f;
@@ -295,7 +299,9 @@ TEST(PoseGraphOptimizerTest, SequentialIcpConfigClampsAndPersistsAcrossCalls) {
     const SequentialIcpConfig readback = pgo.GetSequentialIcpConfig();
     EXPECT_FALSE(readback.enabled);
     EXPECT_FALSE(readback.use_plane_to_plane_gicp);
+    EXPECT_FALSE(readback.enable_relative_depth_scale);
     EXPECT_TRUE(readback.enable_sift_ransac);
+    EXPECT_FLOAT_EQ(readback.sift_reproj_weight, 4.5f);
     EXPECT_FLOAT_EQ(readback.max_correspondence_dist_m, 0.12f);
     EXPECT_FLOAT_EQ(readback.max_rmse_m, 0.015f);
     EXPECT_FLOAT_EQ(readback.max_same_gate_rmse_ratio, 0.85f);
@@ -310,11 +316,17 @@ TEST(PoseGraphOptimizerTest, SequentialIcpConfigClampsAndPersistsAcrossCalls) {
     extreme.min_inliers = 1;
     extreme.min_well_constrained_dofs = 99;
     extreme.max_rmse_m = 5.0f;
+    extreme.sift_reproj_weight = 25.0f;
     pgo.SetSequentialIcpConfig(extreme);
     const SequentialIcpConfig clamped = pgo.GetSequentialIcpConfig();
     EXPECT_EQ(clamped.min_inliers, 20);
     EXPECT_EQ(clamped.min_well_constrained_dofs, 6);
     EXPECT_FLOAT_EQ(clamped.max_rmse_m, 0.050f);
+    EXPECT_FLOAT_EQ(clamped.sift_reproj_weight, 10.0f);
+
+    extreme.sift_reproj_weight = -1.0f;
+    pgo.SetSequentialIcpConfig(extreme);
+    EXPECT_FLOAT_EQ(pgo.GetSequentialIcpConfig().sift_reproj_weight, 0.0f);
 }
 
 TEST(PoseGraphOptimizerTest, RefineRelativePoseProjectiveIcpGicpConvergesAndMatchesPointToPlane) {
@@ -428,6 +440,98 @@ TEST(PoseGraphOptimizerTest, RefineRelativePoseProjectiveIcpGicpConvergesAndMatc
 
     run_and_check(true);
     run_and_check(false);
+}
+
+TEST(PoseGraphOptimizerTest, RefineRelativePoseProjectiveIcpRelativeScaleAbsorbsDepthScaleBias) {
+    // Build a synthetic 5-plane room corner, then inject a 4% depth scale bias on source_j
+    // with an unperturbed pose prior T_prior = T_gt_ij. With 7-DOF relative scale enabled,
+    // scale absorbs the bias so camera translation drift stays much smaller than 6-DOF ICP.
+    const int w = 160;
+    const int h = 120;
+    Intrinsics intr;
+    intr.width = w;
+    intr.height = h;
+    intr.fx = 100.0f;
+    intr.fy = 100.0f;
+    intr.cx = 80.0f;
+    intr.cy = 60.0f;
+
+    struct Plane {
+        Eigen::Vector3f n;
+        float d;
+    };
+    const std::vector<Plane> planes = {
+        {Eigen::Vector3f(0.0f, 0.0f, -1.0f).normalized(), -1.15f},
+        {Eigen::Vector3f(-0.85f, 0.0f, -1.0f).normalized(), -0.85f / Eigen::Vector3f(-0.85f, 0.0f, -1.0f).norm()},
+        {Eigen::Vector3f(0.85f, 0.0f, -1.0f).normalized(), -0.85f / Eigen::Vector3f(0.85f, 0.0f, -1.0f).norm()},
+        {Eigen::Vector3f(0.0f, -0.80f, -1.0f).normalized(), -0.80f / Eigen::Vector3f(0.0f, -0.80f, -1.0f).norm()},
+        {Eigen::Vector3f(0.0f, 0.80f, -1.0f).normalized(), -0.80f / Eigen::Vector3f(0.0f, 0.80f, -1.0f).norm()},
+    };
+
+    auto make_cloud = [&](const Eigen::Matrix4f& T_cam_to_scene, float depth_scale) {
+        OrganizedSurfaceCloud cloud;
+        cloud.intrinsics = intr;
+        cloud.points_c.assign(static_cast<size_t>(w * h), Eigen::Vector3f::Zero());
+        cloud.normals_c.assign(static_cast<size_t>(w * h), Eigen::Vector3f::Zero());
+
+        const Eigen::Matrix3f R_sc = T_cam_to_scene.block<3, 3>(0, 0);
+        const Eigen::Vector3f t_sc = T_cam_to_scene.block<3, 1>(0, 3);
+
+        for (int v = 0; v < h; ++v) {
+            for (int u = 0; u < w; ++u) {
+                const float rx = (static_cast<float>(u) - intr.cx) / intr.fx;
+                const float ry = (static_cast<float>(v) - intr.cy) / intr.fy;
+                const Eigen::Vector3f ray_c(rx, ry, 1.0f);
+                const Eigen::Vector3f ray_s = R_sc * ray_c;
+
+                float best_z = 1e9f;
+                Eigen::Vector3f best_n = Eigen::Vector3f::Zero();
+                for (const auto& pl : planes) {
+                    const float denom = pl.n.dot(ray_s);
+                    if (denom >= -0.05f) continue;
+                    const float z = (pl.d - pl.n.dot(t_sc)) / denom;
+                    if (z > 0.2f && z < best_z) {
+                        best_z = z;
+                        best_n = pl.n;
+                    }
+                }
+                if (best_z > 3.0f) continue;
+                const size_t idx = static_cast<size_t>(v * w + u);
+                cloud.points_c[idx] = ray_c * (best_z * depth_scale);
+                cloud.normals_c[idx] = (R_sc.transpose() * best_n).normalized();
+                ++cloud.valid_count;
+            }
+        }
+        return cloud;
+    };
+
+    const OrganizedSurfaceCloud target_i = make_cloud(Eigen::Matrix4f::Identity(), 1.0f);
+    Eigen::Matrix4f T_gt_ij = Eigen::Matrix4f::Identity();
+    T_gt_ij.block<3, 1>(0, 3) = Eigen::Vector3f(0.015f, -0.010f, 0.008f);
+    const OrganizedSurfaceCloud source_j = make_cloud(T_gt_ij, 1.04f);
+
+    auto run_drift = [&](bool enable_rel_scale) -> float {
+        IcpConfig cfg;
+        cfg.use_plane_to_plane_gicp = true;
+        cfg.enable_relative_depth_scale = enable_rel_scale;
+        cfg.prior_scale_reg = 0.01;
+        cfg.max_correspondence_dist_m = 0.08f;
+        cfg.prior_translation_reg = 0.01f;
+        cfg.prior_rotation_reg = 0.01f;
+        cfg.lambda_degenerate = 0.005;
+        cfg.max_iterations = 10;
+
+        const IcpRefinementResult res =
+            PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(target_i, source_j, T_gt_ij, cfg);
+        EXPECT_TRUE(res.converged);
+        const Eigen::Matrix4f err_T = res.T_ij * T_gt_ij.inverse();
+        return err_T.block<3, 1>(0, 3).norm();
+    };
+
+    const float err_t_6dof = run_drift(false);
+    const float err_t_7dof = run_drift(true);
+    EXPECT_LT(err_t_7dof, err_t_6dof * 0.5f);
+    EXPECT_LT(err_t_7dof, 0.015f);
 }
 
 }  // namespace

@@ -267,6 +267,11 @@ int main(int argc, char** argv) {
     int ba_enabled = 1;
     int icp_gicp = 1;
     int sift_ransac = 0;
+    float icp_prior_reg_override = -1.0f;
+    float icp_degen_weight_override = -1.0f;
+    int icp_rel_scale = 1;
+    float icp_scale_reg = 0.01f;
+    float icp_sift_weight = -1.0f;
     float min_trans_delta = ArCoreTracker::kMinTranslationDeltaMeters;
     float min_rot_deg = 10.0f;
 
@@ -301,6 +306,11 @@ int main(int argc, char** argv) {
         else if (arg == "--ba-enabled") ba_enabled = std::stoi(next_val());
         else if (arg == "--icp-gicp") icp_gicp = std::stoi(next_val());
         else if (arg == "--sift-ransac") sift_ransac = std::stoi(next_val());
+        else if (arg == "--icp-prior-reg") icp_prior_reg_override = std::stof(next_val());
+        else if (arg == "--icp-degen-weight") icp_degen_weight_override = std::stof(next_val());
+        else if (arg == "--icp-rel-scale") icp_rel_scale = std::stoi(next_val());
+        else if (arg == "--icp-scale-reg") icp_scale_reg = std::stof(next_val());
+        else if (arg == "--icp-sift-weight") icp_sift_weight = std::stof(next_val());
         else if (arg == "--min-trans-delta") min_trans_delta = std::stof(next_val());
         else if (arg == "--min-rot-deg") min_rot_deg = std::stof(next_val());
         else if (arg == "--roi" && i + 6 < argc) {
@@ -499,7 +509,15 @@ int main(int argc, char** argv) {
     pose_graph.SetBaConfig(ba_cfg);
     SequentialIcpConfig seq_icp_cfg = pose_graph.GetSequentialIcpConfig();
     seq_icp_cfg.use_plane_to_plane_gicp = (icp_gicp != 0);
+    seq_icp_cfg.enable_relative_depth_scale = (icp_rel_scale != 0);
     seq_icp_cfg.enable_sift_ransac = (sift_ransac != 0);
+    if (icp_sift_weight >= 0.0f) {
+        seq_icp_cfg.sift_reproj_weight = icp_sift_weight;
+    }
+    if (icp_prior_reg_override >= 0.0f) {
+        seq_icp_cfg.prior_translation_reg = icp_prior_reg_override;
+        seq_icp_cfg.prior_rotation_reg = icp_prior_reg_override;
+    }
     pose_graph.SetSequentialIcpConfig(seq_icp_cfg);
 
     TsdfVolumeManager tsdf(voxel_size, sdf_trunc, 16, 4);
@@ -714,8 +732,19 @@ int main(int argc, char** argv) {
 
                 IcpConfig cfg;
                 cfg.max_correspondence_dist_m = reg.corr_dist_m;
-                cfg.prior_translation_reg = reg.prior_reg;
-                cfg.prior_rotation_reg = reg.prior_reg;
+                const float eff_prior_reg = (icp_prior_reg_override >= 0.0f)
+                    ? icp_prior_reg_override
+                    : reg.prior_reg;
+                cfg.prior_translation_reg = eff_prior_reg;
+                cfg.prior_rotation_reg = eff_prior_reg;
+                if (icp_degen_weight_override >= 0.0f) {
+                    cfg.degenerate_prior_weight = static_cast<double>(icp_degen_weight_override);
+                }
+                cfg.enable_relative_depth_scale = (icp_rel_scale != 0);
+                cfg.prior_scale_reg = static_cast<double>(icp_scale_reg);
+                if (icp_sift_weight >= 0.0f) {
+                    cfg.sift_reproj_weight = static_cast<double>(icp_sift_weight);
+                }
                 cfg.max_iterations = reg.max_iters;
                 cfg.use_plane_to_plane_gicp = reg.use_gicp;
                 cfg.enable_sift_visual_term = reg.enable_sift;
