@@ -10,7 +10,6 @@
 #include <Eigen/Dense>
 #include <arcore_c_api.h>
 #include <open3d/Open3D.h>
-#include <tensorflow/lite/c/c_api.h>
 
 #ifdef __ANDROID__
 #include <android/asset_manager.h>
@@ -594,6 +593,44 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestSpar
 }
 
 JNIEXPORT jfloatArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestSiftPoints(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jint max_points) {
+    if (env == nullptr || max_points <= 0) {
+        return nullptr;
+    }
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return nullptr;
+    }
+
+    const std::vector<Eigen::Vector4f> pts =
+        pipeline->GetLatestSiftPoints(static_cast<size_t>(max_points));
+    if (pts.empty()) {
+        return nullptr;
+    }
+
+    std::vector<float> flat;
+    flat.reserve(pts.size() * 4u);
+    for (const auto& p : pts) {
+        flat.push_back(p.x());
+        flat.push_back(p.y());
+        flat.push_back(p.z());
+        flat.push_back(p.w());
+    }
+
+    jfloatArray arr = env->NewFloatArray(static_cast<jsize>(flat.size()));
+    if (arr == nullptr) {
+        return nullptr;
+    }
+    env->SetFloatArrayRegion(
+        arr, 0, static_cast<jsize>(flat.size()), flat.data());
+    return arr;
+}
+
+JNIEXPORT jfloatArray JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetRoiWireframeVertices(
     JNIEnv* env,
     jobject /*thiz*/,
@@ -1050,7 +1087,11 @@ Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(
     oss << "PocketScan Native Ready\n"
         << "• Eigen " << EIGEN_WORLD_VERSION << "." << EIGEN_MAJOR_VERSION << "." << EIGEN_MINOR_VERSION
         << " (det=" << static_cast<int>(pose.determinant()) << ")\n"
+#ifdef __ANDROID__
+        << "• LiteRT v2.5.0 (CompiledModel)\n"
+#else
         << "• LiteRT v" << TfLiteVersion() << "\n"
+#endif
         << "• Open3D ScalableTSDFVolume initialized\n"
         << "• ARCore C SDK linked\n"
         << "• ReconstructionPipeline & JNI Bridge active";

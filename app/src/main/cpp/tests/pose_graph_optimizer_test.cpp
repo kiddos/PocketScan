@@ -621,5 +621,58 @@ TEST(PoseGraphOptimizerTest, CovisibilityLocalBaBfsPartitionsRefinedConstantIgno
     EXPECT_NEAR(nodes_after[8].T_wc(0, 3), nodes_before[8].T_wc(0, 3), 1e-6f);
 }
 
+TEST(PoseGraphOptimizerTest, GetLatestSiftPointsTransformsToWorldAndRespectsCap) {
+    PoseGraphOptimizer opt;
+    EXPECT_TRUE(opt.GetLatestSiftPoints().empty());
+
+    constexpr int kW = 160;
+    constexpr int kH = 120;
+    MetricKeyframe kf;
+    kf.frame_id = 1;
+    kf.timestamp_ns = 1000000;
+    kf.depth_intrinsics = Intrinsics{140.0f, 140.0f, 80.0f, 60.0f, kW, kH};
+    kf.T_wc = Eigen::Matrix4f::Identity();
+    kf.T_wc(0, 3) = 1.5f;
+    kf.T_wc(1, 3) = -0.4f;
+    kf.T_wc(2, 3) = 2.2f;
+    kf.alignment_confidence = 1.0f;
+
+    // High-contrast multi-scale blobs/checkerboard texture so VLFeat SIFT detects keypoints
+    kf.rgb_aligned.resize(static_cast<size_t>(kW) * static_cast<size_t>(kH) * 3u, 0);
+    kf.metric_depth_m.assign(static_cast<size_t>(kW) * static_cast<size_t>(kH), 1.2f);
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            const bool checker = ((x / 10) + (y / 10)) % 2 == 0;
+            const bool inner = ((x % 10) >= 3 && (x % 10) <= 6 && (y % 10) >= 3 && (y % 10) <= 6);
+            const uint8_t v = (checker ^ inner) ? 240 : 15;
+            const size_t base = static_cast<size_t>(y * kW + x) * 3u;
+            kf.rgb_aligned[base + 0] = v;
+            kf.rgb_aligned[base + 1] = v;
+            kf.rgb_aligned[base + 2] = v;
+        }
+    }
+
+    opt.AddMetricKeyframe(kf);
+
+    const auto pts = opt.GetLatestSiftPoints(512);
+    ASSERT_FALSE(pts.empty());
+    for (const auto& p : pts) {
+        EXPECT_TRUE(p.allFinite());
+        EXPECT_GT(p.w(), 0.0f);
+        EXPECT_LE(p.w(), 1.0f);
+        // Camera-space z = 1.2m, T_wc translation = (1.5, -0.4, 2.2) -> world z ~ 3.4m
+        EXPECT_NEAR(p.z(), 3.4f, 0.05f);
+        EXPECT_GT(p.x(), 0.5f);
+        EXPECT_LT(p.x(), 2.5f);
+    }
+
+    const auto capped = opt.GetLatestSiftPoints(5);
+    EXPECT_LE(capped.size(), 5u);
+    EXPECT_EQ(capped.size(), std::min<size_t>(5, pts.size()));
+
+    opt.Reset();
+    EXPECT_TRUE(opt.GetLatestSiftPoints().empty());
+}
+
 }  // namespace
 }  // namespace pocketscan

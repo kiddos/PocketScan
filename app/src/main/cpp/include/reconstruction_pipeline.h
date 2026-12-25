@@ -277,6 +277,7 @@ public:
      */
 
     std::vector<Eigen::Vector4f> GetLatestSparsePoints(size_t max_points = 256) const;
+    std::vector<Eigen::Vector4f> GetLatestSiftPoints(size_t max_points = 512) const;
     void GetCameraTextureUvs(float* out_uvs) const noexcept;
     void GetCpuImageTextureUvs(float* out_uvs) const noexcept;
     bool GetCameraViewProjectionMatrix(float* out_16_floats) const noexcept;

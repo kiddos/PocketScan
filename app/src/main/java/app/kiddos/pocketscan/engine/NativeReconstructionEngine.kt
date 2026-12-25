@@ -283,6 +283,13 @@ class NativeReconstructionEngine {
         }
     }
 
+    fun getLatestSiftPoints(maxPoints: Int = 512): FloatArray? {
+        readLock.withLock {
+            if (nativeHandle == 0L) return null
+            return nativeGetLatestSiftPoints(nativeHandle, maxPoints)
+        }
+    }
+
     fun getRoiWireframeVertices(): FloatArray? {
         readLock.withLock {
             if (nativeHandle == 0L) return null
@@ -495,6 +502,7 @@ class NativeReconstructionEngine {
     external fun nativeGetScanProgress(handle: Long): ScanProgress
     external fun nativeGetLatestDepthHeatmapRgba(handle: Long, width: Int, height: Int): ByteArray?
     external fun nativeGetLatestSparsePoints(handle: Long, maxPoints: Int): FloatArray?
+    external fun nativeGetLatestSiftPoints(handle: Long, maxPoints: Int): FloatArray?
     external fun nativeGetRoiWireframeVertices(handle: Long): FloatArray?
     external fun nativeGetCameraTextureUvs(handle: Long, outUvs: FloatArray): Boolean
     external fun nativeGetCpuImageTextureUvs(handle: Long, outUvs: FloatArray): Boolean

@@ -366,6 +366,7 @@ public:
     std::vector<PoseGraphNode> GetNodesSnapshot() const;
     std::vector<PoseGraphEdge> GetEdgesSnapshot() const;
     bool GetOptimizedPose(uint64_t frame_id, Eigen::Matrix4f& out_T_wc) const;
+    std::vector<Eigen::Vector4f> GetLatestSiftPoints(size_t max_points = 512) const;
 
     void SetMinLoopSeparation(size_t min_sep);
     void SetMaxLoopTranslationM(float max_trans_m);

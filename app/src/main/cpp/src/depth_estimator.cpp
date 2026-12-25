@@ -19,10 +19,6 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanDepth", __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanDepth", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketScanDepth", __VA_ARGS__)
-
-static void TfLiteErrorReporterCallback(void* /*user_data*/, const char* format, va_list args) {
-    __android_log_vprint(ANDROID_LOG_ERROR, "PocketScanDepth", format, args);
-}
 #else
 #define LOGI(...)
 #define LOGW(...)
@@ -1087,6 +1083,17 @@ DepthEstimator::~DepthEstimator() {
 }
 
 void DepthEstimator::Shutdown() {
+#ifdef __ANDROID__
+    DestroyLiteRtCompiledState();
+    if (litert_model_ != nullptr) {
+        LiteRtDestroyModel(litert_model_);
+        litert_model_ = nullptr;
+    }
+    if (litert_env_ != nullptr) {
+        LiteRtDestroyEnvironment(litert_env_);
+        litert_env_ = nullptr;
+    }
+#else
     if (interpreter_ != nullptr) {
         TfLiteInterpreterDelete(interpreter_);
         interpreter_ = nullptr;
@@ -1107,6 +1114,7 @@ void DepthEstimator::Shutdown() {
         TfLiteModelDelete(model_);
         model_ = nullptr;
     }
+#endif
     model_buffer_.clear();
     active_backend_ = DepthBackendDelegate::kNone;
     last_backend_summary_.clear();
@@ -1252,6 +1260,7 @@ bool DepthEstimator::InitializeFromBuffer(
     return SetupInterpreterWithFallbackChain(cache_dir, options);
 }
 
+#ifndef __ANDROID__
 bool DepthEstimator::ResetModel() {
     if (interpreter_ != nullptr) {
         TfLiteInterpreterDelete(interpreter_);
@@ -1283,6 +1292,7 @@ bool DepthEstimator::ResetModel() {
     }
     return true;
 }
+#endif
 
 const char* DepthEstimator::GetBackendName(DepthBackendDelegate backend) noexcept {
     switch (backend) {
@@ -1290,6 +1300,8 @@ const char* DepthEstimator::GetBackendName(DepthBackendDelegate backend) noexcep
         case DepthBackendDelegate::kNnapi: return "NNAPI_NPU_GPU";
         case DepthBackendDelegate::kXnnpackCpu: return "XNNPACK_CPU";
         case DepthBackendDelegate::kDefaultCpu: return "Default_CPU";
+        case DepthBackendDelegate::kLiteRtGpu: return "LiteRT_GPU";
+        case DepthBackendDelegate::kLiteRtCpu: return "LiteRT_CPU";
         default: return "None";
     }
 }
@@ -1299,7 +1311,7 @@ bool DepthEstimator::ValidateDelegateWithWarmup(
     const char* delegate_name,
     float max_steady_ms,
     std::string& out_reason) {
-    if (interpreter_ == nullptr || input_width_ <= 0 || input_height_ <= 0 ||
+    if (!IsInitialized() || input_width_ <= 0 || input_height_ <= 0 ||
         output_width_ <= 0 || output_height_ <= 0) {
         out_reason = "invalid_dims";
         return false;
@@ -1310,15 +1322,21 @@ bool DepthEstimator::ValidateDelegateWithWarmup(
     const size_t out_count =
         static_cast<size_t>(output_width_) * static_cast<size_t>(output_height_);
     std::vector<float> warmup_in(in_count, 0.0f);
-    const float inv_denom = 1.0f / static_cast<float>(std::max(1, input_width_ + input_height_));
+    // Structured multi-scale geometric + gradient pattern so ViT produces strong depth structure
     for (int y = 0; y < input_height_; ++y) {
+        const float ny = static_cast<float>(y) / static_cast<float>(std::max(1, input_height_ - 1));
         for (int x = 0; x < input_width_; ++x) {
-            const float val = static_cast<float>(x + y) * inv_denom;
+            const float nx = static_cast<float>(x) / static_cast<float>(std::max(1, input_width_ - 1));
+            const bool box = (nx > 0.25f && nx < 0.65f && ny > 0.20f && ny < 0.70f);
+            const bool stripe = (((x / 24) + (y / 24)) % 2) == 0;
+            const float r = std::clamp(0.15f + 0.55f * nx + (box ? 0.25f : 0.0f), 0.0f, 1.0f);
+            const float g = std::clamp(0.15f + 0.55f * ny + (stripe ? 0.20f : 0.0f), 0.0f, 1.0f);
+            const float b = std::clamp(0.20f + 0.50f * (1.0f - nx) + (box && stripe ? 0.25f : 0.0f), 0.0f, 1.0f);
             const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(input_width_) +
                                 static_cast<size_t>(x)) * 3u;
-            warmup_in[idx + 0] = val;
-            warmup_in[idx + 1] = val;
-            warmup_in[idx + 2] = val;
+            warmup_in[idx + 0] = r;
+            warmup_in[idx + 1] = g;
+            warmup_in[idx + 2] = b;
         }
     }
     std::vector<float> warmup_out(out_count, 0.0f);
@@ -1369,6 +1387,53 @@ bool DepthEstimator::ValidateDelegateWithWarmup(
         return false;
     }
 
+#ifdef __ANDROID__
+    if (candidate_backend == DepthBackendDelegate::kLiteRtGpu && !is_moge_multi_output_) {
+        std::vector<float> cpu_ref;
+        if (ComputeLiteRtCpuReferenceOutput(warmup_in, cpu_ref) &&
+            cpu_ref.size() == warmup_out.size() && !cpu_ref.empty()) {
+            double sum_g = 0.0, sum_c = 0.0;
+            float g_min = warmup_out[0], g_max = warmup_out[0];
+            float c_min = cpu_ref[0], c_max = cpu_ref[0];
+            for (size_t i = 0; i < warmup_out.size(); ++i) {
+                const float g = warmup_out[i];
+                const float c = cpu_ref[i];
+                sum_g += g;
+                sum_c += c;
+                g_min = std::min(g_min, g);
+                g_max = std::max(g_max, g);
+                c_min = std::min(c_min, c);
+                c_max = std::max(c_max, c);
+            }
+            const double n = static_cast<double>(warmup_out.size());
+            const double mean_g = sum_g / n;
+            const double mean_c = sum_c / n;
+            double var_g = 0.0, var_c = 0.0, cov = 0.0;
+            for (size_t i = 0; i < warmup_out.size(); ++i) {
+                const double dg = static_cast<double>(warmup_out[i]) - mean_g;
+                const double dc = static_cast<double>(cpu_ref[i]) - mean_c;
+                var_g += dg * dg;
+                var_c += dc * dc;
+                cov += dg * dc;
+            }
+            const double std_g = std::sqrt(var_g / n);
+            const double std_c = std::sqrt(var_c / n);
+            const double denom = std::sqrt(var_g * var_c);
+            const double corr = (denom > 1e-12) ? (cov / denom) : 0.0;
+            LOGI("Warmup GPU vs CPU parity [%s]: corr=%.4f | gpu=[%.3f,%.3f](std=%.3f) | cpu=[%.3f,%.3f](std=%.3f)",
+                 delegate_name, corr, g_min, g_max, std_g, c_min, c_max, std_c);
+            if (std_g < 1e-4 || corr < 0.90) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "rejected(corr=%.3f)", corr);
+                out_reason = buf;
+                LOGW("Warmup guard rejected %s: GPU output diverged from CPU (corr=%.4f, std_g=%.4f)",
+                     delegate_name, corr, std_g);
+                return false;
+            }
+        }
+    }
+#endif
+
     char buf[64];
     std::snprintf(buf, sizeof(buf), "ok(cold=%.0fms,steady=%.0fms)", t1_ms, t2_ms);
     out_reason = buf;
@@ -1376,6 +1441,568 @@ bool DepthEstimator::ValidateDelegateWithWarmup(
     return true;
 }
 
+#ifdef __ANDROID__
+void DepthEstimator::DestroyLiteRtCompiledState() {
+    for (LiteRtTensorBuffer buf : litert_input_buffers_) {
+        if (buf != nullptr) {
+            LiteRtDestroyTensorBuffer(buf);
+        }
+    }
+    litert_input_buffers_.clear();
+    for (LiteRtTensorBuffer buf : litert_output_buffers_) {
+        if (buf != nullptr) {
+            LiteRtDestroyTensorBuffer(buf);
+        }
+    }
+    litert_output_buffers_.clear();
+    litert_output_byte_sizes_.clear();
+    litert_input_byte_size_ = 0;
+    if (litert_compiled_model_ != nullptr) {
+        LiteRtDestroyCompiledModel(litert_compiled_model_);
+        litert_compiled_model_ = nullptr;
+    }
+}
+
+bool DepthEstimator::ValidateAndAllocateLiteRtBuffers() {
+    if (litert_env_ == nullptr || litert_model_ == nullptr || litert_compiled_model_ == nullptr) {
+        return false;
+    }
+
+    LiteRtSubgraph subgraph = nullptr;
+    LiteRtParamIndex num_sigs = 0;
+    if (LiteRtGetNumModelSignatures(litert_model_, &num_sigs) == kLiteRtStatusOk && num_sigs > 0) {
+        LiteRtSignature sig = nullptr;
+        if (LiteRtGetModelSignature(litert_model_, 0, &sig) == kLiteRtStatusOk && sig != nullptr) {
+            LiteRtGetSignatureSubgraph(sig, &subgraph);
+        }
+    }
+    if (subgraph == nullptr) {
+        LiteRtParamIndex main_idx = 0;
+        if (LiteRtGetMainModelSubgraphIndex(litert_model_, &main_idx) != kLiteRtStatusOk ||
+            LiteRtGetModelSubgraph(litert_model_, main_idx, &subgraph) != kLiteRtStatusOk ||
+            subgraph == nullptr) {
+            return false;
+        }
+    }
+
+    LiteRtParamIndex num_inputs = 0;
+    LiteRtParamIndex num_outputs = 0;
+    if (LiteRtGetNumSubgraphInputs(subgraph, &num_inputs) != kLiteRtStatusOk ||
+        LiteRtGetNumSubgraphOutputs(subgraph, &num_outputs) != kLiteRtStatusOk ||
+        num_inputs < 1 || num_outputs < 1) {
+        return false;
+    }
+
+    LiteRtTensor in_tensor = nullptr;
+    LiteRtRankedTensorType in_type{};
+    if (LiteRtGetSubgraphInput(subgraph, 0, &in_tensor) != kLiteRtStatusOk ||
+        LiteRtGetRankedTensorType(in_tensor, &in_type) != kLiteRtStatusOk ||
+        in_type.element_type != kLiteRtElementTypeFloat32 ||
+        in_type.layout.rank != 4) {
+        return false;
+    }
+
+    const int d1 = in_type.layout.dimensions[1];
+    const int d2 = in_type.layout.dimensions[2];
+    const int d3 = in_type.layout.dimensions[3];
+    if (d3 == 3 && d1 > 3 && d2 > 3) {
+        input_is_nchw_ = false;
+        input_height_ = d1;
+        input_width_ = d2;
+        input_channels_ = 3;
+    } else if (d1 == 3 && d2 > 3 && d3 > 3) {
+        input_is_nchw_ = true;
+        input_channels_ = 3;
+        input_height_ = d2;
+        input_width_ = d3;
+    } else {
+        return false;
+    }
+
+    is_moge_multi_output_ = false;
+    moge_points_output_index_ = -1;
+    moge_alt_vec3_output_index_ = -1;
+    moge_mask_output_index_ = -1;
+    moge_scale_output_index_ = -1;
+
+    std::vector<LiteRtRankedTensorType> out_types(num_outputs);
+    litert_output_byte_sizes_.assign(num_outputs, 0);
+
+    if (num_outputs == 1) {
+        LiteRtTensor out_tensor = nullptr;
+        if (LiteRtGetSubgraphOutput(subgraph, 0, &out_tensor) != kLiteRtStatusOk ||
+            LiteRtGetRankedTensorType(out_tensor, &out_types[0]) != kLiteRtStatusOk ||
+            out_types[0].element_type != kLiteRtElementTypeFloat32) {
+            return false;
+        }
+        const uint32_t out_dims = out_types[0].layout.rank;
+        if (out_dims == 4) {
+            const int od1 = out_types[0].layout.dimensions[1];
+            const int od2 = out_types[0].layout.dimensions[2];
+            const int od3 = out_types[0].layout.dimensions[3];
+            if (od1 == 1 && od2 > 1 && od3 > 1) {
+                output_height_ = od2;
+                output_width_ = od3;
+            } else {
+                output_height_ = od1;
+                output_width_ = od2;
+            }
+        } else if (out_dims == 3) {
+            output_height_ = out_types[0].layout.dimensions[1];
+            output_width_ = out_types[0].layout.dimensions[2];
+        } else {
+            return false;
+        }
+        if (output_height_ <= 0 || output_width_ <= 0) {
+            return false;
+        }
+        litert_output_byte_sizes_[0] =
+            static_cast<size_t>(output_width_) * static_cast<size_t>(output_height_) * sizeof(float);
+    } else {
+        std::vector<int> vec3_indices;
+        int vec3_h = 0;
+        int vec3_w = 0;
+        for (LiteRtParamIndex i = 0; i < num_outputs; ++i) {
+            LiteRtTensor t = nullptr;
+            if (LiteRtGetSubgraphOutput(subgraph, i, &t) != kLiteRtStatusOk ||
+                LiteRtGetRankedTensorType(t, &out_types[i]) != kLiteRtStatusOk ||
+                out_types[i].element_type != kLiteRtElementTypeFloat32) {
+                return false;
+            }
+            const uint32_t nd = out_types[i].layout.rank;
+            size_t total_elems = 1;
+            for (uint32_t k = 0; k < nd; ++k) {
+                total_elems *= static_cast<size_t>(std::max<int32_t>(1, out_types[i].layout.dimensions[k]));
+            }
+            litert_output_byte_sizes_[i] = total_elems * sizeof(float);
+            if (total_elems == 1u) {
+                moge_scale_output_index_ = static_cast<int>(i);
+            } else if (nd == 4 && out_types[i].layout.dimensions[3] == 3 &&
+                       out_types[i].layout.dimensions[1] > 1 &&
+                       out_types[i].layout.dimensions[2] > 1) {
+                vec3_indices.push_back(static_cast<int>(i));
+                vec3_h = out_types[i].layout.dimensions[1];
+                vec3_w = out_types[i].layout.dimensions[2];
+            } else if (nd == 4 && out_types[i].layout.dimensions[3] == 1 &&
+                       out_types[i].layout.dimensions[1] > 1 &&
+                       out_types[i].layout.dimensions[2] > 1) {
+                moge_mask_output_index_ = static_cast<int>(i);
+            }
+        }
+        if (vec3_indices.empty() || vec3_h <= 0 || vec3_w <= 0) {
+            return false;
+        }
+        is_moge_multi_output_ = true;
+        output_height_ = vec3_h;
+        output_width_ = vec3_w;
+        has_builtin_imagenet_norm_ = true;
+        moge_points_output_index_ = vec3_indices[0];
+        if (vec3_indices.size() >= 2) {
+            moge_alt_vec3_output_index_ = vec3_indices[1];
+            for (int idx : vec3_indices) {
+                LiteRtTensor t = nullptr;
+                const char* name_c = nullptr;
+                if (LiteRtGetSubgraphOutput(subgraph, static_cast<LiteRtParamIndex>(idx), &t) == kLiteRtStatusOk &&
+                    LiteRtGetTensorName(t, &name_c) == kLiteRtStatusOk && name_c != nullptr) {
+                    const std::string name(name_c);
+                    if (name.find("point") != std::string::npos || name.find(":0") != std::string::npos) {
+                        moge_points_output_index_ = idx;
+                        moge_alt_vec3_output_index_ =
+                            (idx == vec3_indices[0]) ? vec3_indices[1] : vec3_indices[0];
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Allocate managed input/output tensor buffers matching CompiledModel requirements.
+    litert_input_byte_size_ =
+        static_cast<size_t>(input_width_) * static_cast<size_t>(input_height_) * 3u * sizeof(float);
+    litert_input_buffers_.assign(num_inputs, nullptr);
+    for (LiteRtParamIndex i = 0; i < num_inputs; ++i) {
+        LiteRtTensor t = nullptr;
+        LiteRtRankedTensorType t_type{};
+        LiteRtTensorBufferRequirements reqs = nullptr;
+        if (LiteRtGetSubgraphInput(subgraph, i, &t) != kLiteRtStatusOk ||
+            LiteRtGetRankedTensorType(t, &t_type) != kLiteRtStatusOk ||
+            LiteRtGetCompiledModelInputBufferRequirements(litert_compiled_model_, 0, i, &reqs) != kLiteRtStatusOk ||
+            LiteRtCreateManagedTensorBufferFromRequirements(
+                litert_env_, &t_type, reqs, &litert_input_buffers_[i]) != kLiteRtStatusOk) {
+            LOGE("LiteRT failed creating input tensor buffer #%zu", static_cast<size_t>(i));
+            return false;
+        }
+    }
+
+    litert_output_buffers_.assign(num_outputs, nullptr);
+    for (LiteRtParamIndex i = 0; i < num_outputs; ++i) {
+        LiteRtTensorBufferRequirements reqs = nullptr;
+        if (LiteRtGetCompiledModelOutputBufferRequirements(litert_compiled_model_, 0, i, &reqs) != kLiteRtStatusOk ||
+            LiteRtCreateManagedTensorBufferFromRequirements(
+                litert_env_, &out_types[i], reqs, &litert_output_buffers_[i]) != kLiteRtStatusOk) {
+            LOGE("LiteRT failed creating output tensor buffer #%zu", static_cast<size_t>(i));
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool DepthEstimator::ComputeLiteRtCpuReferenceOutput(
+    const std::vector<float>& input_nhwc,
+    std::vector<float>& out_disparity) const {
+    if (litert_env_ == nullptr || litert_model_ == nullptr ||
+        input_width_ <= 0 || input_height_ <= 0 ||
+        output_width_ <= 0 || output_height_ <= 0) {
+        return false;
+    }
+
+    LiteRtOptions opts = nullptr;
+    if (LiteRtCreateOptions(&opts) != kLiteRtStatusOk || opts == nullptr) {
+        return false;
+    }
+    LiteRtSetOptionsHardwareAccelerators(opts, kLiteRtHwAcceleratorCpu);
+
+    LiteRtCompiledModel cpu_cm = nullptr;
+    const LiteRtStatus st = LiteRtCreateCompiledModel(litert_env_, litert_model_, opts, &cpu_cm);
+    LiteRtDestroyOptions(opts);
+    if (st != kLiteRtStatusOk || cpu_cm == nullptr) {
+        if (cpu_cm != nullptr) LiteRtDestroyCompiledModel(cpu_cm);
+        return false;
+    }
+
+    LiteRtSubgraph subgraph = nullptr;
+    LiteRtParamIndex num_sigs = 0;
+    if (LiteRtGetNumModelSignatures(litert_model_, &num_sigs) == kLiteRtStatusOk && num_sigs > 0) {
+        LiteRtSignature sig = nullptr;
+        if (LiteRtGetModelSignature(litert_model_, 0, &sig) == kLiteRtStatusOk && sig != nullptr) {
+            LiteRtGetSignatureSubgraph(sig, &subgraph);
+        }
+    }
+    if (subgraph == nullptr) {
+        LiteRtParamIndex main_idx = 0;
+        if (LiteRtGetMainModelSubgraphIndex(litert_model_, &main_idx) != kLiteRtStatusOk ||
+            LiteRtGetModelSubgraph(litert_model_, main_idx, &subgraph) != kLiteRtStatusOk) {
+            LiteRtDestroyCompiledModel(cpu_cm);
+            return false;
+        }
+    }
+
+    LiteRtTensor in_t = nullptr;
+    LiteRtTensor out_t = nullptr;
+    LiteRtRankedTensorType in_type{};
+    LiteRtRankedTensorType out_type{};
+    LiteRtTensorBufferRequirements in_reqs = nullptr;
+    LiteRtTensorBufferRequirements out_reqs = nullptr;
+    LiteRtTensorBuffer in_buf = nullptr;
+    LiteRtTensorBuffer out_buf = nullptr;
+
+    bool ok = false;
+    if (LiteRtGetSubgraphInput(subgraph, 0, &in_t) == kLiteRtStatusOk &&
+        LiteRtGetSubgraphOutput(subgraph, 0, &out_t) == kLiteRtStatusOk &&
+        LiteRtGetRankedTensorType(in_t, &in_type) == kLiteRtStatusOk &&
+        LiteRtGetRankedTensorType(out_t, &out_type) == kLiteRtStatusOk &&
+        LiteRtGetCompiledModelInputBufferRequirements(cpu_cm, 0, 0, &in_reqs) == kLiteRtStatusOk &&
+        LiteRtGetCompiledModelOutputBufferRequirements(cpu_cm, 0, 0, &out_reqs) == kLiteRtStatusOk &&
+        LiteRtCreateManagedTensorBufferFromRequirements(litert_env_, &in_type, in_reqs, &in_buf) == kLiteRtStatusOk &&
+        LiteRtCreateManagedTensorBufferFromRequirements(litert_env_, &out_type, out_reqs, &out_buf) == kLiteRtStatusOk) {
+        const size_t in_pixels = static_cast<size_t>(input_width_) * static_cast<size_t>(input_height_);
+        const size_t in_bytes = in_pixels * 3u * sizeof(float);
+        std::vector<float> nchw_tmp;
+        const float* src = input_nhwc.data();
+        if (input_is_nchw_) {
+            nchw_tmp.resize(in_pixels * 3u);
+            float* pr = nchw_tmp.data();
+            float* pg = pr + in_pixels;
+            float* pb = pg + in_pixels;
+            for (size_t i = 0; i < in_pixels; ++i) {
+                pr[i] = input_nhwc[i * 3u + 0u];
+                pg[i] = input_nhwc[i * 3u + 1u];
+                pb[i] = input_nhwc[i * 3u + 2u];
+            }
+            src = nchw_tmp.data();
+        }
+        void* host_in = nullptr;
+        if (LiteRtLockTensorBuffer(in_buf, &host_in, kLiteRtTensorBufferLockModeWrite) == kLiteRtStatusOk &&
+            host_in != nullptr) {
+            std::memcpy(host_in, src, in_bytes);
+            LiteRtUnlockTensorBuffer(in_buf);
+            if (LiteRtRunCompiledModel(cpu_cm, 0, 1, &in_buf, 1, &out_buf) == kLiteRtStatusOk) {
+                const size_t out_pixels =
+                    static_cast<size_t>(output_width_) * static_cast<size_t>(output_height_);
+                void* host_out = nullptr;
+                if (LiteRtLockTensorBuffer(out_buf, &host_out, kLiteRtTensorBufferLockModeRead) == kLiteRtStatusOk &&
+                    host_out != nullptr) {
+                    out_disparity.resize(out_pixels);
+                    std::memcpy(out_disparity.data(), host_out, out_pixels * sizeof(float));
+                    LiteRtUnlockTensorBuffer(out_buf);
+                    ok = true;
+                }
+            }
+        }
+    }
+
+    if (in_buf != nullptr) LiteRtDestroyTensorBuffer(in_buf);
+    if (out_buf != nullptr) LiteRtDestroyTensorBuffer(out_buf);
+    LiteRtDestroyCompiledModel(cpu_cm);
+    return ok;
+}
+
+bool DepthEstimator::TryInitLiteRtAccelerator(
+    LiteRtHwAcceleratorSet accel_set,
+    DepthBackendDelegate candidate_backend,
+    const char* label,
+    bool require_gpu_delegation,
+    LiteRtDelegatePrecision gpu_precision,
+    const DepthEstimatorOptions& options,
+    std::string* out_status) {
+    DestroyLiteRtCompiledState();
+
+    LiteRtOptions comp_opts = nullptr;
+    if (LiteRtCreateOptions(&comp_opts) != kLiteRtStatusOk || comp_opts == nullptr) {
+        if (out_status) *out_status = "fail(opts)";
+        return false;
+    }
+    LiteRtSetOptionsHardwareAccelerators(comp_opts, accel_set);
+
+    if (require_gpu_delegation) {
+        auto sanitize_toml_str = [](const std::string& s) -> std::string {
+            std::string out;
+            out.reserve(s.size());
+            for (char c : s) {
+                if (c != '"' && c != '\n' && c != '\r') {
+                    out.push_back(c);
+                }
+            }
+            return out;
+        };
+        std::string gpu_toml;
+        gpu_toml += "enable_infinite_float_capping = true\n";
+        gpu_toml += "hint_waiting_for_completion = true\n";
+        gpu_toml += "precision = " + std::to_string(static_cast<int>(gpu_precision)) + "\n";
+        if (!cache_dir_.empty()) {
+            const std::string clean_dir = sanitize_toml_str(cache_dir_);
+            const std::string clean_key = sanitize_toml_str(model_token_) +
+                "_v3_s" + std::to_string(model_buffer_.size()) +
+                "_p" + std::to_string(static_cast<int>(gpu_precision));
+            gpu_toml += "serialization_dir = \"" + clean_dir + "\"\n";
+            gpu_toml += "model_cache_key = \"" + clean_key + "\"\n";
+            gpu_toml += "serialize_program_cache = true\n";
+        }
+        char* payload = strdup(gpu_toml.c_str());
+        if (payload != nullptr) {
+            LiteRtOpaqueOptions gpu_opaque = nullptr;
+            if (LiteRtCreateOpaqueOptions("gpu_options", payload, std::free, &gpu_opaque) == kLiteRtStatusOk &&
+                gpu_opaque != nullptr) {
+                LiteRtAddOpaqueOptions(comp_opts, gpu_opaque);
+            } else {
+                std::free(payload);
+            }
+        }
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const LiteRtStatus st = LiteRtCreateCompiledModel(
+        litert_env_, litert_model_, comp_opts, &litert_compiled_model_);
+    const auto t1 = std::chrono::steady_clock::now();
+    LiteRtDestroyOptions(comp_opts);
+
+    const float compile_ms = std::chrono::duration<float, std::milli>(t1 - t0).count();
+    if (st != kLiteRtStatusOk || litert_compiled_model_ == nullptr) {
+        LOGW("LiteRtCreateCompiledModel(%s) failed: status=%d (%.1f ms)",
+             label, static_cast<int>(st), compile_ms);
+        DestroyLiteRtCompiledState();
+        if (out_status) *out_status = "fail(compile=" + std::to_string(static_cast<int>(st)) + ")";
+        return false;
+    }
+
+    // Inspect exact delegation metrics so logcat shows how many ops actually ran on GPU vs CPU.
+    int total_nodes = 0;
+    int gpu_delegated_nodes = 0;
+    int gpu_partitions = 0;
+    bool non_cpu_full = false;
+    LiteRtCompiledModelIsNonCpuFullyAccelerated(litert_compiled_model_, &non_cpu_full);
+
+    LiteRtDelegationMetricsConst metrics = nullptr;
+    std::string metrics_detail;
+    if (LiteRtCompiledModelGetDelegationMetrics(litert_compiled_model_, &metrics) == kLiteRtStatusOk &&
+        metrics != nullptr) {
+        LiteRtGetDelegationMetricsTotalNodeCount(metrics, &total_nodes);
+        LiteRtParamIndex num_acc = 0;
+        LiteRtGetNumDelegationMetricsAccelerators(metrics, &num_acc);
+        for (LiteRtParamIndex i = 0; i < num_acc; ++i) {
+            LiteRtAcceleratorDelegationMetricsConst acc = nullptr;
+            if (LiteRtGetDelegationMetricsAccelerator(metrics, i, &acc) == kLiteRtStatusOk && acc != nullptr) {
+                const char* acc_name = "unknown";
+                int del_nodes = 0;
+                int parts = 0;
+                LiteRtHwAcceleratorSet hw_type = kLiteRtHwAcceleratorNone;
+                LiteRtGetAcceleratorDelegationMetricsName(acc, &acc_name);
+                LiteRtGetAcceleratorDelegationMetricsDelegatedNodeCount(acc, &del_nodes);
+                LiteRtGetAcceleratorDelegationMetricsPartitionCount(acc, &parts);
+                LiteRtGetAcceleratorDelegationMetricsHardwareType(acc, &hw_type);
+                if (!metrics_detail.empty()) metrics_detail += ", ";
+                char b[128];
+                std::snprintf(b, sizeof(b), "%s=%d/%d(%dp)", acc_name ? acc_name : "?", del_nodes, total_nodes, parts);
+                metrics_detail += b;
+                if ((hw_type & kLiteRtHwAcceleratorGpu) != 0) {
+                    gpu_delegated_nodes += del_nodes;
+                    gpu_partitions += parts;
+                }
+            }
+        }
+    }
+
+    LOGI("LiteRtCreateCompiledModel(%s) compiled in %.1f ms | full_non_cpu=%d | metrics=[%s]",
+         label, compile_ms, non_cpu_full ? 1 : 0, metrics_detail.c_str());
+
+    if (require_gpu_delegation && gpu_delegated_nodes <= 0) {
+        LOGW("LiteRT GPU delegated 0/%d nodes; falling back to CPU.", total_nodes);
+        DestroyLiteRtCompiledState();
+        if (out_status) *out_status = "fail(0_gpu_nodes)";
+        return false;
+    }
+
+    if (!ValidateAndAllocateLiteRtBuffers()) {
+        LOGW("ValidateAndAllocateLiteRtBuffers(%s) failed.", label);
+        DestroyLiteRtCompiledState();
+        if (out_status) *out_status = "fail(buffers)";
+        return false;
+    }
+
+    if (require_gpu_delegation && options.enable_delegate_warmup_guard) {
+        std::string reason;
+        if (!ValidateDelegateWithWarmup(
+                candidate_backend, label, options.max_delegate_warmup_ms, reason)) {
+            DestroyLiteRtCompiledState();
+            if (out_status) {
+                *out_status = reason + "[" + std::to_string(gpu_delegated_nodes) + "/" +
+                              std::to_string(total_nodes) + "]";
+            }
+            return false;
+        }
+        if (out_status) {
+            *out_status = reason + "[" + std::to_string(gpu_delegated_nodes) + "/" +
+                          std::to_string(total_nodes) + "," + std::to_string(gpu_partitions) + "p]";
+        }
+        return true;
+    }
+
+    if (out_status) {
+        *out_status = metrics_detail.empty() ? "ok" : ("ok[" + metrics_detail + "]");
+    }
+    return true;
+}
+
+bool DepthEstimator::SetupInterpreterWithFallbackChain(
+    const std::string& cache_dir,
+    const DepthEstimatorOptions& options) {
+    cache_dir_ = cache_dir;
+    model_token_ = options.model_token.empty() ? kDefaultModelToken : options.model_token;
+    has_builtin_imagenet_norm_ =
+        DetectBuiltinImageNetNormalization(model_buffer_.data(), model_buffer_.size());
+    LOGI("DepthEstimator (LiteRT 2.5 CompiledModel) normalization mode: %s",
+         has_builtin_imagenet_norm_ ? "built-in ImageNet norm (feed [0, 1])"
+                                    : "external ImageNet norm");
+
+    std::vector<LiteRtEnvOption> env_opts;
+    if (!cache_dir_.empty()) {
+        LiteRtEnvOption cache_opt{};
+        cache_opt.tag = kLiteRtEnvOptionTagCompilerCacheDir;
+        cache_opt.value.type = kLiteRtAnyTypeString;
+        cache_opt.value.str_value = cache_dir_.c_str();
+        env_opts.push_back(cache_opt);
+    }
+
+    if (LiteRtCreateEnvironment(
+            static_cast<int>(env_opts.size()),
+            env_opts.empty() ? nullptr : env_opts.data(),
+            &litert_env_) != kLiteRtStatusOk ||
+        litert_env_ == nullptr) {
+        LOGE("LiteRtCreateEnvironment failed");
+        Shutdown();
+        return false;
+    }
+
+    if (LiteRtCreateModelFromBuffer(
+            litert_env_,
+            model_buffer_.data(),
+            model_buffer_.size(),
+            &litert_model_) != kLiteRtStatusOk ||
+        litert_model_ == nullptr) {
+        LOGE("LiteRtCreateModelFromBuffer failed (size=%zu)", model_buffer_.size());
+        Shutdown();
+        return false;
+    }
+
+    std::string gpu_status = options.enable_gpu_delegate ? "not_tried" : "disabled";
+    std::string cpu_status = "not_tried";
+
+    auto finalize_backend = [&](DepthBackendDelegate chosen) {
+        active_backend_ = chosen;
+        char summary_buf[512];
+        std::snprintf(
+            summary_buf,
+            sizeof(summary_buf),
+            "active=%s (model=%s, %dx%d, threads=%d | gpu=%s, cpu=%s)",
+            GetBackendName(chosen),
+            model_token_.c_str(),
+            input_width_,
+            input_height_,
+            options.num_cpu_threads,
+            gpu_status.c_str(),
+            cpu_status.c_str());
+        last_backend_summary_ = summary_buf;
+        LOGI("DepthEstimator backend decision: %s", last_backend_summary_.c_str());
+    };
+
+    // Attempt 1A: LiteRT 2.5 GPU (FP16 + FP32 accumulation) with automatic CPU fallback
+    if (options.enable_gpu_delegate && !options.simulate_gpu_delegate_failure) {
+        if (TryInitLiteRtAccelerator(
+                static_cast<LiteRtHwAcceleratorSet>(kLiteRtHwAcceleratorGpu | kLiteRtHwAcceleratorCpu),
+                DepthBackendDelegate::kLiteRtGpu,
+                "LiteRT_GPU_FP16_FP32ACC",
+                /*require_gpu_delegation=*/true,
+                kLiteRtDelegatePrecisionFp16WithFp32Accum,
+                options,
+                &gpu_status)) {
+            finalize_backend(DepthBackendDelegate::kLiteRtGpu);
+            return true;
+        }
+        // Attempt 1B: LiteRT 2.5 GPU (full FP32 compute) if FP16+FP32Accum failed or diverged
+        std::string gpu_fp32_status;
+        if (TryInitLiteRtAccelerator(
+                static_cast<LiteRtHwAcceleratorSet>(kLiteRtHwAcceleratorGpu | kLiteRtHwAcceleratorCpu),
+                DepthBackendDelegate::kLiteRtGpu,
+                "LiteRT_GPU_FP32",
+                /*require_gpu_delegation=*/true,
+                kLiteRtDelegatePrecisionFp32,
+                options,
+                &gpu_fp32_status)) {
+            gpu_status += "|fp32:" + gpu_fp32_status;
+            finalize_backend(DepthBackendDelegate::kLiteRtGpu);
+            return true;
+        }
+        gpu_status += "|fp32:" + gpu_fp32_status;
+    }
+
+    // Attempt 2: LiteRT 2.5 CPU (XNNPACK)
+    if (TryInitLiteRtAccelerator(
+            static_cast<LiteRtHwAcceleratorSet>(kLiteRtHwAcceleratorCpu),
+            DepthBackendDelegate::kLiteRtCpu,
+            "LiteRT_CPU",
+            /*require_gpu_delegation=*/false,
+            kLiteRtDelegatePrecisionDefault,
+            options,
+            &cpu_status)) {
+        finalize_backend(DepthBackendDelegate::kLiteRtCpu);
+        return true;
+    }
+
+    Shutdown();
+    return false;
+}
+#else
 bool DepthEstimator::SetupInterpreterWithFallbackChain(
     const std::string& cache_dir,
     const DepthEstimatorOptions& options) {
@@ -1870,6 +2497,7 @@ bool DepthEstimator::ValidateAndCacheTensorDims() {
          moge_mask_output_index_, moge_scale_output_index_);
     return true;
 }
+#endif  // __ANDROID__
 
 bool DepthEstimator::PredictDisparity(
     const float* normalized_rgb_nhwc,
@@ -1878,14 +2506,170 @@ bool DepthEstimator::PredictDisparity(
         return false;
     }
 
+    const size_t input_pixels =
+        static_cast<size_t>(input_width_) * static_cast<size_t>(input_height_);
+    const size_t input_bytes = input_pixels * 3u * sizeof(float);
+
+#ifdef __ANDROID__
+    if (litert_input_buffers_.empty() || litert_output_buffers_.empty() ||
+        litert_input_byte_size_ != input_bytes) {
+        return false;
+    }
+
+    const auto t_start_copy_in = std::chrono::steady_clock::now();
+    const float* input_src = normalized_rgb_nhwc;
+    if (input_is_nchw_) {
+        scratch_input_nchw_.resize(input_pixels * 3u);
+        float* plane_r = scratch_input_nchw_.data();
+        float* plane_g = plane_r + input_pixels;
+        float* plane_b = plane_g + input_pixels;
+        for (size_t i = 0; i < input_pixels; ++i) {
+            plane_r[i] = normalized_rgb_nhwc[i * 3u + 0u];
+            plane_g[i] = normalized_rgb_nhwc[i * 3u + 1u];
+            plane_b[i] = normalized_rgb_nhwc[i * 3u + 2u];
+        }
+        input_src = scratch_input_nchw_.data();
+    }
+
+    {
+        void* host_in = nullptr;
+        if (LiteRtLockTensorBuffer(
+                litert_input_buffers_[0], &host_in, kLiteRtTensorBufferLockModeWrite) != kLiteRtStatusOk ||
+            host_in == nullptr) {
+            LOGE("PredictDisparity: LiteRtLockTensorBuffer(in) failed");
+            return false;
+        }
+        std::memcpy(host_in, input_src, input_bytes);
+        LiteRtUnlockTensorBuffer(litert_input_buffers_[0]);
+    }
+
+    const auto t_start_invoke = std::chrono::steady_clock::now();
+    const LiteRtStatus invoke_status = LiteRtRunCompiledModel(
+        litert_compiled_model_,
+        0,
+        litert_input_buffers_.size(),
+        litert_input_buffers_.data(),
+        litert_output_buffers_.size(),
+        litert_output_buffers_.data());
+    const auto t_end_invoke = std::chrono::steady_clock::now();
+    last_inference_ms_ =
+        std::chrono::duration<float, std::milli>(t_end_invoke - t_start_invoke).count();
+
+    if (invoke_status != kLiteRtStatusOk) {
+        LOGE("LiteRtRunCompiledModel failed with status %d", static_cast<int>(invoke_status));
+        return false;
+    }
+
+    auto read_litert_output = [&](int idx, void* dst, size_t expected_bytes) -> bool {
+        if (idx < 0 || static_cast<size_t>(idx) >= litert_output_buffers_.size() ||
+            litert_output_byte_sizes_[static_cast<size_t>(idx)] != expected_bytes) {
+            return false;
+        }
+        void* host_out = nullptr;
+        if (LiteRtLockTensorBuffer(
+                litert_output_buffers_[static_cast<size_t>(idx)],
+                &host_out,
+                kLiteRtTensorBufferLockModeRead) != kLiteRtStatusOk ||
+            host_out == nullptr) {
+            return false;
+        }
+        std::memcpy(dst, host_out, expected_bytes);
+        LiteRtUnlockTensorBuffer(litert_output_buffers_[static_cast<size_t>(idx)]);
+        return true;
+    };
+
+    const size_t output_pixels =
+        static_cast<size_t>(output_width_) * static_cast<size_t>(output_height_);
+    const auto t_start_copy_out = std::chrono::steady_clock::now();
+
+    if (!is_moge_multi_output_) {
+        const size_t output_bytes = output_pixels * sizeof(float);
+        if (!read_litert_output(0, out_disparity, output_bytes)) {
+            LOGE("PredictDisparity: LiteRT output read failed");
+            return false;
+        }
+        for (size_t i = 0; i < output_pixels; ++i) {
+            if (!std::isfinite(out_disparity[i]) || out_disparity[i] < 0.0f) {
+                out_disparity[i] = 0.0f;
+            }
+        }
+    } else {
+        const size_t vec3_bytes = output_pixels * 3u * sizeof(float);
+        scratch_moge_vec3_a_.resize(output_pixels * 3u);
+        if (!read_litert_output(moge_points_output_index_, scratch_moge_vec3_a_.data(), vec3_bytes)) {
+            LOGE("PredictDisparity: failed reading MoGe-2 points tensor");
+            return false;
+        }
+        const float* points_xyz = scratch_moge_vec3_a_.data();
+        if (moge_alt_vec3_output_index_ >= 0) {
+            auto looks_like_unit_normals = [&](const float* vec3) -> bool {
+                const size_t step = std::max<size_t>(1u, output_pixels / 64u);
+                int samples = 0;
+                float norm_err_sum = 0.0f;
+                int neg_z = 0;
+                for (size_t i = 0; i < output_pixels; i += step) {
+                    const float x = vec3[i * 3u + 0u];
+                    const float y = vec3[i * 3u + 1u];
+                    const float z = vec3[i * 3u + 2u];
+                    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+                    const float n = std::sqrt(x * x + y * y + z * z);
+                    norm_err_sum += std::abs(n - 1.0f);
+                    if (z < 0.0f) ++neg_z;
+                    ++samples;
+                }
+                if (samples == 0) return false;
+                return (norm_err_sum / static_cast<float>(samples) < 0.05f) &&
+                       (neg_z > samples / 2);
+            };
+            if (looks_like_unit_normals(points_xyz)) {
+                scratch_moge_vec3_b_.resize(output_pixels * 3u);
+                if (read_litert_output(moge_alt_vec3_output_index_, scratch_moge_vec3_b_.data(), vec3_bytes)) {
+                    std::swap(moge_points_output_index_, moge_alt_vec3_output_index_);
+                    points_xyz = scratch_moge_vec3_b_.data();
+                }
+            }
+        }
+        float metric_scale = 1.0f;
+        if (moge_scale_output_index_ >= 0) {
+            float s_val = 1.0f;
+            if (read_litert_output(moge_scale_output_index_, &s_val, sizeof(float)) &&
+                std::isfinite(s_val) && s_val > 1e-4f) {
+                metric_scale = s_val;
+            }
+        }
+        const float* mask_ptr = nullptr;
+        if (moge_mask_output_index_ >= 0) {
+            const size_t mask_bytes = output_pixels * sizeof(float);
+            scratch_moge_mask_.resize(output_pixels);
+            if (read_litert_output(moge_mask_output_index_, scratch_moge_mask_.data(), mask_bytes)) {
+                mask_ptr = scratch_moge_mask_.data();
+            }
+        }
+        for (size_t i = 0; i < output_pixels; ++i) {
+            if (mask_ptr != nullptr && (!std::isfinite(mask_ptr[i]) || mask_ptr[i] <= 0.5f)) {
+                out_disparity[i] = 0.0f;
+                continue;
+            }
+            const float z_metric = points_xyz[i * 3u + 2u] * metric_scale;
+            out_disparity[i] = (!std::isfinite(z_metric) || z_metric <= 1e-3f) ? 0.0f : (1.0f / z_metric);
+        }
+    }
+    const auto t_end_all = std::chrono::steady_clock::now();
+    const float copy_in_ms =
+        std::chrono::duration<float, std::milli>(t_start_invoke - t_start_copy_in).count();
+    const float copy_out_ms =
+        std::chrono::duration<float, std::milli>(t_end_all - t_start_copy_out).count();
+    const float total_disparity_ms =
+        std::chrono::duration<float, std::milli>(t_end_all - t_start_copy_in).count();
+    LOGI("DepthEstimator::PredictDisparity [backend=%s] invoke=%.2f ms (copy_in=%.2f ms, copy_out=%.2f ms, total=%.2f ms, tensor=%dx%d)",
+         GetBackendName(active_backend_), last_inference_ms_, copy_in_ms, copy_out_ms, total_disparity_ms, input_width_, input_height_);
+    return true;
+#else
     TfLiteTensor* input_tensor = TfLiteInterpreterGetInputTensor(interpreter_, 0);
     if (input_tensor == nullptr) {
         return false;
     }
 
-    const size_t input_pixels =
-        static_cast<size_t>(input_width_) * static_cast<size_t>(input_height_);
-    const size_t input_bytes = input_pixels * 3u * sizeof(float);
     if (TfLiteTensorByteSize(input_tensor) != input_bytes) {
         return false;
     }
@@ -2054,6 +2838,7 @@ bool DepthEstimator::PredictDisparity(
          backend_name, last_inference_ms_, copy_in_ms, copy_out_ms, total_disparity_ms, input_width_, input_height_);
 
     return true;
+#endif  // __ANDROID__
 }
 
 bool DepthEstimator::PredictDisparity(

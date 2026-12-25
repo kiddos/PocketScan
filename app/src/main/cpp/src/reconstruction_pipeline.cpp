@@ -104,14 +104,14 @@ bool ResolveDepthModelConfig(
         DeriveModelToken(out_model_path, out_opts.model_token);
     out_opts.num_cpu_threads = 4;
 #ifdef __ANDROID__
-    // Probe GPU -> NNAPI -> XNNPACK CPU with a 2-invoke warmup guard so fast hardware
-    // delegates are used when supported, while slow/partial ViT delegations fall back to XNNPACK.
+    // LiteRT 2.5 CompiledModel GPU (OpenCL/GL MLDrift) natively accelerates ViT ops
+    // (BATCH_MATMUL, GELU, LayerNorm); warmup guard falls back to CPU if GPU is slow.
     out_opts.enable_gpu_delegate = true;
-    out_opts.enable_nnapi_fallback = true;
+    out_opts.enable_nnapi_fallback = false;
     out_opts.enable_xnnpack_fallback = true;
-    out_opts.skip_vit_gpu_nnapi = true;
+    out_opts.skip_vit_gpu_nnapi = false;
     out_opts.enable_delegate_warmup_guard = true;
-    out_opts.max_delegate_warmup_ms = 1200.0f;
+    out_opts.max_delegate_warmup_ms = 2500.0f;
 #else
     out_opts.enable_gpu_delegate = false;
     out_opts.enable_nnapi_fallback = false;
@@ -786,6 +786,11 @@ std::vector<Eigen::Vector4f> ReconstructionPipeline::GetLatestSparsePoints(
     return std::vector<Eigen::Vector4f>(
         latest_sparse_points_.begin(),
         latest_sparse_points_.begin() + static_cast<std::ptrdiff_t>(max_points));
+}
+
+std::vector<Eigen::Vector4f> ReconstructionPipeline::GetLatestSiftPoints(
+    size_t max_points) const {
+    return pose_graph_optimizer_.GetLatestSiftPoints(max_points);
 }
 
 void ReconstructionPipeline::GetCameraTextureUvs(float* out_uvs) const noexcept {

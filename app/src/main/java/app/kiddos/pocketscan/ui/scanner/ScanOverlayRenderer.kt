@@ -116,6 +116,8 @@ class ScanOverlayRenderer(
 
     private var sparsePointsBuffer: FloatBuffer = createFloatBuffer(FloatArray(256 * 4))
     private var currentSparsePointCount = 0
+    private var siftPointsBuffer: FloatBuffer = createFloatBuffer(FloatArray(512 * 4))
+    private var currentSiftPointCount = 0
     private var hasValidPipTexture = false
     private val pipHeatmapByteBuffer: ByteBuffer =
         ByteBuffer.allocateDirect(PIP_TEX_DIM * PIP_TEX_DIM * 4).order(ByteOrder.nativeOrder())
@@ -223,8 +225,9 @@ class ScanOverlayRenderer(
             updateAndDrawPreviewMesh()
         }
 
-        // 4. Render sparse metric 3D feature points (ArPointCloud)
+        // 4. Render sparse metric 3D feature points (ArPointCloud) and extracted SIFT keypoints
         drawSparseFeaturePoints()
+        drawSiftFeaturePoints()
 
         // 6. Render Picture-in-Picture (PiP) debug metric depth heatmap in the corner
         if (showPipHeatmap.get()) {
@@ -303,11 +306,51 @@ class ScanOverlayRenderer(
         GLES30.glUseProgram(pointProgram)
         val mvpLoc = GLES30.glGetUniformLocation(pointProgram, "uMvp")
         GLES30.glUniformMatrix4fv(mvpLoc, 1, false, vpMatrix, 0)
+        val styleLoc = GLES30.glGetUniformLocation(pointProgram, "uPointStyle")
+        if (styleLoc >= 0) {
+            GLES30.glUniform1i(styleLoc, 0)
+        }
 
         sparsePointsBuffer.position(0)
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glVertexAttribPointer(0, 4, GLES30.GL_FLOAT, false, 16, sparsePointsBuffer)
         GLES30.glDrawArrays(GLES30.GL_POINTS, 0, currentSparsePointCount)
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+    }
+
+    private fun drawSiftFeaturePoints() {
+        if (pointProgram == 0) return
+
+        val pts = engine.getLatestSiftPoints(512)
+        if (pts != null && pts.size >= 4) {
+            if (siftPointsBuffer.capacity() < pts.size) {
+                siftPointsBuffer = createFloatBuffer(pts)
+            } else {
+                siftPointsBuffer.clear()
+                siftPointsBuffer.put(pts)
+                siftPointsBuffer.position(0)
+            }
+            currentSiftPointCount = pts.size / 4
+        } else {
+            currentSiftPointCount = 0
+        }
+
+        if (currentSiftPointCount <= 0) return
+
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glUseProgram(pointProgram)
+        val mvpLoc = GLES30.glGetUniformLocation(pointProgram, "uMvp")
+        GLES30.glUniformMatrix4fv(mvpLoc, 1, false, vpMatrix, 0)
+        val styleLoc = GLES30.glGetUniformLocation(pointProgram, "uPointStyle")
+        if (styleLoc >= 0) {
+            GLES30.glUniform1i(styleLoc, 1)
+        }
+
+        siftPointsBuffer.position(0)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 4, GLES30.GL_FLOAT, false, 16, siftPointsBuffer)
+        GLES30.glDrawArrays(GLES30.GL_POINTS, 0, currentSiftPointCount)
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
@@ -635,10 +678,13 @@ class ScanOverlayRenderer(
         private const val POINT_VERTEX_SHADER = """#version 300 es
             layout(location = 0) in vec4 aPointConf;
             uniform mat4 uMvp;
+            uniform int uPointStyle;
             out float vConf;
             void main() {
                 gl_Position = uMvp * vec4(aPointConf.xyz, 1.0);
-                gl_PointSize = mix(14.0, 22.0, clamp(aPointConf.w, 0.0, 1.0));
+                gl_PointSize = (uPointStyle == 1)
+                    ? mix(12.0, 18.0, clamp(aPointConf.w, 0.0, 1.0))
+                    : mix(14.0, 22.0, clamp(aPointConf.w, 0.0, 1.0));
                 vConf = aPointConf.w;
             }
         """
@@ -646,9 +692,26 @@ class ScanOverlayRenderer(
         private const val POINT_FRAGMENT_SHADER = """#version 300 es
             precision mediump float;
             in float vConf;
+            uniform int uPointStyle;
             out vec4 fragColor;
             void main() {
                 vec2 c = gl_PointCoord - vec2(0.5);
+                if (uPointStyle == 1) {
+                    float d = abs(c.x) + abs(c.y);
+                    if (d > 0.48) discard;
+                    vec3 lowCol = vec3(1.0, 0.25, 0.85);
+                    vec3 highCol = vec3(0.0, 0.92, 1.0);
+                    vec3 coreCol = mix(lowCol, highCol, clamp(vConf, 0.0, 1.0));
+                    if (d > 0.38) {
+                        fragColor = vec4(0.04, 0.06, 0.10, 0.95);
+                    } else if (d < 0.12) {
+                        fragColor = vec4(1.0, 1.0, 1.0, 1.0);
+                    } else {
+                        fragColor = vec4(coreCol, 0.95);
+                    }
+                    return;
+                }
+
                 float distSq = dot(c, c);
                 if (distSq > 0.25) discard;
                 

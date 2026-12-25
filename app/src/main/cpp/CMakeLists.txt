@@ -109,6 +109,7 @@ include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${eigen3_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/arcore/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litert_c_api
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litert/include
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litert/headers
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litert/headers/external/org_tensorflow
@@ -151,14 +152,10 @@ if(ANDROID)
     set_target_properties(arcore_sdk_c PROPERTIES IMPORTED_LOCATION
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/arcore/jni/${ANDROID_ABI}/libarcore_sdk_c.so")
 
-    # Import LiteRT (TFLite C & GPU Delegate)
-    add_library(tflite_c SHARED IMPORTED)
-    set_target_properties(tflite_c PROPERTIES IMPORTED_LOCATION
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/litert/jni/${ANDROID_ABI}/libtensorflowlite_c.so")
-
-    add_library(tflite_gpu_delegate SHARED IMPORTED)
-    set_target_properties(tflite_gpu_delegate PROPERTIES IMPORTED_LOCATION
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/litert/jni/${ANDROID_ABI}/libtensorflowlite_gpu_delegate.so")
+    # Import LiteRT 2.x Runtime (CompiledModel C API; GPU accelerator libLiteRtClGlAccelerator.so is loaded dynamically)
+    add_library(litert_runtime SHARED IMPORTED)
+    set_target_properties(litert_runtime PROPERTIES IMPORTED_LOCATION
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/litert/jni/${ANDROID_ABI}/libLiteRt.so")
 
     set_target_properties(Open3D PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/open3d/lib/${ANDROID_ABI}"
@@ -186,8 +183,7 @@ if(ANDROID)
         log
         OpenMP::OpenMP_CXX
         arcore_sdk_c
-        tflite_c
-        tflite_gpu_delegate
+        litert_runtime
         Open3D
         pocketscan_mesh_recon
         ${POCKETSCAN_G2O_LIBS}

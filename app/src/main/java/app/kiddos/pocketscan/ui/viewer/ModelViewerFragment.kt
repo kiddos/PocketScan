@@ -236,19 +236,22 @@ class ModelViewerFragment : Fragment() {
     }
 
     private fun clearLoadedModelNodes() {
-        val engine: Engine = _binding?.sceneView?.engine ?: return
-        runCatching {
-            modelNode?.let {
-                turntableRootNode?.removeChildNode(it)
-                it.destroy()
+        val sceneView = _binding?.sceneView
+        if (sceneView != null && sceneView.isAttachedToWindow) {
+            val engine: Engine = sceneView.engine
+            runCatching {
+                modelNode?.let {
+                    turntableRootNode?.removeChildNode(it)
+                    it.destroy()
+                }
+                wireframeNode?.let {
+                    turntableRootNode?.removeChildNode(it)
+                    it.destroy()
+                }
+                wireframeVertexBuffer?.let { engine.destroyVertexBuffer(it) }
+                wireframeIndexBuffer?.let { engine.destroyIndexBuffer(it) }
+                clayMaterialInstance?.let { engine.destroyMaterialInstance(it) }
             }
-            wireframeNode?.let {
-                turntableRootNode?.removeChildNode(it)
-                it.destroy()
-            }
-            wireframeVertexBuffer?.let { engine.destroyVertexBuffer(it) }
-            wireframeIndexBuffer?.let { engine.destroyIndexBuffer(it) }
-            clayMaterialInstance?.let { engine.destroyMaterialInstance(it) }
         }
         modelNode = null
         wireframeNode = null
@@ -566,6 +569,8 @@ class ModelViewerFragment : Fragment() {
 
     private fun setupControls() {
         binding.btnBackToScanner.setOnClickListener {
+            stopTurntableLoop()
+            cleanupFilamentResources()
             (activity as? MainActivity)?.navigateBackToScanner()
         }
 
@@ -896,36 +901,51 @@ class ModelViewerFragment : Fragment() {
     }
 
     private fun cleanupFilamentResources() {
-        val engine: Engine = _binding?.sceneView?.engine ?: return
-        runCatching {
-            wireframeNode?.let {
-                turntableRootNode?.removeChildNode(it)
-                it.destroy()
-            }
-            gridNode?.let {
-                _binding?.sceneView?.removeChildNode(it)
-                it.destroy()
-            }
-            fillLightNode?.let {
-                _binding?.sceneView?.removeChildNode(it)
-                it.destroy()
-            }
-            rimLightNode?.let {
-                _binding?.sceneView?.removeChildNode(it)
-                it.destroy()
-            }
-            wireframeVertexBuffer?.let { engine.destroyVertexBuffer(it) }
-            wireframeIndexBuffer?.let { engine.destroyIndexBuffer(it) }
-            gridVertexBuffer?.let { engine.destroyVertexBuffer(it) }
-            gridIndexBuffer?.let { engine.destroyIndexBuffer(it) }
-            clayMaterialInstance?.let { engine.destroyMaterialInstance(it) }
-            wireframeMaterialInstance?.let { engine.destroyMaterialInstance(it) }
-            gridMaterialInstance?.let { engine.destroyMaterialInstance(it) }
-            customSkybox?.let {
-                _binding?.sceneView?.scene?.skybox = null
-                engine.destroySkybox(it)
+        val sceneView = _binding?.sceneView
+        val canTouchFilament = sceneView != null && sceneView.isAttachedToWindow
+        if (canTouchFilament) {
+            val engine: Engine = sceneView!!.engine
+            runCatching {
+                modelNode?.let {
+                    turntableRootNode?.removeChildNode(it)
+                    it.destroy()
+                }
+                wireframeNode?.let {
+                    turntableRootNode?.removeChildNode(it)
+                    it.destroy()
+                }
+                gridNode?.let {
+                    sceneView.removeChildNode(it)
+                    it.destroy()
+                }
+                fillLightNode?.let {
+                    sceneView.removeChildNode(it)
+                    it.destroy()
+                }
+                rimLightNode?.let {
+                    sceneView.removeChildNode(it)
+                    it.destroy()
+                }
+                wireframeVertexBuffer?.let { engine.destroyVertexBuffer(it) }
+                wireframeIndexBuffer?.let { engine.destroyIndexBuffer(it) }
+                gridVertexBuffer?.let { engine.destroyVertexBuffer(it) }
+                gridIndexBuffer?.let { engine.destroyIndexBuffer(it) }
+                clayMaterialInstance?.let { engine.destroyMaterialInstance(it) }
+                wireframeMaterialInstance?.let { engine.destroyMaterialInstance(it) }
+                gridMaterialInstance?.let { engine.destroyMaterialInstance(it) }
+                customSkybox?.let {
+                    sceneView.scene.skybox = null
+                    engine.destroySkybox(it)
+                }
             }
         }
+        modelNode = null
+        wireframeNode = null
+        gridNode = null
+        turntableRootNode = null
+        fillLightNode = null
+        rimLightNode = null
+        originalMaterialInstances = null
         wireframeVertexBuffer = null
         wireframeIndexBuffer = null
         gridVertexBuffer = null

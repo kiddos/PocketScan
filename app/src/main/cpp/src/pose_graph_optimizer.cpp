@@ -2967,6 +2967,47 @@ bool PoseGraphOptimizer::GetOptimizedPose(
     return false;
 }
 
+std::vector<Eigen::Vector4f> PoseGraphOptimizer::GetLatestSiftPoints(
+    size_t max_points) const {
+    std::vector<Eigen::Vector4f> out;
+    if (max_points == 0) {
+        return out;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (nodes_.empty()) {
+        return out;
+    }
+
+    size_t checked = 0;
+    for (auto it = nodes_.rbegin(); it != nodes_.rend() && checked < 3; ++it, ++checked) {
+        const auto& node = *it;
+        if (node.icp_cloud.sift_keypoints.empty()) {
+            continue;
+        }
+        const Eigen::Matrix3f R_wc = node.T_wc.block<3, 3>(0, 0);
+        const Eigen::Vector3f t_wc = node.T_wc.block<3, 1>(0, 3);
+        out.reserve(std::min(max_points, node.icp_cloud.sift_keypoints.size()));
+        for (const auto& kp : node.icp_cloud.sift_keypoints) {
+            if (kp.point_c.z() > 0.0f && kp.depth_weight > 0.0f && kp.point_c.allFinite()) {
+                const Eigen::Vector3f p_w = R_wc * kp.point_c + t_wc;
+                out.emplace_back(
+                    p_w.x(),
+                    p_w.y(),
+                    p_w.z(),
+                    std::clamp(kp.depth_weight, 0.0f, 1.0f));
+                if (out.size() >= max_points) {
+                    break;
+                }
+            }
+        }
+        if (!out.empty()) {
+            break;
+        }
+    }
+    return out;
+}
+
 void PoseGraphOptimizer::SetMinLoopSeparation(size_t min_sep) {
     std::lock_guard<std::mutex> lock(mutex_);
     min_loop_separation_ = std::max<size_t>(2, min_sep);

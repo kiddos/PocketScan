@@ -133,8 +133,8 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.arcore)
-    implementation(libs.litert)
-    implementation(libs.litert.gpu)
+    runtimeOnly(libs.litert)
+    runtimeOnly(libs.litert.gpu)
     implementation(libs.sceneview)
 
     natives(libs.arcore)

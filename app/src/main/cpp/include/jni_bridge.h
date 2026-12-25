@@ -319,6 +319,13 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestSpar
     jint max_points);
 
 JNIEXPORT jfloatArray JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestSiftPoints(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint max_points);
+
+JNIEXPORT jfloatArray JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetRoiWireframeVertices(
     JNIEnv* env,
     jobject thiz,
