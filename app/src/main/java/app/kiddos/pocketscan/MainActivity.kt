@@ -4,7 +4,9 @@ import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.commit
 import app.kiddos.pocketscan.databinding.ActivityMainBinding
+import app.kiddos.pocketscan.engine.MeshExportOptions
 import app.kiddos.pocketscan.engine.MeshExportSummary
+import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.ui.scanner.ArScanFragment
 import app.kiddos.pocketscan.ui.viewer.ModelViewerFragment
 
@@ -32,13 +34,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun navigateToModelViewer(scanId: String, summary: MeshExportSummary) {
+    fun navigateToModelViewer(
+        scanId: String,
+        summary: MeshExportSummary,
+        rawMeshPath: String = "",
+        exportOptions: MeshExportOptions = MeshExportOptions(),
+        smoothingMode: MeshSmoothingMode = MeshSmoothingMode.BI_LAPLACIAN
+    ) {
         val viewerFragment = ModelViewerFragment.newInstance(
             scanId = scanId,
             vertexCount = summary.vertexCount,
             triangleCount = summary.triangleCount,
             glbPath = summary.glbPath,
-            objPath = summary.objPath
+            objPath = summary.objPath,
+            rawMeshPath = rawMeshPath,
+            exportOptions = exportOptions,
+            smoothingMode = smoothingMode,
+            isWatertight = summary.isWatertight,
+            boundaryEdgeCount = summary.boundaryEdgeCount
         )
         supportFragmentManager.commit {
             setReorderingAllowed(true)

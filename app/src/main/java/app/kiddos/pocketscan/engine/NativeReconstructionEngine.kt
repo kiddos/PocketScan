@@ -46,7 +46,9 @@ data class MeshExportSummary(
     val triangleCount: Int,
     val glbPath: String,
     val objPath: String,
-    val errorMessage: String
+    val errorMessage: String,
+    val isWatertight: Boolean = false,
+    val boundaryEdgeCount: Int = 0
 )
 
 class NativeReconstructionEngine {
@@ -100,6 +102,7 @@ class NativeReconstructionEngine {
             setMaxDepthMeters(config.maxDepthMeters)
             setBaConfig(config.baSettings)
             setSequentialIcpConfig(config.sequentialIcpSettings)
+            setExportOptions(config.exportOptions)
         }
         return ok
     }
@@ -145,6 +148,7 @@ class NativeReconstructionEngine {
             setMaxDepthMeters(config.maxDepthMeters)
             setBaConfig(config.baSettings)
             setSequentialIcpConfig(config.sequentialIcpSettings)
+            setExportOptions(config.exportOptions)
         }
         return ok
     }
@@ -221,6 +225,31 @@ class NativeReconstructionEngine {
                 )
             }
             return nativeExtractAndExportMesh(nativeHandle, outputGlbPath, outputObjPath)
+        }
+    }
+
+    fun extractAndExportMeshWithCache(
+        outputGlbPath: String,
+        outputObjPath: String,
+        rawMeshCachePath: String
+    ): MeshExportSummary {
+        readLock.withLock {
+            if (nativeHandle == 0L) {
+                return MeshExportSummary(
+                    success = false,
+                    vertexCount = 0,
+                    triangleCount = 0,
+                    glbPath = outputGlbPath,
+                    objPath = outputObjPath,
+                    errorMessage = "Engine not initialized"
+                )
+            }
+            return nativeExtractAndExportMeshWithCache(
+                nativeHandle,
+                outputGlbPath,
+                outputObjPath,
+                rawMeshCachePath
+            )
         }
     }
 
@@ -396,6 +425,22 @@ class NativeReconstructionEngine {
         }
     }
 
+    fun setExportOptions(options: MeshExportOptions) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetExportOptions(
+                    nativeHandle,
+                    options.mode.ordinal,
+                    options.planeCutHeightRatio,
+                    options.maxHoleBoundaryEdges,
+                    options.forceWatertight,
+                    options.poissonQuality.depth,
+                    options.poissonFlatBaseCut
+                )
+            }
+        }
+    }
+
     fun destroy() {
         writeLock.withLock {
             if (nativeHandle != 0L) {
@@ -437,6 +482,12 @@ class NativeReconstructionEngine {
         handle: Long,
         outputGlbPath: String,
         outputObjPath: String
+    ): MeshExportSummary
+    external fun nativeExtractAndExportMeshWithCache(
+        handle: Long,
+        outputGlbPath: String,
+        outputObjPath: String,
+        rawMeshCachePath: String
     ): MeshExportSummary
     external fun nativeDestroyEngine(handle: Long)
 
@@ -490,10 +541,52 @@ class NativeReconstructionEngine {
 
     external fun nativeSetDepthRefinementMode(handle: Long, modeOrdinal: Int)
     external fun nativeSetMeshSmoothingMode(handle: Long, modeOrdinal: Int)
+    external fun nativeSetExportOptions(
+        handle: Long,
+        exportMode: Int,
+        planeCutRatio: Float,
+        maxHoleEdges: Int,
+        forceWatertight: Boolean,
+        poissonDepth: Int,
+        poissonFlatBaseCut: Boolean
+    )
+    external fun nativeReprocessMesh(
+        rawMeshPath: String,
+        outputGlbPath: String,
+        outputObjPath: String,
+        smoothingMode: Int,
+        exportMode: Int,
+        planeCutRatio: Float,
+        maxHoleEdges: Int,
+        forceWatertight: Boolean,
+        poissonDepth: Int,
+        poissonFlatBaseCut: Boolean
+    ): MeshExportSummary
 
     companion object {
         init {
             System.loadLibrary("pocketscan")
+        }
+
+        fun reprocessMesh(
+            rawMeshPath: String,
+            outputGlbPath: String,
+            outputObjPath: String,
+            smoothingMode: MeshSmoothingMode,
+            options: MeshExportOptions
+        ): MeshExportSummary {
+            return NativeReconstructionEngine().nativeReprocessMesh(
+                rawMeshPath = rawMeshPath,
+                outputGlbPath = outputGlbPath,
+                outputObjPath = outputObjPath,
+                smoothingMode = smoothingMode.ordinal,
+                exportMode = options.mode.ordinal,
+                planeCutRatio = options.planeCutHeightRatio,
+                maxHoleEdges = options.maxHoleBoundaryEdges,
+                forceWatertight = options.forceWatertight,
+                poissonDepth = options.poissonQuality.depth,
+                poissonFlatBaseCut = options.poissonFlatBaseCut
+            )
         }
     }
 }

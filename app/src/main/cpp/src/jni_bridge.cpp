@@ -38,7 +38,7 @@ constexpr const char* kScanProgressCtorSig = "(IFFIIFFFFFFF)V";
 constexpr const char* kMeshExportSummaryClassName =
     "app/kiddos/pocketscan/engine/MeshExportSummary";
 constexpr const char* kMeshExportSummaryCtorSig =
-    "(ZIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+    "(ZIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZI)V";
 
 struct JniClassCache {
     std::atomic<bool> initialized{false};
@@ -116,7 +116,9 @@ jobject ConstructMeshExportSummaryJvmObject(JNIEnv* env, const MeshExportSummary
         static_cast<jint>(summary.triangle_count),
         j_glb_path,
         j_obj_path,
-        j_error_msg);
+        j_error_msg,
+        static_cast<jboolean>(summary.is_watertight ? JNI_TRUE : JNI_FALSE),
+        static_cast<jint>(summary.boundary_edge_count));
 
     if (j_glb_path != nullptr) {
         env->DeleteLocalRef(j_glb_path);
@@ -932,6 +934,108 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMeshSmooth
     const int clamped = std::clamp(static_cast<int>(mode_ordinal), 0, 2);
     pipeline->SetMeshSmoothingMode(static_cast<pocketscan::MeshSmoothingMode>(clamped));
     LOGI("nativeSetMeshSmoothingMode: mode=%d", clamped);
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOptions(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint export_mode,
+    jfloat plane_cut_ratio,
+    jint max_hole_edges,
+    jboolean force_watertight,
+    jint poisson_depth,
+    jboolean poisson_flat_base_cut) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return;
+    }
+    pocketscan::MeshExportOptions opts = pipeline->GetExportOptions();
+    opts.mode = static_cast<pocketscan::MeshExportMode>(std::clamp(static_cast<int>(export_mode), 0, 2));
+    opts.plane_cut_height_ratio = std::clamp(static_cast<float>(plane_cut_ratio), 0.0f, 0.80f);
+    opts.max_hole_boundary_edges = std::clamp(static_cast<int>(max_hole_edges), 3, 100000);
+    opts.force_watertight = (force_watertight == JNI_TRUE);
+    opts.poisson_depth = std::clamp(static_cast<int>(poisson_depth), 5, 11);
+    opts.poisson_flat_base_cut = (poisson_flat_base_cut == JNI_TRUE);
+    pipeline->SetExportOptions(opts);
+    LOGI("nativeSetExportOptions: mode=%d, cut_ratio=%.3f, max_hole=%d, force_wt=%d, poisson_depth=%d, flat_base=%d",
+         static_cast<int>(opts.mode), opts.plane_cut_height_ratio, opts.max_hole_boundary_edges,
+         opts.force_watertight ? 1 : 0, opts.poisson_depth, opts.poisson_flat_base_cut ? 1 : 0);
+}
+
+JNIEXPORT jobject JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMeshWithCache(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jstring output_glb_path,
+    jstring output_obj_path,
+    jstring raw_mesh_cache_path) {
+    const std::string glb_path = pocketscan::JStringToStdString(env, output_glb_path);
+    const std::string obj_path = pocketscan::JStringToStdString(env, output_obj_path);
+    const std::string raw_path = pocketscan::JStringToStdString(env, raw_mesh_cache_path);
+
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        pocketscan::MeshExportSummary err;
+        err.success = false;
+        err.glb_path = glb_path;
+        err.obj_path = obj_path;
+        err.error_message = "Invalid native pipeline handle";
+        return pocketscan::ConstructMeshExportSummaryJvmObject(env, err);
+    }
+
+    const pocketscan::MeshExportSummary summary = pipeline->ExtractAndExportMesh(
+        glb_path,
+        obj_path,
+        pocketscan::TsdfVolumeManager::kDefaultMaxMeshTriangles,
+        raw_path);
+    return pocketscan::ConstructMeshExportSummaryJvmObject(env, summary);
+}
+
+JNIEXPORT jobject JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jstring raw_mesh_path,
+    jstring output_glb_path,
+    jstring output_obj_path,
+    jint smoothing_mode,
+    jint export_mode,
+    jfloat plane_cut_ratio,
+    jint max_hole_edges,
+    jboolean force_watertight,
+    jint poisson_depth,
+    jboolean poisson_flat_base_cut) {
+    const std::string raw_path = pocketscan::JStringToStdString(env, raw_mesh_path);
+    const std::string glb_path = pocketscan::JStringToStdString(env, output_glb_path);
+    const std::string obj_path = pocketscan::JStringToStdString(env, output_obj_path);
+
+    pocketscan::TsdfPostProcessConfig cfg;
+    cfg.smoothing_mode = static_cast<pocketscan::MeshSmoothingMode>(
+        std::clamp(static_cast<int>(smoothing_mode), 0, 2));
+    cfg.export_options.mode = static_cast<pocketscan::MeshExportMode>(
+        std::clamp(static_cast<int>(export_mode), 0, 2));
+    cfg.export_options.plane_cut_height_ratio = std::clamp(static_cast<float>(plane_cut_ratio), 0.0f, 0.80f);
+    cfg.export_options.max_hole_boundary_edges = std::clamp(static_cast<int>(max_hole_edges), 3, 100000);
+    cfg.export_options.force_watertight = (force_watertight == JNI_TRUE);
+    cfg.export_options.poisson_depth = std::clamp(static_cast<int>(poisson_depth), 5, 11);
+    cfg.export_options.poisson_flat_base_cut = (poisson_flat_base_cut == JNI_TRUE);
+
+    const pocketscan::MeshExportResult res = pocketscan::TsdfVolumeManager::ReprocessRawMeshAndExport(
+        raw_path, glb_path, obj_path, cfg);
+
+    pocketscan::MeshExportSummary summary;
+    summary.success = res.success;
+    summary.vertex_count = res.vertex_count;
+    summary.triangle_count = res.triangle_count;
+    summary.glb_path = glb_path;
+    summary.obj_path = obj_path;
+    summary.error_message = res.error_message;
+    summary.is_watertight = res.is_watertight;
+    summary.boundary_edge_count = res.boundary_edge_count;
+    return pocketscan::ConstructMeshExportSummaryJvmObject(env, summary);
 }
 
 JNIEXPORT jstring JNICALL

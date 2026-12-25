@@ -15,8 +15,18 @@ import android.view.ViewGroup
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
 import app.kiddos.pocketscan.MainActivity
 import app.kiddos.pocketscan.databinding.FragmentModelViewerBinding
+import app.kiddos.pocketscan.engine.MeshExportMode
+import app.kiddos.pocketscan.engine.MeshExportOptions
+import app.kiddos.pocketscan.engine.MeshSmoothingMode
+import app.kiddos.pocketscan.engine.NativeReconstructionEngine
+import app.kiddos.pocketscan.engine.PoissonQualityPreset
+import app.kiddos.pocketscan.ui.common.ExportMeshOptionsSheet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.google.android.filament.Box
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -70,6 +80,12 @@ class ModelViewerFragment : Fragment() {
     private var triangleCount: Int = 0
     private var glbPathArg: String = ""
     private var objPathArg: String = ""
+    private var rawMeshPathArg: String = ""
+    private var currentExportOptions: MeshExportOptions = MeshExportOptions()
+    private var currentSmoothingMode: MeshSmoothingMode = MeshSmoothingMode.BI_LAPLACIAN
+    private var isWatertight: Boolean = false
+    private var boundaryEdgeCount: Int = 0
+    private var isReprocessing: Boolean = false
 
     private var shadingMode: ViewerShadingMode = ViewerShadingMode.SHADED
     private var isGridVisible: Boolean = true
@@ -128,6 +144,18 @@ class ModelViewerFragment : Fragment() {
             triangleCount = args.getInt(ARG_TRIANGLE_COUNT, 0)
             glbPathArg = args.getString(ARG_GLB_PATH, "")
             objPathArg = args.getString(ARG_OBJ_PATH, "")
+            rawMeshPathArg = args.getString(ARG_RAW_MESH_PATH, "")
+            isWatertight = args.getBoolean(ARG_IS_WATERTIGHT, false)
+            boundaryEdgeCount = args.getInt(ARG_BOUNDARY_EDGE_COUNT, 0)
+            currentSmoothingMode = MeshSmoothingMode.fromOrdinal(args.getInt(ARG_SMOOTHING_MODE, MeshSmoothingMode.BI_LAPLACIAN.ordinal))
+            currentExportOptions = MeshExportOptions(
+                mode = MeshExportMode.fromOrdinal(args.getInt(ARG_EXPORT_MODE, 0)),
+                planeCutHeightRatio = args.getFloat(ARG_PLANE_CUT_RATIO, 0.01f),
+                maxHoleBoundaryEdges = args.getInt(ARG_MAX_HOLE_EDGES, 500),
+                forceWatertight = args.getBoolean(ARG_FORCE_WATERTIGHT, false),
+                poissonQuality = PoissonQualityPreset.fromDepth(args.getInt(ARG_POISSON_DEPTH, 9)),
+                poissonFlatBaseCut = args.getBoolean(ARG_POISSON_FLAT_BASE, true)
+            )
         }
     }
 
@@ -144,6 +172,7 @@ class ModelViewerFragment : Fragment() {
         super.onViewCreated(view, savedInstanceState)
 
         updateStatsBadge()
+        updateWatertightBadge()
         setupControls()
         setupSceneTouchGestures()
         loadAndFitModelInSceneView()
@@ -196,6 +225,105 @@ class ModelViewerFragment : Fragment() {
         return canonicalFile
     }
 
+    private fun resolveRawMeshFile(): File {
+        val canonicalFile = File(requireContext().filesDir, "scans/$scanId/raw_mesh.bin")
+        if (canonicalFile.exists()) return canonicalFile
+        if (rawMeshPathArg.isNotEmpty()) {
+            val fallback = File(rawMeshPathArg)
+            if (fallback.exists()) return fallback
+        }
+        return canonicalFile
+    }
+
+    private fun clearLoadedModelNodes() {
+        val engine: Engine = _binding?.sceneView?.engine ?: return
+        runCatching {
+            modelNode?.let {
+                turntableRootNode?.removeChildNode(it)
+                it.destroy()
+            }
+            wireframeNode?.let {
+                turntableRootNode?.removeChildNode(it)
+                it.destroy()
+            }
+            wireframeVertexBuffer?.let { engine.destroyVertexBuffer(it) }
+            wireframeIndexBuffer?.let { engine.destroyIndexBuffer(it) }
+            clayMaterialInstance?.let { engine.destroyMaterialInstance(it) }
+        }
+        modelNode = null
+        wireframeNode = null
+        wireframeVertexBuffer = null
+        wireframeIndexBuffer = null
+        clayMaterialInstance = null
+        originalMaterialInstances = null
+    }
+
+    private fun loadModelIntoRoot(sceneView: SceneView, root: Node, glbFile: File) {
+        binding.tvModelFilePath.text = "${glbFile.name} (${glbFile.length() / 1024} KB)"
+        val geometryData = GlbGeometryExtractor.extract(glbFile)
+        updateDimensionsBadge(geometryData)
+
+        // Load exported .glb without auto-scaling so we can apply exact grounded framing
+        val instance = sceneView.modelLoader.createModelInstance(glbFile)
+        val node = ModelNode(
+            modelInstance = instance,
+            autoAnimate = false
+        )
+
+        // Compute grounded scale & centered horizontal position from metric bounds
+        val minX = geometryData?.minX ?: (node.center.x - node.extents.x)
+        val maxX = geometryData?.maxX ?: (node.center.x + node.extents.x)
+        val minY = geometryData?.minY ?: (node.center.y - node.extents.y)
+        val maxY = geometryData?.maxY ?: (node.center.y + node.extents.y)
+        val minZ = geometryData?.minZ ?: (node.center.z - node.extents.z)
+        val maxZ = geometryData?.maxZ ?: (node.center.z + node.extents.z)
+
+        val sizeX = max(1e-4f, maxX - minX)
+        val sizeY = max(1e-4f, maxY - minY)
+        val sizeZ = max(1e-4f, maxZ - minZ)
+        val maxDim = max(sizeX, max(sizeY, sizeZ))
+
+        val fitScale = TARGET_NORMALIZED_EXTENT / maxDim
+        val centerX = (minX + maxX) * 0.5f
+        val centerZ = (minZ + maxZ) * 0.5f
+
+        modelBaseScale = fitScale
+        modelBasePosition = Position(
+            x = -centerX * fitScale,
+            y = -minY * fitScale,
+            z = -centerZ * fitScale
+        )
+
+        node.scale = Scale(fitScale)
+        node.position = modelBasePosition
+        root.addChildNode(node)
+        modelNode = node
+
+        originalMaterialInstances = node.materialInstances
+        clayMaterialInstance = sceneView.materialLoader.createColorInstance(
+            color = colorOf(0.76f, 0.78f, 0.82f, 1.0f),
+            metallic = 0.0f,
+            roughness = 0.72f
+        )
+
+        if (geometryData != null && geometryData.edgeIndices.isNotEmpty()) {
+            buildWireframeNode(sceneView, root, geometryData)
+        }
+
+        // Frame camera comfortably around the grounded model
+        val scaledH = sizeY * fitScale
+        val scaledW = sizeX * fitScale
+        val scaledD = sizeZ * fitScale
+        val boundingRadius = 0.5f * sqrt(scaledW * scaledW + scaledH * scaledH + scaledD * scaledD)
+        val dist = (boundingRadius * 2.45f).coerceIn(1.15f, 3.20f)
+
+        homeTargetPos = Position(0.0f, scaledH * 0.45f, 0.0f)
+        homeCameraPos = Position(dist * 0.35f, scaledH * 0.55f + dist * 0.38f, dist)
+        resetCameraView()
+
+        applyShadingMode(shadingMode)
+    }
+
     private fun loadAndFitModelInSceneView() {
         val glbFile = resolveGlbFile()
         binding.tvModelFilePath.text = "${glbFile.name} (${glbFile.length() / 1024} KB)"
@@ -209,9 +337,6 @@ class ModelViewerFragment : Fragment() {
             return
         }
 
-        val geometryData = GlbGeometryExtractor.extract(glbFile)
-        updateDimensionsBadge(geometryData)
-
         runCatching {
             val sceneView = binding.sceneView
             val engine = sceneView.engine
@@ -222,67 +347,9 @@ class ModelViewerFragment : Fragment() {
             sceneView.addChildNode(root)
             turntableRootNode = root
 
-            // Load exported .glb without auto-scaling so we can apply exact grounded framing
-            val instance = sceneView.modelLoader.createModelInstance(glbFile)
-            val node = ModelNode(
-                modelInstance = instance,
-                autoAnimate = false
-            )
-
-            // Compute grounded scale & centered horizontal position from metric bounds
-            val minX = geometryData?.minX ?: (node.center.x - node.extents.x)
-            val maxX = geometryData?.maxX ?: (node.center.x + node.extents.x)
-            val minY = geometryData?.minY ?: (node.center.y - node.extents.y)
-            val maxY = geometryData?.maxY ?: (node.center.y + node.extents.y)
-            val minZ = geometryData?.minZ ?: (node.center.z - node.extents.z)
-            val maxZ = geometryData?.maxZ ?: (node.center.z + node.extents.z)
-
-            val sizeX = max(1e-4f, maxX - minX)
-            val sizeY = max(1e-4f, maxY - minY)
-            val sizeZ = max(1e-4f, maxZ - minZ)
-            val maxDim = max(sizeX, max(sizeY, sizeZ))
-
-            val fitScale = TARGET_NORMALIZED_EXTENT / maxDim
-            val centerX = (minX + maxX) * 0.5f
-            val centerZ = (minZ + maxZ) * 0.5f
-
-            modelBaseScale = fitScale
-            modelBasePosition = Position(
-                x = -centerX * fitScale,
-                y = -minY * fitScale,
-                z = -centerZ * fitScale
-            )
-
-            node.scale = Scale(fitScale)
-            node.position = modelBasePosition
-            root.addChildNode(node)
-            modelNode = node
-
-            originalMaterialInstances = node.materialInstances
-            clayMaterialInstance = sceneView.materialLoader.createColorInstance(
-                color = colorOf(0.76f, 0.78f, 0.82f, 1.0f),
-                metallic = 0.0f,
-                roughness = 0.72f
-            )
-
-            if (geometryData != null && geometryData.edgeIndices.isNotEmpty()) {
-                buildWireframeNode(sceneView, root, geometryData)
-            }
-
+            loadModelIntoRoot(sceneView, root, glbFile)
             buildGroundGridNode(sceneView)
 
-            // Frame camera comfortably around the grounded model
-            val scaledH = sizeY * fitScale
-            val scaledW = sizeX * fitScale
-            val scaledD = sizeZ * fitScale
-            val boundingRadius = 0.5f * sqrt(scaledW * scaledW + scaledH * scaledH + scaledD * scaledD)
-            val dist = (boundingRadius * 2.45f).coerceIn(1.15f, 3.20f)
-
-            homeTargetPos = Position(0.0f, scaledH * 0.45f, 0.0f)
-            homeCameraPos = Position(dist * 0.35f, scaledH * 0.55f + dist * 0.38f, dist)
-            resetCameraView()
-
-            applyShadingMode(shadingMode)
             applyBackdropTheme(isLightTheme)
             gridNode?.isVisible = isGridVisible
         }.onFailure { err ->
@@ -533,12 +600,90 @@ class ModelViewerFragment : Fragment() {
             resetCameraView()
         }
 
+        val rawFile = resolveRawMeshFile()
+        if (!rawFile.exists()) {
+            binding.btnMeshMode.visibility = View.GONE
+        }
+        binding.btnMeshMode.setOnClickListener {
+            if (isReprocessing || !rawFile.exists()) return@setOnClickListener
+            ExportMeshOptionsSheet.show(
+                context = requireContext(),
+                initialOptions = currentExportOptions,
+                title = "Rebuild 3D Mesh",
+                confirmLabel = "Apply & Rebuild"
+            ) { selectedOptions ->
+                reprocessMeshInViewer(rawFile, selectedOptions)
+            }
+        }
+
         binding.btnShareGlb.setOnClickListener {
             shareModelFile(resolveGlbFile(), "model/gltf-binary", "Share 3D Model (.GLB)", "model.glb")
         }
 
         binding.btnShareObj.setOnClickListener {
             shareModelFile(resolveObjFile(), "model/obj", "Share 3D Mesh (.OBJ)", "model.obj")
+        }
+    }
+
+    private fun reprocessMeshInViewer(rawFile: File, options: MeshExportOptions) {
+        if (isReprocessing) return
+        isReprocessing = true
+        currentExportOptions = options
+
+        binding.viewerProgressOverlay.visibility = View.VISIBLE
+        binding.tvViewerProgressStatus.text = when (options.mode) {
+            MeshExportMode.SCREENED_POISSON -> "Rebuilding Screened Poisson Mesh..."
+            MeshExportMode.PLANE_CUT_CAP_FILL -> "Cutting Base & Filling Holes..."
+            MeshExportMode.STANDARD_TSDF -> "Rebuilding Standard TSDF Mesh..."
+        }
+        binding.btnMeshMode.isEnabled = false
+        binding.btnShareGlb.isEnabled = false
+        binding.btnShareObj.isEnabled = false
+
+        val glbFile = resolveGlbFile()
+        val objFile = resolveObjFile()
+
+        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+            val summary = NativeReconstructionEngine.reprocessMesh(
+                rawMeshPath = rawFile.absolutePath,
+                outputGlbPath = glbFile.absolutePath,
+                outputObjPath = objFile.absolutePath,
+                smoothingMode = currentSmoothingMode,
+                options = options
+            )
+
+            withContext(Dispatchers.Main) {
+                isReprocessing = false
+                if (_binding == null) return@withContext
+                binding.viewerProgressOverlay.visibility = View.GONE
+                binding.btnMeshMode.isEnabled = true
+                binding.btnShareGlb.isEnabled = true
+                binding.btnShareObj.isEnabled = true
+
+                if (summary.success && glbFile.exists()) {
+                    vertexCount = summary.vertexCount
+                    triangleCount = summary.triangleCount
+                    isWatertight = summary.isWatertight
+                    boundaryEdgeCount = summary.boundaryEdgeCount
+                    updateStatsBadge()
+                    updateWatertightBadge()
+
+                    val root = turntableRootNode
+                    if (root != null) {
+                        clearLoadedModelNodes()
+                        runCatching {
+                            loadModelIntoRoot(binding.sceneView, root, glbFile)
+                            applyBackdropTheme(isLightTheme)
+                        }
+                    }
+                } else {
+                    Toast.makeText(
+                        requireContext(),
+                        "Rebuild failed: ${summary.errorMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
         }
     }
 
@@ -697,6 +842,25 @@ class ModelViewerFragment : Fragment() {
         )
     }
 
+    private fun updateWatertightBadge() {
+        if (_binding == null) return
+        if (isWatertight) {
+            binding.tvWatertightBadge.text = "Watertight ✓"
+            binding.tvWatertightBadge.setTextColor(Color.parseColor("#34D399"))
+            binding.tvWatertightBadge.backgroundTintList =
+                ColorStateList.valueOf(Color.parseColor("#064E3B"))
+        } else {
+            binding.tvWatertightBadge.text = if (boundaryEdgeCount > 0) {
+                "Open ($boundaryEdgeCount edges)"
+            } else {
+                "Open"
+            }
+            binding.tvWatertightBadge.setTextColor(Color.parseColor("#FBBF24"))
+            binding.tvWatertightBadge.backgroundTintList =
+                ColorStateList.valueOf(Color.parseColor("#1F2937"))
+        }
+    }
+
     private fun updateControlVisualStates() {
         if (_binding == null) return
 
@@ -823,6 +987,16 @@ class ModelViewerFragment : Fragment() {
         private const val ARG_TRIANGLE_COUNT = "arg_triangle_count"
         private const val ARG_GLB_PATH = "arg_glb_path"
         private const val ARG_OBJ_PATH = "arg_obj_path"
+        private const val ARG_RAW_MESH_PATH = "arg_raw_mesh_path"
+        private const val ARG_EXPORT_MODE = "arg_export_mode"
+        private const val ARG_PLANE_CUT_RATIO = "arg_plane_cut_ratio"
+        private const val ARG_MAX_HOLE_EDGES = "arg_max_hole_edges"
+        private const val ARG_FORCE_WATERTIGHT = "arg_force_watertight"
+        private const val ARG_POISSON_DEPTH = "arg_poisson_depth"
+        private const val ARG_POISSON_FLAT_BASE = "arg_poisson_flat_base"
+        private const val ARG_SMOOTHING_MODE = "arg_smoothing_mode"
+        private const val ARG_IS_WATERTIGHT = "arg_is_watertight"
+        private const val ARG_BOUNDARY_EDGE_COUNT = "arg_boundary_edge_count"
         private const val TARGET_NORMALIZED_EXTENT = 0.95f
 
         internal fun prepareFileForShare(
@@ -844,7 +1018,12 @@ class ModelViewerFragment : Fragment() {
             vertexCount: Int,
             triangleCount: Int,
             glbPath: String,
-            objPath: String
+            objPath: String,
+            rawMeshPath: String = "",
+            exportOptions: MeshExportOptions = MeshExportOptions(),
+            smoothingMode: MeshSmoothingMode = MeshSmoothingMode.BI_LAPLACIAN,
+            isWatertight: Boolean = false,
+            boundaryEdgeCount: Int = 0
         ): ModelViewerFragment {
             return ModelViewerFragment().apply {
                 arguments = Bundle().apply {
@@ -853,6 +1032,16 @@ class ModelViewerFragment : Fragment() {
                     putInt(ARG_TRIANGLE_COUNT, triangleCount)
                     putString(ARG_GLB_PATH, glbPath)
                     putString(ARG_OBJ_PATH, objPath)
+                    putString(ARG_RAW_MESH_PATH, rawMeshPath)
+                    putInt(ARG_EXPORT_MODE, exportOptions.mode.ordinal)
+                    putFloat(ARG_PLANE_CUT_RATIO, exportOptions.planeCutHeightRatio)
+                    putInt(ARG_MAX_HOLE_EDGES, exportOptions.maxHoleBoundaryEdges)
+                    putBoolean(ARG_FORCE_WATERTIGHT, exportOptions.forceWatertight)
+                    putInt(ARG_POISSON_DEPTH, exportOptions.poissonQuality.depth)
+                    putBoolean(ARG_POISSON_FLAT_BASE, exportOptions.poissonFlatBaseCut)
+                    putInt(ARG_SMOOTHING_MODE, smoothingMode.ordinal)
+                    putBoolean(ARG_IS_WATERTIGHT, isWatertight)
+                    putInt(ARG_BOUNDARY_EDGE_COUNT, boundaryEdgeCount)
                 }
             }
         }

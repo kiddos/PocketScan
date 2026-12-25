@@ -27,6 +27,8 @@ import app.kiddos.pocketscan.engine.BaSettings
 import app.kiddos.pocketscan.engine.DepthModelType
 import app.kiddos.pocketscan.engine.DepthRefinementMode
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import app.kiddos.pocketscan.engine.MeshExportMode
+import app.kiddos.pocketscan.engine.MeshExportOptions
 import app.kiddos.pocketscan.engine.MeshExportSummary
 import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
@@ -34,6 +36,7 @@ import app.kiddos.pocketscan.engine.ScanConfig
 import app.kiddos.pocketscan.engine.ScanProgress
 import app.kiddos.pocketscan.engine.SequentialIcpSettings
 import app.kiddos.pocketscan.engine.VoxelQualityPreset
+import app.kiddos.pocketscan.ui.common.ExportMeshOptionsSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -347,7 +350,16 @@ class ArScanFragment : Fragment() {
         }
 
         binding.btnFinishReconstruct.setOnClickListener {
-            finishAndReconstructMesh()
+            if (isReconstructing || latestKeyframeCount <= 0) return@setOnClickListener
+            ExportMeshOptionsSheet.show(
+                context = requireContext(),
+                initialOptions = scanConfig.exportOptions,
+                title = "Export 3D Mesh",
+                confirmLabel = "Reconstruct & Export"
+            ) { selectedOptions ->
+                scanConfig = scanConfig.copy(exportOptions = selectedOptions)
+                finishAndReconstructMesh(selectedOptions)
+            }
         }
 
         binding.btnBaSettings.setOnClickListener {
@@ -625,17 +637,21 @@ class ArScanFragment : Fragment() {
         dialog.show()
     }
 
-    private fun finishAndReconstructMesh() {
+    private fun finishAndReconstructMesh(exportOptions: MeshExportOptions = scanConfig.exportOptions) {
         if (isReconstructing || latestKeyframeCount <= 0) return
         isReconstructing = true
         isScanning = false
         // Immediately stop capturing new keyframes and reconstruct from already-captured keyframes.
         engine.setCaptureEnabled(false)
+        engine.setExportOptions(exportOptions)
         updateScanningUi()
 
         binding.progressOverlay.visibility = View.VISIBLE
-        binding.tvProgressStatus.text =
-            "Stopping Capture & Reconstructing 3D Mesh..."
+        binding.tvProgressStatus.text = when (exportOptions.mode) {
+            MeshExportMode.SCREENED_POISSON -> "Reconstructing Screened Poisson Mesh..."
+            MeshExportMode.PLANE_CUT_CAP_FILL -> "Cutting Base & Filling Holes..."
+            MeshExportMode.STANDARD_TSDF -> "Stopping Capture & Reconstructing 3D Mesh..."
+        }
         binding.btnFinishReconstruct.isEnabled = false
         binding.btnStartResetScan.isEnabled = false
 
@@ -645,11 +661,13 @@ class ArScanFragment : Fragment() {
         scanDir.mkdirs()
         val glbFile = File(scanDir, "model.glb")
         val objFile = File(scanDir, "model.obj")
+        val rawMeshFile = File(scanDir, "raw_mesh.bin")
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val summary: MeshExportSummary = engine.extractAndExportMesh(
+            val summary: MeshExportSummary = engine.extractAndExportMeshWithCache(
                 outputGlbPath = glbFile.absolutePath,
-                outputObjPath = objFile.absolutePath
+                outputObjPath = objFile.absolutePath,
+                rawMeshCachePath = rawMeshFile.absolutePath
             )
 
             withContext(Dispatchers.Main) {
@@ -664,7 +682,10 @@ class ArScanFragment : Fragment() {
                 if (summary.success && glbFile.exists()) {
                     (activity as? MainActivity)?.navigateToModelViewer(
                         scanId = scanId,
-                        summary = summary
+                        summary = summary,
+                        rawMeshPath = rawMeshFile.absolutePath,
+                        exportOptions = exportOptions,
+                        smoothingMode = scanConfig.meshSmoothingMode
                     )
                 } else {
                     Toast.makeText(

@@ -456,6 +456,41 @@ ScaleShiftResult MetricDepthAligner::SolveScaleAndShift(
         return {s, t, false, corrs.size()};
     }
 
+    if (config_.max_fit_median_rel_depth_err > 0.0f) {
+        std::vector<std::pair<double, double>> rel_errs;
+        rel_errs.reserve(corrs.size());
+        double total_rel_w = 0.0;
+        const double min_inv_d = 1.0 / static_cast<double>(std::max(max_recovered_depth_m_, 0.5f));
+        for (const auto& c : corrs) {
+            if (c.d_metric <= 1e-6f || c.weight <= 0.0f) {
+                continue;
+            }
+            const double d_hat = std::max(s_d * static_cast<double>(c.d_pred) + t_d, min_inv_d);
+            const double z_gt = 1.0 / static_cast<double>(c.d_metric);
+            const double z_hat = 1.0 / d_hat;
+            const double rel_err = std::abs(z_hat - z_gt) / z_gt;
+            const double w = static_cast<double>(c.weight);
+            rel_errs.emplace_back(rel_err, w);
+            total_rel_w += w;
+        }
+        if (!rel_errs.empty() && total_rel_w > 1e-12) {
+            std::sort(rel_errs.begin(), rel_errs.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            double cum_w = 0.0;
+            double weighted_med_rel_err = rel_errs.back().first;
+            for (const auto& rw : rel_errs) {
+                cum_w += rw.second;
+                if (cum_w >= 0.5 * total_rel_w) {
+                    weighted_med_rel_err = rw.first;
+                    break;
+                }
+            }
+            if (weighted_med_rel_err > static_cast<double>(config_.max_fit_median_rel_depth_err)) {
+                return {s, t, false, corrs.size()};
+            }
+        }
+    }
+
     if (!scale_history_.empty()) {
         const float median_s = GetRunningMedianScale();
         if (median_s > config_.min_physical_scale) {

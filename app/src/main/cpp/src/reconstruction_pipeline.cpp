@@ -479,6 +479,16 @@ TsdfPostProcessConfig ReconstructionPipeline::GetPostProcessConfig() const {
     return tsdf_manager_.GetPostProcessConfig();
 }
 
+void ReconstructionPipeline::SetExportOptions(const MeshExportOptions& options) {
+    TsdfPostProcessConfig cfg = tsdf_manager_.GetPostProcessConfig();
+    cfg.export_options = options;
+    tsdf_manager_.SetPostProcessConfig(cfg);
+}
+
+MeshExportOptions ReconstructionPipeline::GetExportOptions() const {
+    return tsdf_manager_.GetPostProcessConfig().export_options;
+}
+
 ScanProgress ReconstructionPipeline::OnDrawFrame(uint32_t camera_texture_id) {
     bool captured = arcore_tracker_.UpdateAndCaptureKeyframe(
         camera_texture_id,
@@ -620,7 +630,8 @@ void ReconstructionPipeline::ResetVolume() {
 MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
     const std::string& output_glb_path,
     const std::string& output_obj_path,
-    size_t max_triangles) {
+    size_t max_triangles,
+    const std::string& raw_mesh_cache_path) {
     // Stop capturing new keyframes while draining in-flight keyframes and reconstructing.
     const bool prev_capture_enabled =
         capture_enabled_.exchange(false, std::memory_order_seq_cst);
@@ -675,8 +686,8 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
         }
     }
 
-    const MeshExportResult res =
-        tsdf_manager_.ExtractAndExportMesh(output_glb_path, output_obj_path, max_triangles);
+    const MeshExportResult res = tsdf_manager_.ExtractAndExportMesh(
+        output_glb_path, output_obj_path, max_triangles, raw_mesh_cache_path);
 
     MeshExportSummary summary;
     summary.success = res.success;
@@ -685,6 +696,8 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
     summary.glb_path = output_glb_path;
     summary.obj_path = output_obj_path;
     summary.error_message = res.error_message;
+    summary.is_watertight = res.is_watertight;
+    summary.boundary_edge_count = res.boundary_edge_count;
 
     pausing_workers_.store(false, std::memory_order_seq_cst);
     capture_enabled_.store(prev_capture_enabled, std::memory_order_release);

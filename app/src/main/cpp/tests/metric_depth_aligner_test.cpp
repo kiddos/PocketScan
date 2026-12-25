@@ -324,5 +324,45 @@ TEST(MetricDepthAlignerTest, SurfaceBendPreservesSlantedPlaneAttenuatesSpikeAndR
     EXPECT_NEAR(step_out[24 * width + 24], 1.20f, 0.01f);
 }
 
+TEST(MetricDepthAlignerTest, FitQualityGateRejectsHighRelErrorWithoutPoisoningPrior) {
+    MetricDepthAligner aligner;
+    aligner.SetMaxDepthRangeM(4.5f, 5.1f);
+    MetricDepthAlignerConfig cfg = aligner.GetConfig();
+    cfg.max_fit_median_rel_depth_err = 0.08f;
+    cfg.enable_planar_tilt = false;
+    aligner.SetConfig(cfg);
+
+    // 1. Clean affine correspondences: 1/z = 0.2 * d_pred + 0.1
+    std::vector<Correspondence> clean_corrs;
+    for (int i = 0; i < 40; ++i) {
+        const float z = 1.0f + 0.075f * static_cast<float>(i);
+        const float d_metric = 1.0f / z;
+        const float d_pred = (d_metric - 0.1f) / 0.2f;
+        clean_corrs.push_back({d_pred, d_metric, 1.0f, 0.0f, 0.0f});
+    }
+    const ScaleShiftResult res1 = aligner.SolveScaleAndShift(clean_corrs);
+    ASSERT_TRUE(res1.valid);
+    EXPECT_NEAR(res1.scale, 0.2f, 0.01f);
+    EXPECT_NEAR(res1.shift, 0.1f, 0.01f);
+
+    // 2. Non-affine / high relative depth error frame (~25% error across points)
+    std::vector<Correspondence> bad_corrs;
+    for (int i = 0; i < 40; ++i) {
+        const float z = 1.5f + 0.08f * static_cast<float>(i);
+        const float z_biased = (i % 2 == 0) ? (z * 1.30f) : (z * 0.75f);
+        const float d_metric = 1.0f / z;
+        const float d_pred = ((1.0f / z_biased) - 0.1f) / 0.2f;
+        bad_corrs.push_back({d_pred, d_metric, 1.0f, 0.0f, 0.0f});
+    }
+    const ScaleShiftResult res_bad = aligner.SolveScaleAndShift(bad_corrs);
+    EXPECT_FALSE(res_bad.valid);
+
+    // 3. Subsequent clean frame still succeeds and prior was not poisoned
+    const ScaleShiftResult res2 = aligner.SolveScaleAndShift(clean_corrs);
+    ASSERT_TRUE(res2.valid);
+    EXPECT_NEAR(res2.scale, 0.2f, 0.01f);
+    EXPECT_NEAR(res2.shift, 0.1f, 0.01f);
+}
+
 }  // namespace
 }  // namespace pocketscan

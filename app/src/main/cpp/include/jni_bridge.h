@@ -442,6 +442,42 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMeshSmooth
     jlong handle,
     jint mode_ordinal);
 
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOptions(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint export_mode,
+    jfloat plane_cut_ratio,
+    jint max_hole_edges,
+    jboolean force_watertight,
+    jint poisson_depth,
+    jboolean poisson_flat_base_cut);
+
+JNIEXPORT jobject JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMeshWithCache(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jstring output_glb_path,
+    jstring output_obj_path,
+    jstring raw_mesh_cache_path);
+
+JNIEXPORT jobject JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh(
+    JNIEnv* env,
+    jobject thiz,
+    jstring raw_mesh_path,
+    jstring output_glb_path,
+    jstring output_obj_path,
+    jint smoothing_mode,
+    jint export_mode,
+    jfloat plane_cut_ratio,
+    jint max_hole_edges,
+    jboolean force_watertight,
+    jint poisson_depth,
+    jboolean poisson_flat_base_cut);
+
 JNIEXPORT jstring JNICALL
 Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(
     JNIEnv* env,

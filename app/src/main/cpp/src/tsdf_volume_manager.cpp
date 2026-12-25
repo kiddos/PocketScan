@@ -586,30 +586,100 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
         return mesh;
     }
 
-    // Stage 3 & Stage 4 — Decimate first when using SD Normal Filtering so sparse LDLT
-    // runs on <= max_mesh_triangles, keeping export fast on mobile CPU.
-    if (config.smoothing_mode == MeshSmoothingMode::kSdNormalFilter) {
-        if (config.max_mesh_triangles > 0 && mesh->triangles_.size() > config.max_mesh_triangles) {
-            mesh = mesh->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
+    // Stage 3 & Stage 4 — Branch by MeshExportMode
+    const MeshExportOptions& export_opts = config.export_options;
+
+    auto run_smoothing_and_decimation = [&](std::shared_ptr<open3d::geometry::TriangleMesh> m)
+        -> std::shared_ptr<open3d::geometry::TriangleMesh> {
+        if (!m || m->vertices_.empty() || m->triangles_.empty()) return m;
+        if (config.smoothing_mode == MeshSmoothingMode::kSdNormalFilter) {
+            if (config.max_mesh_triangles > 0 && m->triangles_.size() > config.max_mesh_triangles) {
+                m = m->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
+            }
+            ApplySdNormalFiltering(*m, config);
+        } else if (config.smoothing_mode == MeshSmoothingMode::kBiLaplacian) {
+            ApplyBiLaplacianSmoothing(*m, config.bilaplacian_iterations, config.bilaplacian_lambda);
+            if (config.max_mesh_triangles > 0 && m->triangles_.size() > config.max_mesh_triangles) {
+                m = m->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
+            }
+        } else {
+            if (config.taubin_iterations > 0) {
+                m = m->FilterSmoothTaubin(
+                    config.taubin_iterations,
+                    config.taubin_lambda,
+                    config.taubin_mu);
+            }
+            if (config.max_mesh_triangles > 0 && m->triangles_.size() > config.max_mesh_triangles) {
+                m = m->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
+            }
         }
-        ApplySdNormalFiltering(*mesh, config);
-    } else if (config.smoothing_mode == MeshSmoothingMode::kBiLaplacian) {
-        ApplyBiLaplacianSmoothing(*mesh, config.bilaplacian_iterations, config.bilaplacian_lambda);
-        if (config.max_mesh_triangles > 0 && mesh->triangles_.size() > config.max_mesh_triangles) {
-            mesh = mesh->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
+        return m;
+    };
+
+    if (export_opts.mode == MeshExportMode::kScreenedPoisson) {
+        double input_y_min = std::numeric_limits<double>::max();
+        double input_y_max = std::numeric_limits<double>::lowest();
+        for (const auto& v : mesh->vertices_) {
+            input_y_min = std::min(input_y_min, v.y());
+            input_y_max = std::max(input_y_max, v.y());
         }
-    } else {
-        if (config.taubin_iterations > 0) {
-            mesh = mesh->FilterSmoothTaubin(
-                config.taubin_iterations,
-                config.taubin_lambda,
-                config.taubin_mu);
+        const double cut_ratio = std::clamp(static_cast<double>(export_opts.plane_cut_height_ratio), 0.0, 0.80);
+        const double input_y_cut = input_y_min + cut_ratio * (input_y_max - input_y_min);
+
+        mesh->ComputeVertexNormals(true);
+        auto poisson_mesh = ReconstructScreenedPoisson(*mesh, export_opts);
+        if (poisson_mesh && !poisson_mesh->vertices_.empty() && !poisson_mesh->triangles_.empty()) {
+            mesh = std::move(poisson_mesh);
+            if (config.max_mesh_triangles > 0 && mesh->triangles_.size() > config.max_mesh_triangles) {
+                mesh = mesh->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
+            }
+            RepairNonManifoldEdges(*mesh);
+            if (export_opts.poisson_flat_base_cut) {
+                ApplyHorizontalPlaneCutAndCap(*mesh, export_opts.plane_cut_height_ratio, input_y_cut);
+            }
+            RepairNonManifoldEdges(*mesh);
+            const int hole_limit = export_opts.force_watertight ? 100000 : export_opts.max_hole_boundary_edges;
+            for (int pass = 0; pass < 2; ++pass) {
+                if (InspectMeshTopology(*mesh).boundary_edge_count == 0) {
+                    break;
+                }
+                FillMeshHoles(
+                    *mesh,
+                    hole_limit,
+                    export_opts.force_watertight,
+                    pass == 0 ? export_opts.hole_fairing_iterations : 2);
+                RepairNonManifoldEdges(*mesh);
+            }
+            EnsureOutwardWinding(*mesh);
+            mesh->ComputeVertexNormals(true);
+            return mesh;
         }
-        if (config.max_mesh_triangles > 0 && mesh->triangles_.size() > config.max_mesh_triangles) {
-            mesh = mesh->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
-        }
+        // Fallback to Plane Cut + Cap + Fill if Poisson fails on degenerate input
+        mesh = run_smoothing_and_decimation(std::move(mesh));
+        ApplyHorizontalPlaneCutAndCap(*mesh, export_opts.plane_cut_height_ratio);
+        FillMeshHoles(
+            *mesh,
+            export_opts.max_hole_boundary_edges,
+            export_opts.force_watertight,
+            export_opts.hole_fairing_iterations);
+        RepairNonManifoldEdges(*mesh);
+        EnsureOutwardWinding(*mesh);
+        mesh->ComputeVertexNormals(true);
+        return mesh;
     }
-    mesh->ComputeVertexNormals();
+
+    mesh = run_smoothing_and_decimation(std::move(mesh));
+    if (export_opts.mode == MeshExportMode::kPlaneCutCapFill) {
+        ApplyHorizontalPlaneCutAndCap(*mesh, export_opts.plane_cut_height_ratio);
+        FillMeshHoles(
+            *mesh,
+            export_opts.max_hole_boundary_edges,
+            export_opts.force_watertight,
+            export_opts.hole_fairing_iterations);
+        RepairNonManifoldEdges(*mesh);
+        EnsureOutwardWinding(*mesh);
+    }
+    mesh->ComputeVertexNormals(true);
 
     return mesh;
 }
@@ -1007,23 +1077,15 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractPostPr
     return PostProcessMesh(std::move(raw_mesh), cfg);
 }
 
-MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
+namespace {
+MeshExportResult WritePostProcessedMeshFiles(
+    const std::shared_ptr<open3d::geometry::TriangleMesh>& mesh,
     const std::string& output_glb_path,
-    const std::string& output_obj_path,
-    size_t max_triangles) {
-    {
-        std::lock_guard<std::mutex> lock(volume_mutex_);
-        if (!volume_) {
-            return {false, 0, 0, "TSDF volume is not initialized"};
-        }
-    }
-    // 1. Extract raw triangle mesh via Surface Nets & run unified cleanup
-    auto mesh = ExtractPostProcessedMesh(max_triangles);
+    const std::string& output_obj_path) {
     if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
-        return {false, 0, 0, "Empty TSDF volume"};
+        return {false, 0, 0, "Empty TSDF volume", false, 0};
     }
 
-    // 6. Export .glb and .obj files if non-empty paths are supplied
     auto ensure_parent_dir = [](const std::string& file_path) {
         const std::filesystem::path p(file_path);
         if (p.has_parent_path()) {
@@ -1056,12 +1118,16 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
             /*write_vertex_colors=*/true);
     }
 
+    const MeshWatertightStats topo = InspectMeshTopology(*mesh);
+
     if (!glb_ok || !obj_ok) {
         return {
             false,
             static_cast<int>(mesh->vertices_.size()),
             static_cast<int>(mesh->triangles_.size()),
-            "Failed to write mesh output file"
+            "Failed to write mesh output file",
+            topo.is_watertight,
+            static_cast<int>(topo.boundary_edge_count)
         };
     }
 
@@ -1069,8 +1135,55 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
         true,
         static_cast<int>(mesh->vertices_.size()),
         static_cast<int>(mesh->triangles_.size()),
-        ""
+        "",
+        topo.is_watertight,
+        static_cast<int>(topo.boundary_edge_count)
     };
+}
+}  // namespace
+
+MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
+    const std::string& output_glb_path,
+    const std::string& output_obj_path,
+    size_t max_triangles,
+    const std::string& raw_mesh_cache_path) {
+    std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh;
+    TsdfPostProcessConfig cfg;
+    {
+        std::lock_guard<std::mutex> lock(volume_mutex_);
+        if (!volume_) {
+            return {false, 0, 0, "TSDF volume is not initialized", false, 0};
+        }
+        cfg = post_process_config_;
+        raw_mesh = volume_->ExtractTriangleMesh();
+    }
+    if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
+        return {false, 0, 0, "Empty TSDF volume", false, 0};
+    }
+    if (!raw_mesh_cache_path.empty()) {
+        const std::filesystem::path p(raw_mesh_cache_path);
+        if (p.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(p.parent_path(), ec);
+        }
+        SaveRawMeshBinary(raw_mesh_cache_path, *raw_mesh);
+    }
+    cfg.max_mesh_triangles = max_triangles;
+    auto mesh = PostProcessMesh(std::move(raw_mesh), cfg);
+    return WritePostProcessedMeshFiles(mesh, output_glb_path, output_obj_path);
+}
+
+MeshExportResult TsdfVolumeManager::ReprocessRawMeshAndExport(
+    const std::string& raw_mesh_path,
+    const std::string& output_glb_path,
+    const std::string& output_obj_path,
+    const TsdfPostProcessConfig& config) {
+    auto raw_mesh = LoadRawMeshBinary(raw_mesh_path);
+    if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
+        return {false, 0, 0, "Cached raw mesh not found or invalid", false, 0};
+    }
+    auto mesh = PostProcessMesh(std::move(raw_mesh), config);
+    return WritePostProcessedMeshFiles(mesh, output_glb_path, output_obj_path);
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractVoxelMesh(

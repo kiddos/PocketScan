@@ -123,6 +123,28 @@ if(OpenMP_CXX_FOUND)
     target_link_libraries(Open3D PUBLIC OpenMP::OpenMP_CXX)
 endif()
 
+# Mesh reconstruction (plane cut + flat base cap, hole filling, Screened Poisson)
+set(POCKETSCAN_POISSON_DIR "${POCKETSCAN_ROOT_DIR}/reference/colmap/src/thirdparty/PoissonRecon")
+add_library(pocketscan_mesh_recon STATIC
+    src/mesh_reconstruction.cpp
+)
+target_include_directories(pocketscan_mesh_recon PRIVATE
+    "${POCKETSCAN_POISSON_DIR}"
+)
+if(ANDROID)
+    target_include_directories(pocketscan_mesh_recon PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/poisson_shim"
+    )
+endif()
+target_compile_definitions(pocketscan_mesh_recon PRIVATE RELEASE)
+target_compile_options(pocketscan_mesh_recon PRIVATE
+    -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable -Wno-deprecated-declarations -Wno-reorder
+)
+target_link_libraries(pocketscan_mesh_recon PUBLIC Open3D)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(pocketscan_mesh_recon PUBLIC OpenMP::OpenMP_CXX)
+endif()
+
 if(ANDROID)
     # Import ARCore Native C SDK
     add_library(arcore_sdk_c SHARED IMPORTED)
@@ -167,6 +189,7 @@ if(ANDROID)
         tflite_c
         tflite_gpu_delegate
         Open3D
+        pocketscan_mesh_recon
         ${POCKETSCAN_G2O_LIBS}
     )
 endif()
@@ -321,6 +344,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_step4_tests
         PRIVATE
         Open3D
+        pocketscan_mesh_recon
         ${POCKETSCAN_G2O_LIBS}
         GTest::gtest_main
     )
@@ -341,6 +365,7 @@ if(POCKETSCAN_BUILD_TESTS)
     add_executable(pocketscan_step5_1_tests
         tests/test_helpers.cpp
         tests/mesh_post_processing_phase5_1_test.cpp
+        tests/mesh_reconstruction_test.cpp
         src/tsdf_volume_manager.cpp
         src/pose_graph_optimizer.cpp
         src/depth_estimator.cpp
@@ -359,6 +384,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_step5_1_tests
         PRIVATE
         Open3D
+        pocketscan_mesh_recon
         ${POCKETSCAN_G2O_LIBS}
         GTest::gtest_main
     )
@@ -399,6 +425,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_step5_2_tests
         PRIVATE
         Open3D
+        pocketscan_mesh_recon
         ${POCKETSCAN_G2O_LIBS}
         GTest::gtest_main
     )
@@ -439,6 +466,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_step5_3_tests
         PRIVATE
         Open3D
+        pocketscan_mesh_recon
         ${POCKETSCAN_G2O_LIBS}
         GTest::gtest_main
     )
@@ -478,6 +506,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_quality_tests
         PRIVATE
         Open3D
+        pocketscan_mesh_recon
         ${POCKETSCAN_G2O_LIBS}
         GTest::gtest_main
     )
@@ -512,6 +541,7 @@ if(POCKETSCAN_BUILD_TOOLS)
     target_link_libraries(pocketscan_pipeline_runner
         PRIVATE
         Open3D
+        pocketscan_mesh_recon
         ${POCKETSCAN_G2O_LIBS}
     )
     if(ANDROID)

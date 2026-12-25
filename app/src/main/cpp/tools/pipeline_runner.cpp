@@ -263,9 +263,22 @@ int main(int argc, char** argv) {
     int enable_tilt = 1;
     float tilt_lambda = MetricDepthAligner::kTiltRidgeLambda;
     float silhouette_grad = MetricDepthAligner::kMaxSilhouetteGradientMetersPerPx;
+    float max_fit_rel_err = 0.0f;
     std::string depth_refinement = "bend";
     float max_rel_diff = TsdfVolumeManager::kDefaultMaxRelativeDepthDiff;
     std::string mesh_smoothing = "bilaplacian";
+    std::string export_mode_str = "standard";
+    float plane_cut_ratio = 0.01f;
+    int max_hole_edges = 500;
+    int force_watertight = 0;
+    int poisson_depth = 9;
+    int poisson_flat_base = 1;
+    float poisson_point_weight = 4.0f;
+    float poisson_samples_per_node = 1.5f;
+    float poisson_scale = 1.10f;
+    int hole_fairing_iters = 5;
+    std::string poisson_boundary = "neumann";
+    std::string raw_mesh_path;
     int ba_enabled = 1;
     int covis_local_ba = 0;
     int icp_gicp = 1;
@@ -307,9 +320,22 @@ int main(int argc, char** argv) {
         else if (arg == "--enable-tilt") enable_tilt = std::stoi(next_val());
         else if (arg == "--tilt-lambda") tilt_lambda = std::stof(next_val());
         else if (arg == "--silhouette-grad") silhouette_grad = std::stof(next_val());
+        else if (arg == "--max-fit-rel-err") max_fit_rel_err = std::stof(next_val());
         else if (arg == "--depth-refinement") depth_refinement = next_val();
         else if (arg == "--max-rel-diff") max_rel_diff = std::stof(next_val());
         else if (arg == "--mesh-smoothing") mesh_smoothing = next_val();
+        else if (arg == "--export-mode") export_mode_str = next_val();
+        else if (arg == "--plane-cut-ratio") plane_cut_ratio = std::stof(next_val());
+        else if (arg == "--max-hole-edges") max_hole_edges = std::stoi(next_val());
+        else if (arg == "--force-watertight") force_watertight = std::stoi(next_val());
+        else if (arg == "--poisson-depth") poisson_depth = std::stoi(next_val());
+        else if (arg == "--poisson-flat-base") poisson_flat_base = std::stoi(next_val());
+        else if (arg == "--poisson-point-weight") poisson_point_weight = std::stof(next_val());
+        else if (arg == "--poisson-samples-per-node") poisson_samples_per_node = std::stof(next_val());
+        else if (arg == "--poisson-scale") poisson_scale = std::stof(next_val());
+        else if (arg == "--hole-fairing-iters") hole_fairing_iters = std::stoi(next_val());
+        else if (arg == "--poisson-boundary") poisson_boundary = next_val();
+        else if (arg == "--raw-mesh") raw_mesh_path = next_val();
         else if (arg == "--ba-enabled") ba_enabled = std::stoi(next_val());
         else if (arg == "--covis-local-ba") covis_local_ba = std::stoi(next_val());
         else if (arg == "--icp-gicp") icp_gicp = std::stoi(next_val());
@@ -335,6 +361,106 @@ int main(int argc, char** argv) {
                 Eigen::Vector3f(std::max(x0, x1), std::max(y0, y1), std::max(z0, z1)));
             has_cli_roi = true;
         }
+    }
+
+    if (mode == "reprocess") {
+        if (raw_mesh_path.empty()) {
+            std::cerr << "--raw-mesh is required for --mode reprocess\n";
+            return 1;
+        }
+        fs::create_directories(out_dir);
+
+        std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh;
+        if (fs::path(raw_mesh_path).extension() == ".psms") {
+            raw_mesh = LoadRawMeshBinary(raw_mesh_path);
+        } else {
+            std::ifstream ifs(raw_mesh_path);
+            if (ifs.is_open()) {
+                raw_mesh = std::make_shared<open3d::geometry::TriangleMesh>();
+                std::string line;
+                while (std::getline(ifs, line)) {
+                    if (line.size() < 2) continue;
+                    if (line[0] == 'v' && line[1] == ' ') {
+                        std::istringstream iss(line.substr(2));
+                        double x = 0, y = 0, z = 0, r = 0.7, g = 0.7, b = 0.7;
+                        if (iss >> x >> y >> z) {
+                            raw_mesh->vertices_.emplace_back(x, y, z);
+                            if (iss >> r >> g >> b) {
+                                raw_mesh->vertex_colors_.emplace_back(r, g, b);
+                            } else {
+                                raw_mesh->vertex_colors_.emplace_back(0.7, 0.7, 0.7);
+                            }
+                        }
+                    } else if (line[0] == 'f' && line[1] == ' ') {
+                        std::istringstream iss(line.substr(2));
+                        std::string tok[3];
+                        if (iss >> tok[0] >> tok[1] >> tok[2]) {
+                            int idx[3] = {0, 0, 0};
+                            for (int k = 0; k < 3; ++k) {
+                                const size_t slash = tok[k].find('/');
+                                idx[k] = std::stoi(tok[k].substr(0, slash)) - 1;
+                            }
+                            raw_mesh->triangles_.emplace_back(idx[0], idx[1], idx[2]);
+                        }
+                    }
+                }
+            }
+        }
+        if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
+            std::cerr << "Failed to load raw mesh from " << raw_mesh_path << "\n";
+            return 1;
+        }
+
+        TsdfPostProcessConfig pp_cfg;
+        if (mesh_smoothing == "taubin") {
+            pp_cfg.smoothing_mode = MeshSmoothingMode::kTaubin;
+        } else if (mesh_smoothing == "bilaplacian") {
+            pp_cfg.smoothing_mode = MeshSmoothingMode::kBiLaplacian;
+        } else {
+            pp_cfg.smoothing_mode = MeshSmoothingMode::kSdNormalFilter;
+        }
+        if (export_mode_str == "plane_cut") {
+            pp_cfg.export_options.mode = MeshExportMode::kPlaneCutCapFill;
+        } else if (export_mode_str == "poisson") {
+            pp_cfg.export_options.mode = MeshExportMode::kScreenedPoisson;
+        } else {
+            pp_cfg.export_options.mode = MeshExportMode::kStandardTsdf;
+        }
+        pp_cfg.export_options.plane_cut_height_ratio = plane_cut_ratio;
+        pp_cfg.export_options.max_hole_boundary_edges = max_hole_edges;
+        pp_cfg.export_options.force_watertight = (force_watertight != 0);
+        pp_cfg.export_options.poisson_depth = poisson_depth;
+        pp_cfg.export_options.poisson_flat_base_cut = (poisson_flat_base != 0);
+        pp_cfg.export_options.poisson_point_weight = poisson_point_weight;
+        pp_cfg.export_options.poisson_samples_per_node = poisson_samples_per_node;
+        pp_cfg.export_options.poisson_scale = poisson_scale;
+        pp_cfg.export_options.hole_fairing_iterations = hole_fairing_iters;
+        pp_cfg.export_options.poisson_dirichlet_boundary = (poisson_boundary == "dirichlet");
+
+        const auto t0 = std::chrono::steady_clock::now();
+        auto out_mesh = TsdfVolumeManager::PostProcessMesh(std::move(raw_mesh), pp_cfg);
+        const auto t1 = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+        if (!out_mesh || out_mesh->vertices_.empty() || out_mesh->triangles_.empty()) {
+            std::cout << "Post-processed export: success=0 verts=0 tris=0 watertight=0 boundary_edges=0 time_ms=" << ms << " err=\"Empty output\"\n";
+            return 2;
+        }
+
+        const std::string glb_path = (fs::path(out_dir) / "model.glb").string();
+        const std::string obj_path = (fs::path(out_dir) / "model.obj").string();
+        const bool glb_ok = open3d::io::WriteTriangleMesh(glb_path, *out_mesh, false, false, true, true);
+        const bool obj_ok = open3d::io::WriteTriangleMesh(obj_path, *out_mesh, true, false, true, true);
+        const MeshWatertightStats topo = InspectMeshTopology(*out_mesh);
+        const bool ok = glb_ok && obj_ok;
+        std::cout << "Post-processed export: success=" << (ok ? 1 : 0)
+                  << " verts=" << out_mesh->vertices_.size()
+                  << " tris=" << out_mesh->triangles_.size()
+                  << " watertight=" << (topo.is_watertight ? 1 : 0)
+                  << " boundary_edges=" << topo.boundary_edge_count
+                  << " time_ms=" << std::fixed << std::setprecision(1) << ms
+                  << " err=\"" << (ok ? "" : "Write failed") << "\"\n";
+        return ok ? 0 : 2;
     }
 
     DepthEstimator depth_estimator;
@@ -511,6 +637,7 @@ int main(int argc, char** argv) {
     align_cfg.enable_planar_tilt = (enable_tilt != 0);
     align_cfg.tilt_ridge_lambda = tilt_lambda;
     align_cfg.max_silhouette_gradient_m_per_px = silhouette_grad;
+    align_cfg.max_fit_median_rel_depth_err = max_fit_rel_err;
     if (depth_refinement == "bilateral") {
         align_cfg.refinement_mode = DepthRefinementMode::kJointBilateral;
     } else if (depth_refinement == "none") {
@@ -549,6 +676,23 @@ int main(int argc, char** argv) {
     } else {
         pp_cfg.smoothing_mode = MeshSmoothingMode::kSdNormalFilter;
     }
+    if (export_mode_str == "plane_cut") {
+        pp_cfg.export_options.mode = MeshExportMode::kPlaneCutCapFill;
+    } else if (export_mode_str == "poisson") {
+        pp_cfg.export_options.mode = MeshExportMode::kScreenedPoisson;
+    } else {
+        pp_cfg.export_options.mode = MeshExportMode::kStandardTsdf;
+    }
+    pp_cfg.export_options.plane_cut_height_ratio = plane_cut_ratio;
+    pp_cfg.export_options.max_hole_boundary_edges = max_hole_edges;
+    pp_cfg.export_options.force_watertight = (force_watertight != 0);
+    pp_cfg.export_options.poisson_depth = poisson_depth;
+    pp_cfg.export_options.poisson_flat_base_cut = (poisson_flat_base != 0);
+    pp_cfg.export_options.poisson_point_weight = poisson_point_weight;
+    pp_cfg.export_options.poisson_samples_per_node = poisson_samples_per_node;
+    pp_cfg.export_options.poisson_scale = poisson_scale;
+    pp_cfg.export_options.hole_fairing_iterations = hole_fairing_iters;
+    pp_cfg.export_options.poisson_dirichlet_boundary = (poisson_boundary == "dirichlet");
     tsdf.SetPostProcessConfig(pp_cfg);
     tsdf.SetRoiBoundingBox(roi_box);
     tsdf.SetRoiClippingEnabled(roi_clipping != 0);
@@ -887,6 +1031,7 @@ int main(int argc, char** argv) {
                   << " tris=" << raw_mesh->triangles_.size()
                   << " clusters=" << ccnts.size() << "\n";
         open3d::io::WriteTriangleMesh((fs::path(out_dir) / "raw_mesh.obj").string(), *raw_mesh, true, false, true, true);
+        SaveRawMeshBinary((fs::path(out_dir) / "raw_mesh.psms").string(), *raw_mesh);
     }
 
     const std::string glb_path = (fs::path(out_dir) / "model.glb").string();
@@ -895,6 +1040,8 @@ int main(int argc, char** argv) {
     std::cout << "Post-processed export: success=" << exp_res.success
               << " verts=" << exp_res.vertex_count
               << " tris=" << exp_res.triangle_count
+              << " watertight=" << exp_res.is_watertight
+              << " boundary_edges=" << exp_res.boundary_edge_count
               << " err=\"" << exp_res.error_message << "\"\n";
 
     return exp_res.success ? 0 : 2;

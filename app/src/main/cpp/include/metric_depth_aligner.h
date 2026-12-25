@@ -62,6 +62,7 @@ struct MetricDepthAlignerConfig {
     float max_scale_jump_ratio = 2.5f;
     size_t scale_history_window = 15;
     float min_inlier_weight_fraction = 0.40f;
+    float max_fit_median_rel_depth_err = 0.0f;
 
     bool enable_planar_tilt = true;
     size_t min_tilt_correspondences = 24;

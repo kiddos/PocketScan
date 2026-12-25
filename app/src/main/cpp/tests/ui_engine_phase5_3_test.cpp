@@ -122,7 +122,7 @@ jmethodID MockGetMethodID(
     }
     if (clazz == &g_mock_jni->mesh_summary_cls &&
         method_name == "<init>" &&
-        method_sig == "(ZIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") {
+        method_sig == "(ZIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZI)V") {
         return reinterpret_cast<jmethodID>(g_mock_jni->mesh_summary_ctor_token);
     }
     return nullptr;
@@ -164,6 +164,8 @@ jobject MockNewObjectV(
         if (j_glb) obj->glb_path = j_glb->value;
         if (j_obj) obj->obj_path = j_obj->value;
         if (j_err) obj->error_message = j_err->value;
+        (void)va_arg(args, int);
+        (void)va_arg(args, jint);
     }
 
     jobject raw_ptr = obj.get();

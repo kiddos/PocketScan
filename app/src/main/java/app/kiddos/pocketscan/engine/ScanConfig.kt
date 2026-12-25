@@ -165,6 +165,52 @@ enum class MeshSmoothingMode(val displayName: String) {
     }
 }
 
+enum class MeshExportMode(val displayName: String, val subtitle: String) {
+    STANDARD_TSDF(
+        displayName = "Standard TSDF",
+        subtitle = "Fast open surface mesh with smoothing & decimation"
+    ),
+    PLANE_CUT_CAP_FILL(
+        displayName = "Plane Cut + Base Cap + Hole Fill",
+        subtitle = "3D-print ready: flat horizontal base cut, cap & hole filling"
+    ),
+    SCREENED_POISSON(
+        displayName = "Screened Poisson Surface",
+        subtitle = "3D-print ready: smooth watertight implicit reconstruction"
+    );
+
+    companion object {
+        fun fromOrdinal(index: Int): MeshExportMode =
+            entries.getOrElse(index) { STANDARD_TSDF }
+    }
+}
+
+enum class PoissonQualityPreset(val displayName: String, val depth: Int) {
+    FAST("Fast (Depth 8)", 8),
+    BALANCED("Balanced (Depth 9)", 9),
+    HIGH("High (Depth 10)", 10);
+
+    companion object {
+        fun fromOrdinal(index: Int): PoissonQualityPreset =
+            entries.getOrElse(index) { BALANCED }
+
+        fun fromDepth(depth: Int): PoissonQualityPreset = when {
+            depth <= 8 -> FAST
+            depth >= 10 -> HIGH
+            else -> BALANCED
+        }
+    }
+}
+
+data class MeshExportOptions(
+    val mode: MeshExportMode = MeshExportMode.STANDARD_TSDF,
+    val planeCutHeightRatio: Float = 0.01f,
+    val maxHoleBoundaryEdges: Int = 500,
+    val forceWatertight: Boolean = false,
+    val poissonQuality: PoissonQualityPreset = PoissonQualityPreset.BALANCED,
+    val poissonFlatBaseCut: Boolean = true
+)
+
 /**
  * Runtime g2o Bundle Adjustment parameters editable from the scanner BA Settings panel.
  */
@@ -216,6 +262,7 @@ data class ScanConfig(
     val showMeshPreview: Boolean = true,
     val depthRefinementMode: DepthRefinementMode = DepthRefinementMode.SURFACE_BEND,
     val meshSmoothingMode: MeshSmoothingMode = MeshSmoothingMode.BI_LAPLACIAN,
+    val exportOptions: MeshExportOptions = MeshExportOptions(),
     val baSettings: BaSettings = BaSettings(),
     val sequentialIcpSettings: SequentialIcpSettings = SequentialIcpSettings()
 ) {

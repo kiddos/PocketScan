@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "keyframe_packet.h"
+#include "mesh_reconstruction.h"
 
 namespace pocketscan {
 
@@ -24,6 +25,8 @@ struct MeshExportResult {
     int vertex_count = 0;
     int triangle_count = 0;
     std::string error_message;
+    bool is_watertight = false;
+    int boundary_edge_count = 0;
 };
 
 enum class MeshSmoothingMode : int {
@@ -50,6 +53,7 @@ struct TsdfPostProcessConfig {
     int sd_vertex_update_iterations = 15;
     double sd_closeness_weight = 0.005;
     size_t max_mesh_triangles = 150000;
+    MeshExportOptions export_options{};
 };
 
 /**
@@ -239,14 +243,26 @@ public:
         float min_weight = 0.0f) const;
 
     /**
-     * Runs Marching Cubes extraction, 4-stage post-processing (topology cleanup,
-     * connected-component floating island removal, Taubin smoothing, and quadric
-     * decimation), and exports binary glTF 2.0 (.glb) and Wavefront (.obj) files.
+     * Runs Marching Cubes extraction, 4-stage post-processing (or 3D-print modes:
+     * plane cut + cap + hole fill, or Screened Poisson), and exports binary
+     * glTF 2.0 (.glb) and Wavefront (.obj) files. Optionally saves the raw
+     * pre-processed mesh to `raw_mesh_cache_path` for fast mode re-processing.
      */
     MeshExportResult ExtractAndExportMesh(
         const std::string& output_glb_path,
         const std::string& output_obj_path,
-        size_t max_triangles = kDefaultMaxMeshTriangles);
+        size_t max_triangles = kDefaultMaxMeshTriangles,
+        const std::string& raw_mesh_cache_path = "");
+
+    /**
+     * Re-runs post-processing and export on a previously cached raw mesh binary
+     * (`SaveRawMeshBinary` / `raw_mesh_cache_path`) without re-scanning.
+     */
+    static MeshExportResult ReprocessRawMeshAndExport(
+        const std::string& raw_mesh_path,
+        const std::string& output_glb_path,
+        const std::string& output_obj_path,
+        const TsdfPostProcessConfig& config);
 
     /**
      * Exports active TSDF voxels as a 3D mesh (.glb and .obj) representing the voxel grid.

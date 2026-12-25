@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#111827">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <TextView
+            android:id="@+id/tvExportSheetTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Export 3D Mesh"
+            android:textColor="#F9FAFB"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:text="Choose surface reconstruction &amp; watertightness mode"
+            android:textColor="#9CA3AF"
+            android:textSize="12sp" />
+
+        <RadioGroup
+            android:id="@+id/rgExportMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp">
+
+            <RadioButton
+                android:id="@+id/rbModeStandard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="#60A5FA"
+                android:paddingVertical="6dp"
+                android:text="Standard TSDF\nFast open surface mesh with smoothing &amp; decimation"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+
+            <RadioButton
+                android:id="@+id/rbModePlaneCut"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:buttonTint="#34D399"
+                android:paddingVertical="6dp"
+                android:text="Plane Cut + Base Cap + Hole Fill (3D Print)\nFlat horizontal base cut, cap &amp; hole filling"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+
+            <RadioButton
+                android:id="@+id/rbModePoisson"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:buttonTint="#A78BFA"
+                android:paddingVertical="6dp"
+                android:text="Screened Poisson Surface (3D Print)\nSmooth watertight implicit reconstruction"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+        </RadioGroup>
+
+        <!-- Base Cut Height Slider (shared by Plane Cut and Poisson Flat Base Cut) -->
+        <LinearLayout
+            android:id="@+id/layoutCutHeightSection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Base Cut Height"
+                    android:textColor="#D1D5DB"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvCutHeightValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="3%"
+                    android:textColor="#34D399"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <SeekBar
+                android:id="@+id/seekCutHeight"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="40"
+                android:progress="3" />
+        </LinearLayout>
+
+        <!-- Plane Cut + Hole Filling Options -->
+        <LinearLayout
+            android:id="@+id/layoutPlaneCutOptions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switchForceWatertight"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:checked="false"
+                android:text="Force Watertight (Fill All Holes)"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Max Hole Boundary Size"
+                    android:textColor="#D1D5DB"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvMaxHoleEdgesValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="500 edges"
+                    android:textColor="#60A5FA"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <SeekBar
+                android:id="@+id/seekMaxHoleEdges"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="950"
+                android:progress="450" />
+        </LinearLayout>
+
+        <!-- Screened Poisson Options -->
+        <LinearLayout
+            android:id="@+id/layoutPoissonOptions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Octree Detail Depth"
+                android:textColor="#D1D5DB"
+                android:textSize="13sp" />
+
+            <Spinner
+                android:id="@+id/spinnerPoissonDepth"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginTop="4dp"
+                android:background="#1F2937"
+                android:paddingHorizontal="8dp" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switchPoissonFlatBase"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:checked="true"
+                android:text="Flat Base Cut &amp; Cap (Build Plate Ready)"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- Actions -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:orientation="horizontal"
+            android:weightSum="2">
+
+            <Button
+                android:id="@+id/btnCancelExport"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#374151"
+                android:text="Cancel"
+                android:textAllCaps="false"
+                android:textColor="#F9FAFB"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnConfirmExport"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#2563EB"
+                android:text="Reconstruct &amp; Export"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+    </LinearLayout>
+</ScrollView>

@@ -20,7 +20,7 @@ ctest --test-dir build-host --output-on-failure
 ```
 
 ## 3. Run Benchmarks & Visualizations
-Run all 4 datasets (`phone`, `piano`, `table2`, `table_scene`) with both `da2_336` and `da2_518`:
+Run all 5 datasets (`phone`, `piano`, `table2`, `table_scene`, `office`) with both `da2_336` and `da2_518`:
 ```bash
 uv run python scripts/benchmark/run_all_datasets.py
 ```
@@ -31,4 +31,4 @@ uv run python scripts/benchmark/run_all_datasets.py --datasets phone table2 --mo
 Outputs are written to `test-result/pipeline_eval/<dataset>/<model>/` and `test-result/pipeline_eval/all_datasets_summary.png`.
 
 ## 4. Regenerate COLMAP SfM Ground Truth (Optional)
-Scripts in `scripts/benchmark/sfm/` (`run_phone_sfm.py`, `run_piano_sfm.py`, `run_table2_sfm.py`, `run_table_scene_sfm.py`) generate `poses.txt`, `sparse_points/`, `sfm_points_metric.npy`, and `roi_box.txt` under `data/<dataset>/`.
+Scripts in `scripts/benchmark/sfm/` (`run_phone_sfm.py`, `run_piano_sfm.py`, `run_table2_sfm.py`, `run_table_scene_sfm.py`, `run_office_sfm.py`) generate `poses.txt`, `sparse_points/`, `sfm_points_metric.npy`, and `roi_box.txt` under `data/<dataset>/`.

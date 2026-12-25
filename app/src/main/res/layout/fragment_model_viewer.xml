@@ -104,12 +104,26 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/tvWatertightBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_viewer_pill"
+                android:backgroundTint="#1F2937"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="3dp"
+                android:text="Open"
+                android:textColor="#FBBF24"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
                 android:id="@+id/tvModelFilePath"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:ellipsize="middle"
-                android:maxWidth="140dp"
+                android:maxWidth="110dp"
                 android:singleLine="true"
                 android:text="model.glb"
                 android:textColor="#9CA3AF"
@@ -283,19 +297,34 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
-        <!-- Row 3: Export Actions -->
+        <!-- Row 3: Mesh Mode & Export Actions -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:orientation="horizontal"
-            android:weightSum="2">
+            android:weightSum="3">
+
+            <Button
+                android:id="@+id/btnMeshMode"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="3dp"
+                android:layout_weight="1"
+                android:backgroundTint="#4F46E5"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Mesh Mode"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btnShareGlb"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
-                android:layout_marginEnd="4dp"
+                android:layout_marginHorizontal="3dp"
                 android:layout_weight="1"
                 android:backgroundTint="#2563EB"
                 android:insetTop="0dp"
@@ -310,7 +339,7 @@
                 android:id="@+id/btnShareObj"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
-                android:layout_marginStart="4dp"
+                android:layout_marginStart="3dp"
                 android:layout_weight="1"
                 android:backgroundTint="#059669"
                 android:insetTop="0dp"
@@ -331,5 +360,45 @@
             android:textColor="#9CA3AF"
             android:textSize="10sp" />
     </LinearLayout>
+
+    <!-- Re-processing Progress Overlay -->
+    <FrameLayout
+        android:id="@+id/viewerProgressOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="#B30E131D"
+        android:clickable="true"
+        android:elevation="16dp"
+        android:focusable="true"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_viewer_card"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="22dp">
+
+            <ProgressBar
+                android:layout_width="36dp"
+                android:layout_height="36dp" />
+
+            <TextView
+                android:id="@+id/tvViewerProgressStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="Re-processing 3D Mesh..."
+                android:textColor="#F9FAFB"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </FrameLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

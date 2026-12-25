@@ -39,6 +39,12 @@ DATASETS = [
         "voxel": "0.004",
         "trunc": "0.016",
     },
+    {
+        "name": "office",
+        "data_dir": "data/office",
+        "voxel": "0.006",
+        "trunc": "0.030",
+    },
 ]
 
 MODELS = [
@@ -157,6 +163,18 @@ def main() -> int:
     parser.add_argument("--icp-rel-scale", type=int, default=1, choices=[0, 1], help="Enable 7-DOF relative depth scale in ICP (1 or 0).")
     parser.add_argument("--icp-sift-weight", type=float, default=3.0, help="SIFT reprojection weight in ICP (0 disables SIFT).")
     parser.add_argument("--sift-ransac", type=int, default=0, help="Enable SIFT RANSAC in ICP (0 or 1).")
+    parser.add_argument("--max-fit-rel-err", type=float, default=0.0, help="Max weighted median relative depth error for fit-quality gate (0 disables).")
+    parser.add_argument("--export-mode", default="standard", choices=["standard", "plane_cut", "poisson"], help="Mesh export reconstruction mode.")
+    parser.add_argument("--plane-cut-ratio", type=float, default=0.01, help="Horizontal plane cut height ratio.")
+    parser.add_argument("--max-hole-edges", type=int, default=500, help="Max boundary edges for hole filling.")
+    parser.add_argument("--force-watertight", type=int, default=0, choices=[0, 1], help="Force watertight hole filling (0 or 1).")
+    parser.add_argument("--poisson-depth", type=int, default=9, help="Screened Poisson octree depth.")
+    parser.add_argument("--poisson-flat-base", type=int, default=1, choices=[0, 1], help="Apply flat base cut after Poisson (0 or 1).")
+    parser.add_argument("--poisson-point-weight", type=float, default=4.0, help="Screened Poisson point interpolation weight.")
+    parser.add_argument("--poisson-samples-per-node", type=float, default=1.5, help="Screened Poisson samples per octree node.")
+    parser.add_argument("--poisson-scale", type=float, default=1.10, help="Screened Poisson bounding box scale.")
+    parser.add_argument("--hole-fairing-iters", type=int, default=5, help="Hole fairing Laplacian iterations.")
+    parser.add_argument("--poisson-boundary", default="neumann", choices=["neumann", "dirichlet"], help="Screened Poisson FEM boundary condition.")
     parser.add_argument("--summary-only", action="store_true", help="Only regenerate summary figure from existing summary.json files.")
     args = parser.parse_args()
 
@@ -212,6 +230,18 @@ def main() -> int:
                     "--icp-rel-scale", str(args.icp_rel_scale),
                     "--icp-sift-weight", str(args.icp_sift_weight),
                     "--sift-ransac", str(args.sift_ransac),
+                    "--max-fit-rel-err", str(args.max_fit_rel_err),
+                    "--export-mode", args.export_mode,
+                    "--plane-cut-ratio", str(args.plane_cut_ratio),
+                    "--max-hole-edges", str(args.max_hole_edges),
+                    "--force-watertight", str(args.force_watertight),
+                    "--poisson-depth", str(args.poisson_depth),
+                    "--poisson-flat-base", str(args.poisson_flat_base),
+                    "--poisson-point-weight", str(args.poisson_point_weight),
+                    "--poisson-samples-per-node", str(args.poisson_samples_per_node),
+                    "--poisson-scale", str(args.poisson_scale),
+                    "--hole-fairing-iters", str(args.hole_fairing_iters),
+                    "--poisson-boundary", args.poisson_boundary,
                 ])
                 run_cmd([
                     args.python, eval_script,

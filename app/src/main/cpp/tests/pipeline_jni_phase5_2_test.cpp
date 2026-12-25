@@ -62,6 +62,8 @@ struct MockCreatedObject : public _jobject {
     std::string glb_path;
     std::string obj_path;
     std::string error_message;
+    bool is_watertight = false;
+    int boundary_edge_count = 0;
 };
 
 struct MockJniState {
@@ -142,7 +144,7 @@ jmethodID MockGetMethodID(
     }
     if (clazz == &g_mock_jni->mesh_summary_cls &&
         method_name == "<init>" &&
-        method_sig == "(ZIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") {
+        method_sig == "(ZIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZI)V") {
         return reinterpret_cast<jmethodID>(g_mock_jni->mesh_summary_ctor_token);
     }
     return nullptr;
@@ -190,6 +192,8 @@ jobject MockNewObjectV(
         if (j_glb) obj->glb_path = j_glb->value;
         if (j_obj) obj->obj_path = j_obj->value;
         if (j_err) obj->error_message = j_err->value;
+        obj->is_watertight = (va_arg(args, int) != 0);
+        obj->boundary_edge_count = va_arg(args, jint);
     }
 
     jobject raw_ptr = obj.get();

@@ -52,6 +52,8 @@ struct MeshExportSummary {
     std::string glb_path;
     std::string obj_path;
     std::string error_message;
+    bool is_watertight = false;
+    int boundary_edge_count = 0;
 };
 
 /**
@@ -212,6 +214,8 @@ public:
 
     void SetDepthRefinementMode(DepthRefinementMode mode);
     void SetMeshSmoothingMode(MeshSmoothingMode mode);
+    void SetExportOptions(const MeshExportOptions& options);
+    MeshExportOptions GetExportOptions() const;
 
     /**
      * Steps the ARCore session on the 60 FPS OpenGL render thread, enqueues a
@@ -254,7 +258,8 @@ public:
     MeshExportSummary ExtractAndExportMesh(
         const std::string& output_glb_path,
         const std::string& output_obj_path,
-        size_t max_triangles = TsdfVolumeManager::kDefaultMaxMeshTriangles);
+        size_t max_triangles = TsdfVolumeManager::kDefaultMaxMeshTriangles,
+        const std::string& raw_mesh_cache_path = "");
 
     /**
      * Lock-free read of the 5 atomic telemetry counters.
