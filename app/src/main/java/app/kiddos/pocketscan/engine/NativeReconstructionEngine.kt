@@ -343,6 +343,7 @@ class NativeReconstructionEngine {
                     settings.enabled,
                     settings.enableGlobalBa,
                     settings.lockDepthShift,
+                    settings.useCovisibilityLocalBa,
                     settings.maxScaleDeviation,
                     settings.surfaceWeightScale,
                     settings.vioPriorScale,
@@ -363,6 +364,8 @@ class NativeReconstructionEngine {
                     settings.usePlaneToPlaneGicp,
                     settings.enableRelativeDepthScale,
                     settings.enableSiftRansac,
+                    settings.enableLoopSiftRansac,
+                    settings.useAcRansac,
                     settings.siftReprojWeight,
                     settings.maxCorrespondenceDistM,
                     settings.maxRmseM,
@@ -373,6 +376,22 @@ class NativeReconstructionEngine {
                     settings.maxDeltaRotationDeg,
                     settings.edgeWeight
                 )
+            }
+        }
+    }
+
+    fun setDepthRefinementMode(mode: DepthRefinementMode) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetDepthRefinementMode(nativeHandle, mode.ordinal)
+            }
+        }
+    }
+
+    fun setMeshSmoothingMode(mode: MeshSmoothingMode) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetMeshSmoothingMode(nativeHandle, mode.ordinal)
             }
         }
     }
@@ -441,6 +460,7 @@ class NativeReconstructionEngine {
         enabled: Boolean,
         enableGlobalBa: Boolean,
         lockDepthShift: Boolean,
+        useCovisibilityLocalBa: Boolean,
         maxScaleDeviation: Float,
         surfaceWeightScale: Float,
         vioPriorScale: Float,
@@ -455,6 +475,8 @@ class NativeReconstructionEngine {
         usePlaneToPlaneGicp: Boolean,
         enableRelativeDepthScale: Boolean,
         enableSiftRansac: Boolean,
+        enableLoopSiftRansac: Boolean,
+        useAcRansac: Boolean,
         siftReprojWeight: Float,
         maxCorrespondenceDistM: Float,
         maxRmseM: Float,
@@ -465,6 +487,9 @@ class NativeReconstructionEngine {
         maxDeltaRotationDeg: Float,
         edgeWeight: Float
     )
+
+    external fun nativeSetDepthRefinementMode(handle: Long, modeOrdinal: Int)
+    external fun nativeSetMeshSmoothingMode(handle: Long, modeOrdinal: Int)
 
     companion object {
         init {

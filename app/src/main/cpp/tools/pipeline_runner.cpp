@@ -263,10 +263,15 @@ int main(int argc, char** argv) {
     int enable_tilt = 1;
     float tilt_lambda = MetricDepthAligner::kTiltRidgeLambda;
     float silhouette_grad = MetricDepthAligner::kMaxSilhouetteGradientMetersPerPx;
+    std::string depth_refinement = "bend";
     float max_rel_diff = TsdfVolumeManager::kDefaultMaxRelativeDepthDiff;
+    std::string mesh_smoothing = "bilaplacian";
     int ba_enabled = 1;
+    int covis_local_ba = 0;
     int icp_gicp = 1;
     int sift_ransac = 0;
+    int loop_sift_ransac = 1;
+    int ac_ransac = 1;
     float icp_prior_reg_override = -1.0f;
     float icp_degen_weight_override = -1.0f;
     int icp_rel_scale = 1;
@@ -302,10 +307,15 @@ int main(int argc, char** argv) {
         else if (arg == "--enable-tilt") enable_tilt = std::stoi(next_val());
         else if (arg == "--tilt-lambda") tilt_lambda = std::stof(next_val());
         else if (arg == "--silhouette-grad") silhouette_grad = std::stof(next_val());
+        else if (arg == "--depth-refinement") depth_refinement = next_val();
         else if (arg == "--max-rel-diff") max_rel_diff = std::stof(next_val());
+        else if (arg == "--mesh-smoothing") mesh_smoothing = next_val();
         else if (arg == "--ba-enabled") ba_enabled = std::stoi(next_val());
+        else if (arg == "--covis-local-ba") covis_local_ba = std::stoi(next_val());
         else if (arg == "--icp-gicp") icp_gicp = std::stoi(next_val());
         else if (arg == "--sift-ransac") sift_ransac = std::stoi(next_val());
+        else if (arg == "--loop-sift-ransac") loop_sift_ransac = std::stoi(next_val());
+        else if (arg == "--ac-ransac") ac_ransac = std::stoi(next_val());
         else if (arg == "--icp-prior-reg") icp_prior_reg_override = std::stof(next_val());
         else if (arg == "--icp-degen-weight") icp_degen_weight_override = std::stof(next_val());
         else if (arg == "--icp-rel-scale") icp_rel_scale = std::stoi(next_val());
@@ -501,16 +511,26 @@ int main(int argc, char** argv) {
     align_cfg.enable_planar_tilt = (enable_tilt != 0);
     align_cfg.tilt_ridge_lambda = tilt_lambda;
     align_cfg.max_silhouette_gradient_m_per_px = silhouette_grad;
+    if (depth_refinement == "bilateral") {
+        align_cfg.refinement_mode = DepthRefinementMode::kJointBilateral;
+    } else if (depth_refinement == "none") {
+        align_cfg.refinement_mode = DepthRefinementMode::kNone;
+    } else {
+        align_cfg.refinement_mode = DepthRefinementMode::kSurfaceBend;
+    }
     aligner.SetConfig(align_cfg);
 
     PoseGraphOptimizer pose_graph;
     BaConfig ba_cfg = pose_graph.GetBaConfig();
     ba_cfg.enabled = (ba_enabled != 0);
+    ba_cfg.use_covisibility_local_ba = (covis_local_ba != 0);
     pose_graph.SetBaConfig(ba_cfg);
     SequentialIcpConfig seq_icp_cfg = pose_graph.GetSequentialIcpConfig();
     seq_icp_cfg.use_plane_to_plane_gicp = (icp_gicp != 0);
     seq_icp_cfg.enable_relative_depth_scale = (icp_rel_scale != 0);
     seq_icp_cfg.enable_sift_ransac = (sift_ransac != 0);
+    seq_icp_cfg.enable_loop_sift_ransac = (loop_sift_ransac != 0);
+    seq_icp_cfg.use_ac_ransac = (ac_ransac != 0);
     if (icp_sift_weight >= 0.0f) {
         seq_icp_cfg.sift_reproj_weight = icp_sift_weight;
     }
@@ -521,6 +541,15 @@ int main(int argc, char** argv) {
     pose_graph.SetSequentialIcpConfig(seq_icp_cfg);
 
     TsdfVolumeManager tsdf(voxel_size, sdf_trunc, 16, 4);
+    TsdfPostProcessConfig pp_cfg = tsdf.GetPostProcessConfig();
+    if (mesh_smoothing == "taubin") {
+        pp_cfg.smoothing_mode = MeshSmoothingMode::kTaubin;
+    } else if (mesh_smoothing == "bilaplacian") {
+        pp_cfg.smoothing_mode = MeshSmoothingMode::kBiLaplacian;
+    } else {
+        pp_cfg.smoothing_mode = MeshSmoothingMode::kSdNormalFilter;
+    }
+    tsdf.SetPostProcessConfig(pp_cfg);
     tsdf.SetRoiBoundingBox(roi_box);
     tsdf.SetRoiClippingEnabled(roi_clipping != 0);
     tsdf.SetMaxRelativeDepthDiff(max_rel_diff);

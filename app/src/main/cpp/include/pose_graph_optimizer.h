@@ -81,8 +81,10 @@ struct IcpConfig {
     float sift_lowe_ratio = 0.75f;
     int sift_min_matches = 8;
 
-    // 3-point Kabsch RANSAC with symmetric 2D reprojection MSAC scoring
+    // 3-point Kabsch RANSAC with symmetric 2D reprojection scoring (AC-RANSAC NFA or MSAC)
     bool enable_sift_ransac = false;
+    bool use_ac_ransac = true;
+    double ac_ransac_max_error_px = 16.0;
     int sift_ransac_iterations = 120;
     double sift_ransac_inlier_px = 6.0;
     double sift_ransac_max_delta_t_m = 0.20;
@@ -104,6 +106,8 @@ struct SequentialIcpConfig {
     bool use_plane_to_plane_gicp = true;
     bool enable_relative_depth_scale = true;
     bool enable_sift_ransac = false;
+    bool enable_loop_sift_ransac = true;
+    bool use_ac_ransac = true;
     float sift_reproj_weight = 3.0f;
     int min_cloud_points = 60;
     float min_covisibility = 0.25f;
@@ -138,6 +142,9 @@ struct BaConfig {
     bool enabled = true;
     bool enable_global_ba = true;
     bool lock_depth_shift = true;
+    bool use_covisibility_local_ba = false;
+    int local_ba_graph_distance = 1;
+    float local_ba_min_covisibility = 0.50f;
     float max_scale_deviation = 0.25f;
     float surface_weight_scale = 1.0f;
     float vio_prior_scale = 1.0f;
@@ -380,6 +387,40 @@ public:
      */
     static Eigen::Matrix<double, 6, 1> LogSe3(const Eigen::Matrix4d& T);
 
+    struct AcRansacNfaResult {
+        double log_nfa = std::numeric_limits<double>::infinity();
+        size_t inlier_count = 0;
+        double threshold_px = 0.0;
+    };
+
+    enum class NodeBaState {
+        kRefined = 0,
+        kConstant = 1,
+        kIgnored = 2
+    };
+
+    std::vector<NodeBaState> ComputeCovisibilityLocalBaStates(size_t seed_start_idx) const;
+
+    /**
+     * Evaluates A-Contrario Number of False Alarms (log10 NFA) for 2D pixel
+     * reprojection residuals (dimension d = 2) with sample size s and image area.
+     */
+    static AcRansacNfaResult EvaluateAcRansac2D(
+        const std::vector<double>& residuals_px,
+        size_t sample_size,
+        double image_area_px2,
+        double max_threshold_px);
+
+    /**
+     * Computes a linear-time lower bound on log10 NFA without sorting using
+     * AliceVision's frexp 16-bin-per-octave bucketing.
+     */
+    static double ComputeAcRansacLowerBound2D(
+        const std::vector<double>& residuals_px,
+        size_t sample_size,
+        double image_area_px2,
+        double max_threshold_px);
+
 private:
     static Eigen::Matrix4f OrthonormalizePose(const Eigen::Matrix4f& T);
     size_t AddKeyframeImpl(
@@ -392,9 +433,8 @@ private:
         float depth_shift,
         size_t arcore_anchor_count,
         OrganizedSurfaceCloud* surface_cloud);
-    PoseGraphOptimizationResult OptimizeRangeG2o(
-        size_t start_idx,
-        size_t end_idx,
+    PoseGraphOptimizationResult OptimizeSubsetG2o(
+        const std::vector<NodeBaState>& node_states,
         int max_iterations,
         const char* mode_label);
 
@@ -402,6 +442,7 @@ private:
     std::vector<PoseGraphNode> nodes_;
     std::vector<PoseGraphEdge> edges_;
     size_t loop_closure_count_ = 0;
+    size_t last_local_ba_node_count_ = 0;
     bool has_refined_edges_ = false;
 
     size_t min_loop_separation_ = kDefaultMinLoopSeparation;

@@ -210,6 +210,9 @@ public:
     void SetPostProcessConfig(const TsdfPostProcessConfig& config);
     TsdfPostProcessConfig GetPostProcessConfig() const;
 
+    void SetDepthRefinementMode(DepthRefinementMode mode);
+    void SetMeshSmoothingMode(MeshSmoothingMode mode);
+
     /**
      * Steps the ARCore session on the 60 FPS OpenGL render thread, enqueues a
      * `KeyframePacket` into `capture_to_depth_queue_` if the 3-stage keyframe

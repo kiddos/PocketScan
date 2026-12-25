@@ -823,6 +823,7 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     jboolean enabled,
     jboolean enable_global_ba,
     jboolean lock_depth_shift,
+    jboolean use_covisibility_local_ba,
     jfloat max_scale_deviation,
     jfloat surface_weight_scale,
     jfloat vio_prior_scale,
@@ -833,10 +834,11 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     if (pipeline == nullptr) {
         return;
     }
-    pocketscan::BaConfig cfg;
+    pocketscan::BaConfig cfg = pipeline->GetBaConfig();
     cfg.enabled = (enabled == JNI_TRUE);
     cfg.enable_global_ba = (enable_global_ba == JNI_TRUE);
     cfg.lock_depth_shift = (lock_depth_shift == JNI_TRUE);
+    cfg.use_covisibility_local_ba = (use_covisibility_local_ba == JNI_TRUE);
     cfg.max_scale_deviation = static_cast<float>(max_scale_deviation);
     cfg.surface_weight_scale = static_cast<float>(surface_weight_scale);
     cfg.vio_prior_scale = static_cast<float>(vio_prior_scale);
@@ -844,8 +846,9 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     cfg.sliding_window_size = static_cast<int>(sliding_window_size);
     cfg.global_iterations = static_cast<int>(global_iterations);
     pipeline->SetBaConfig(cfg);
-    LOGI("nativeSetBaConfig: enabled=%d, global_ba=%d, lock_shift=%d, max_scale_dev=%.2f, surf_w=%.2f, vio_w=%.2f, sw_int=%d, sw_size=%d, global_iters=%d",
+    LOGI("nativeSetBaConfig: enabled=%d, global_ba=%d, lock_shift=%d, covis_lba=%d, max_scale_dev=%.2f, surf_w=%.2f, vio_w=%.2f, sw_int=%d, sw_size=%d, global_iters=%d",
          cfg.enabled ? 1 : 0, cfg.enable_global_ba ? 1 : 0, cfg.lock_depth_shift ? 1 : 0,
+         cfg.use_covisibility_local_ba ? 1 : 0,
          cfg.max_scale_deviation, cfg.surface_weight_scale, cfg.vio_prior_scale,
          cfg.sliding_window_interval, cfg.sliding_window_size, cfg.global_iterations);
 }
@@ -859,6 +862,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     jboolean use_plane_to_plane_gicp,
     jboolean enable_relative_depth_scale,
     jboolean enable_sift_ransac,
+    jboolean enable_loop_sift_ransac,
+    jboolean use_ac_ransac,
     jfloat sift_reproj_weight,
     jfloat max_correspondence_dist_m,
     jfloat max_rmse_m,
@@ -877,6 +882,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     cfg.use_plane_to_plane_gicp = (use_plane_to_plane_gicp == JNI_TRUE);
     cfg.enable_relative_depth_scale = (enable_relative_depth_scale == JNI_TRUE);
     cfg.enable_sift_ransac = (enable_sift_ransac == JNI_TRUE);
+    cfg.enable_loop_sift_ransac = (enable_loop_sift_ransac == JNI_TRUE);
+    cfg.use_ac_ransac = (use_ac_ransac == JNI_TRUE);
     cfg.sift_reproj_weight = static_cast<float>(sift_reproj_weight);
     cfg.max_correspondence_dist_m = static_cast<float>(max_correspondence_dist_m);
     cfg.max_rmse_m = static_cast<float>(max_rmse_m);
@@ -887,13 +894,44 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     cfg.max_delta_rotation_deg = static_cast<float>(max_delta_rotation_deg);
     cfg.edge_weight = static_cast<float>(edge_weight);
     pipeline->SetSequentialIcpConfig(cfg);
-    LOGI("nativeSetSequentialIcpConfig: enabled=%d, gicp=%d, rel_scale=%d, sift_ransac=%d, sift_w=%.1f, dist=%.3fm, max_rmse=%.4fm, ratio=%.2f, inliers=%d, dofs=%d, max_t=%.3fm, max_r=%.1fdeg, w=%.2f",
+    LOGI("nativeSetSequentialIcpConfig: enabled=%d, gicp=%d, rel_scale=%d, sift_ransac=%d, loop_ransac=%d, ac_ransac=%d, sift_w=%.1f, dist=%.3fm, max_rmse=%.4fm, ratio=%.2f, inliers=%d, dofs=%d, max_t=%.3fm, max_r=%.1fdeg, w=%.2f",
          cfg.enabled ? 1 : 0, cfg.use_plane_to_plane_gicp ? 1 : 0,
          cfg.enable_relative_depth_scale ? 1 : 0, cfg.enable_sift_ransac ? 1 : 0,
+         cfg.enable_loop_sift_ransac ? 1 : 0, cfg.use_ac_ransac ? 1 : 0,
          cfg.sift_reproj_weight,
          cfg.max_correspondence_dist_m, cfg.max_rmse_m,
          cfg.max_same_gate_rmse_ratio, cfg.min_inliers, cfg.min_well_constrained_dofs,
          cfg.max_delta_translation_m, cfg.max_delta_rotation_deg, cfg.edge_weight);
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetDepthRefinementMode(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint mode_ordinal) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return;
+    }
+    const int clamped = std::clamp(static_cast<int>(mode_ordinal), 0, 2);
+    pipeline->SetDepthRefinementMode(static_cast<pocketscan::DepthRefinementMode>(clamped));
+    LOGI("nativeSetDepthRefinementMode: mode=%d", clamped);
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMeshSmoothingMode(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint mode_ordinal) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return;
+    }
+    const int clamped = std::clamp(static_cast<int>(mode_ordinal), 0, 2);
+    pipeline->SetMeshSmoothingMode(static_cast<pocketscan::MeshSmoothingMode>(clamped));
+    LOGI("nativeSetMeshSmoothingMode: mode=%d", clamped);
 }
 
 JNIEXPORT jstring JNICALL

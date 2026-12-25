@@ -26,13 +26,29 @@ struct MeshExportResult {
     std::string error_message;
 };
 
+enum class MeshSmoothingMode : int {
+    kTaubin = 0,
+    kBiLaplacian = 1,
+    kSdNormalFilter = 2
+};
+
 /**
  * Runtime-tunable parameters for 4-stage TSDF mesh post-processing.
  */
 struct TsdfPostProcessConfig {
+    MeshSmoothingMode smoothing_mode = MeshSmoothingMode::kBiLaplacian;
     int taubin_iterations = 8;
     double taubin_lambda = 0.5;
     double taubin_mu = -0.53;
+    int bilaplacian_iterations = 8;
+    double bilaplacian_lambda = 0.5;
+    int sd_outer_iterations = 3;
+    double sd_lambda = 1.5;
+    double sd_eta = 1.5;
+    double sd_mu = 1.5;
+    double sd_nu = 0.3;
+    int sd_vertex_update_iterations = 15;
+    double sd_closeness_weight = 0.005;
     size_t max_mesh_triangles = 150000;
 };
 
@@ -197,6 +213,15 @@ public:
 
     static std::shared_ptr<open3d::geometry::TriangleMesh> PostProcessMesh(
         std::shared_ptr<open3d::geometry::TriangleMesh> mesh,
+        const TsdfPostProcessConfig& config);
+
+    static void ApplyBiLaplacianSmoothing(
+        open3d::geometry::TriangleMesh& mesh,
+        int iterations = 8,
+        double lambda = 0.5);
+
+    static void ApplySdNormalFiltering(
+        open3d::geometry::TriangleMesh& mesh,
         const TsdfPostProcessConfig& config);
 
     /**

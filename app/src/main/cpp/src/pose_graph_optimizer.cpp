@@ -216,6 +216,7 @@ void PoseGraphOptimizer::Reset() {
     nodes_.clear();
     edges_.clear();
     loop_closure_count_ = 0;
+    last_local_ba_node_count_ = 0;
     has_refined_edges_ = false;
 }
 
@@ -425,6 +426,7 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
             seq_icp_cfg.enable_sift_visual_term = (seq_cfg.sift_reproj_weight > 0.0f);
             seq_icp_cfg.sift_reproj_weight = static_cast<double>(seq_cfg.sift_reproj_weight);
             seq_icp_cfg.enable_sift_ransac = seq_cfg.enable_sift_ransac;
+            seq_icp_cfg.use_ac_ransac = seq_cfg.use_ac_ransac;
             const IcpRefinementResult icp = RefineRelativePoseProjectiveIcp(
                 nodes_[prev_idx].icp_cloud,
                 nodes_[curr_idx].icp_cloud,
@@ -509,7 +511,8 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
                 loop_icp_cfg.enable_relative_depth_scale = seq_icp_config_.enable_relative_depth_scale;
                 loop_icp_cfg.enable_sift_visual_term = (seq_icp_config_.sift_reproj_weight > 0.0f);
                 loop_icp_cfg.sift_reproj_weight = static_cast<double>(seq_icp_config_.sift_reproj_weight);
-                loop_icp_cfg.enable_sift_ransac = seq_icp_config_.enable_sift_ransac;
+                loop_icp_cfg.enable_sift_ransac = seq_icp_config_.enable_loop_sift_ransac;
+                loop_icp_cfg.use_ac_ransac = seq_icp_config_.use_ac_ransac;
                 const IcpRefinementResult loop_icp = RefineRelativePoseProjectiveIcp(
                     nodes_[best_cand_idx].icp_cloud,
                     nodes_[curr_idx].icp_cloud,
@@ -682,12 +685,15 @@ bool PoseGraphOptimizer::AddLoopClosureEdge(
 
 PoseGraphOptimizationResult PoseGraphOptimizer::OptimizePoseGraph(int max_iterations) {
     std::lock_guard<std::mutex> lock(mutex_);
-    return OptimizeRangeG2o(0, nodes_.size(), max_iterations, "GlobalBA");
+    std::vector<NodeBaState> states(nodes_.size(), NodeBaState::kRefined);
+    return OptimizeSubsetG2o(states, max_iterations, "GlobalBA");
 }
 
 void PoseGraphOptimizer::SetBaConfig(const BaConfig& config) {
     std::lock_guard<std::mutex> lock(mutex_);
     ba_config_ = config;
+    ba_config_.local_ba_graph_distance = std::clamp(ba_config_.local_ba_graph_distance, 0, 3);
+    ba_config_.local_ba_min_covisibility = std::clamp(ba_config_.local_ba_min_covisibility, 0.05f, 0.90f);
     ba_config_.max_scale_deviation = std::clamp(ba_config_.max_scale_deviation, 0.0f, 0.60f);
     ba_config_.surface_weight_scale = std::clamp(ba_config_.surface_weight_scale, 0.05f, 10.0f);
     ba_config_.vio_prior_scale = std::clamp(ba_config_.vio_prior_scale, 0.1f, 10.0f);
@@ -717,6 +723,9 @@ void PoseGraphOptimizer::SetSequentialIcpConfig(const SequentialIcpConfig& confi
     seq_icp_config_.max_delta_translation_m = std::clamp(seq_icp_config_.max_delta_translation_m, 0.002f, 0.150f);
     seq_icp_config_.max_delta_rotation_deg = std::clamp(seq_icp_config_.max_delta_rotation_deg, 0.5f, 15.0f);
     seq_icp_config_.edge_weight = std::clamp(seq_icp_config_.edge_weight, 0.1f, 10.0f);
+    seq_icp_config_.enable_sift_ransac = config.enable_sift_ransac;
+    seq_icp_config_.enable_loop_sift_ransac = config.enable_loop_sift_ransac;
+    seq_icp_config_.use_ac_ransac = config.use_ac_ransac;
     seq_icp_config_.sift_reproj_weight = std::clamp(seq_icp_config_.sift_reproj_weight, 0.0f, 10.0f);
 }
 
@@ -725,13 +734,98 @@ SequentialIcpConfig PoseGraphOptimizer::GetSequentialIcpConfig() const {
     return seq_icp_config_;
 }
 
+std::vector<PoseGraphOptimizer::NodeBaState> PoseGraphOptimizer::ComputeCovisibilityLocalBaStates(
+    size_t seed_start_idx) const {
+    const size_t n = nodes_.size();
+    std::vector<NodeBaState> states(n, NodeBaState::kIgnored);
+    if (n == 0) {
+        return states;
+    }
+
+    // Build undirected covisibility graph over [0, n)
+    std::vector<std::vector<size_t>> adj(n);
+    auto add_undirected = [&](size_t u, size_t v) {
+        if (u < n && v < n && u != v) {
+            adj[u].push_back(v);
+            adj[v].push_back(u);
+        }
+    };
+    for (const auto& e : edges_) {
+        add_undirected(e.source_idx, e.target_idx);
+    }
+    const float min_covis = ba_config_.local_ba_min_covisibility;
+    constexpr float kCos45Deg = 0.70710678f;
+    for (size_t i = 0; i < n; ++i) {
+        const Eigen::Vector3f fwd_i = nodes_[i].T_wc.block<3, 1>(0, 2).normalized();
+        for (size_t j = i + 1; j < n; ++j) {
+            const Eigen::Vector3f fwd_j = nodes_[j].T_wc.block<3, 1>(0, 2).normalized();
+            if (fwd_i.dot(fwd_j) < kCos45Deg) {
+                continue;
+            }
+            const float sym_covis = 0.5f * (
+                ComputeCovisibilityRatio(nodes_[i], nodes_[j]) +
+                ComputeCovisibilityRatio(nodes_[j], nodes_[i]));
+            if (sym_covis >= min_covis) {
+                add_undirected(i, j);
+            }
+        }
+    }
+
+    // Multi-source BFS from newly added keyframes (d = 0)
+    std::vector<int> dist(n, -1);
+    std::vector<size_t> queue;
+    queue.reserve(n);
+    const size_t clamped_seed = std::min(seed_start_idx, n - 1);
+    for (size_t i = clamped_seed; i < n; ++i) {
+        dist[i] = 0;
+        queue.push_back(i);
+    }
+
+    const int D = std::max(0, ba_config_.local_ba_graph_distance);
+    size_t head = 0;
+    while (head < queue.size()) {
+        const size_t u = queue[head++];
+        if (dist[u] >= D + 1) {
+            continue;
+        }
+        for (size_t v : adj[u]) {
+            if (dist[v] == -1) {
+                dist[v] = dist[u] + 1;
+                queue.push_back(v);
+            }
+        }
+    }
+
+    for (size_t i = 0; i < n; ++i) {
+        if (dist[i] >= 0 && dist[i] <= D) {
+            states[i] = NodeBaState::kRefined;
+        } else if (dist[i] == D + 1) {
+            states[i] = NodeBaState::kConstant;
+        } else {
+            states[i] = NodeBaState::kIgnored;
+        }
+    }
+    return states;
+}
+
 PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSlidingWindow(
     size_t window_size,
     int max_iterations) {
     std::lock_guard<std::mutex> lock(mutex_);
     const size_t n = nodes_.size();
+    if (ba_config_.use_covisibility_local_ba && n >= 2) {
+        const size_t seed_start = std::min(last_local_ba_node_count_, n - 1);
+        const std::vector<NodeBaState> states = ComputeCovisibilityLocalBaStates(seed_start);
+        last_local_ba_node_count_ = n;
+        return OptimizeSubsetG2o(states, max_iterations, "CovisLocalBA");
+    }
+    std::vector<NodeBaState> states(n, NodeBaState::kIgnored);
     const size_t start_idx = (n > window_size) ? (n - window_size) : 0;
-    return OptimizeRangeG2o(start_idx, n, max_iterations, "SlidingWindowBA");
+    for (size_t i = start_idx; i < n; ++i) {
+        states[i] = NodeBaState::kRefined;
+    }
+    last_local_ba_node_count_ = n;
+    return OptimizeSubsetG2o(states, max_iterations, "SlidingWindowBA");
 }
 
 bool PoseGraphOptimizer::GetLatestNodeState(
@@ -749,20 +843,38 @@ bool PoseGraphOptimizer::GetLatestNodeState(
     return true;
 }
 
-PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
-    size_t start_idx,
-    size_t end_idx,
+PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSubsetG2o(
+    const std::vector<NodeBaState>& node_states,
     int max_iterations,
     const char* mode_label) {
     const auto t_start = std::chrono::steady_clock::now();
 
     PoseGraphOptimizationResult result;
-    const size_t window_n = (end_idx > start_idx) ? (end_idx - start_idx) : 0;
-    result.num_nodes = window_n;
+    const size_t total_n = nodes_.size();
     result.num_loop_closures = loop_closure_count_;
 
+    std::vector<size_t> active_indices;
+    active_indices.reserve(total_n);
+    std::vector<int> node_to_local(total_n, -1);
+    size_t num_refined = 0;
+    size_t num_constant = 0;
+    for (size_t i = 0; i < total_n && i < node_states.size(); ++i) {
+        if (node_states[i] != NodeBaState::kIgnored) {
+            node_to_local[i] = static_cast<int>(active_indices.size());
+            active_indices.push_back(i);
+            if (node_states[i] == NodeBaState::kRefined) {
+                ++num_refined;
+            } else {
+                ++num_constant;
+            }
+        }
+    }
+
+    const size_t active_n = active_indices.size();
+    result.num_nodes = num_refined;
+
     const BaConfig cfg = ba_config_;
-    if (!cfg.enabled || window_n < 2) {
+    if (!cfg.enabled || active_n < 2 || num_refined == 0) {
         result.converged = true;
         return result;
     }
@@ -781,18 +893,24 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
     auto* algorithm = new g2o::OptimizationAlgorithmLevenberg(std::move(block_solver));
     optimizer.setAlgorithm(algorithm);
 
-    std::vector<g2o::VertexSE3Expmap*> pose_vertices(window_n, nullptr);
-    std::vector<VertexAffineInvDepth*> affine_vertices(window_n, nullptr);
+    std::vector<g2o::VertexSE3Expmap*> pose_vertices(active_n, nullptr);
+    std::vector<VertexAffineInvDepth*> affine_vertices(active_n, nullptr);
 
-    // 1. Add 6-DOF pose (T_cw) and 2-DOF affine inverse-depth (a, b) vertices
-    for (size_t k = 0; k < window_n; ++k) {
-        const PoseGraphNode& node = nodes_[start_idx + k];
+    // 1. Add 6-DOF pose (T_cw) and 2-DOF affine inverse-depth (a, b) vertices for REFINED + CONSTANT
+    bool anchored_first_refined = false;
+    for (size_t k = 0; k < active_n; ++k) {
+        const size_t gi = active_indices[k];
+        const PoseGraphNode& node = nodes_[gi];
+        const bool is_constant = (node_states[gi] == NodeBaState::kConstant);
 
         auto* v_pose = new g2o::VertexSE3Expmap();
         v_pose->setId(static_cast<int>(2 * k));
         v_pose->setEstimate(Matrix4fToSe3Quat(node.T_wc).inverse());
-        if (k == 0) {
+        if (is_constant || (num_constant == 0 && !anchored_first_refined)) {
             v_pose->setFixed(true);
+            if (!is_constant) {
+                anchored_first_refined = true;
+            }
         }
         optimizer.addVertex(v_pose);
         pose_vertices[k] = v_pose;
@@ -802,11 +920,15 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
         const double init_a = std::clamp(static_cast<double>(node.affine_a), min_a_bound, max_a_bound);
         const double init_b = cfg.lock_depth_shift ? 0.0 : static_cast<double>(node.affine_b);
         v_aff->setEstimate(Eigen::Vector2d(init_a, init_b));
-        if (start_idx == 0 && k == 0 && node.arcore_anchor_count >= 12) {
+        if (is_constant || (gi == 0 && node.arcore_anchor_count >= 12)) {
             v_aff->setFixed(true);
         }
         optimizer.addVertex(v_aff);
         affine_vertices[k] = v_aff;
+
+        if (is_constant) {
+            continue;
+        }
 
         // Direct ARCore metric-depth observation edges when available, plus soft prior
         if (!node.metric_anchors.empty()) {
@@ -845,14 +967,24 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
     size_t surface_edges_added = 0;
     size_t loop_surface_pairs = 0;
 
-    // 2. Add sequential VIO odometry & loop-closure SE(3) constraints within [start_idx, end_idx)
+    auto pair_touches_refined_and_active = [&](size_t idx_i, size_t idx_j) -> bool {
+        if (idx_i >= total_n || idx_j >= total_n) {
+            return false;
+        }
+        if (node_to_local[idx_i] < 0 || node_to_local[idx_j] < 0) {
+            return false;
+        }
+        return (node_states[idx_i] == NodeBaState::kRefined ||
+                node_states[idx_j] == NodeBaState::kRefined);
+    };
+
+    // 2. Add sequential VIO odometry & loop-closure SE(3) constraints touching REFINED nodes
     for (const auto& e : edges_) {
-        if (e.source_idx < start_idx || e.source_idx >= end_idx ||
-            e.target_idx < start_idx || e.target_idx >= end_idx) {
+        if (!pair_touches_refined_and_active(e.source_idx, e.target_idx)) {
             continue;
         }
-        const size_t li = e.source_idx - start_idx;
-        const size_t lj = e.target_idx - start_idx;
+        const size_t li = static_cast<size_t>(node_to_local[e.source_idx]);
+        const size_t lj = static_cast<size_t>(node_to_local[e.target_idx]);
 
         auto* se3_edge = new g2o::EdgeSE3Expmap();
         se3_edge->setVertex(0, pose_vertices[li]);
@@ -882,6 +1014,9 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
 
     // Helper to add projective multi-view surface + inverse-depth factors between covisible KFs
     auto add_surface_factors = [&](size_t idx_i, size_t idx_j, bool is_loop, const Eigen::Matrix4f* refined_T_ij = nullptr) {
+        if (!pair_touches_refined_and_active(idx_i, idx_j)) {
+            return;
+        }
         const PoseGraphNode& ni = nodes_[idx_i];
         const PoseGraphNode& nj = nodes_[idx_j];
         if (ni.icp_cloud.valid_count < 60 || nj.icp_cloud.valid_count < 60) {
@@ -903,8 +1038,8 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
         const int hj = nj.icp_cloud.intrinsics.height;
         const Intrinsics& Kj = nj.icp_cloud.intrinsics;
 
-        const size_t li = idx_i - start_idx;
-        const size_t lj = idx_j - start_idx;
+        const size_t li = static_cast<size_t>(node_to_local[idx_i]);
+        const size_t lj = static_cast<size_t>(node_to_local[idx_j]);
 
         const int step = std::max(1, std::min(wi, hi) / 10);
         constexpr size_t kMaxFactorsPerPair = 24;
@@ -1000,22 +1135,24 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
         }
     };
 
-    // 3. Local sliding-window covisible surface pairs (i -> i+1..i+3)
-    for (size_t i = start_idx; i < end_idx; ++i) {
-        const size_t max_j = std::min(end_idx, i + 4);
+    // 3. Local covisible surface pairs (i -> i+1..i+3) touching REFINED nodes
+    for (size_t i = 0; i < total_n; ++i) {
+        if (node_to_local[i] < 0) {
+            continue;
+        }
+        const size_t max_j = std::min(total_n, i + 4);
         for (size_t j = i + 1; j < max_j; ++j) {
-            if (ComputeCovisibilityRatio(nodes_[i], nodes_[j]) >= 0.25f) {
+            if (pair_touches_refined_and_active(i, j) &&
+                ComputeCovisibilityRatio(nodes_[i], nodes_[j]) >= 0.25f) {
                 add_surface_factors(i, j, false);
             }
         }
     }
 
-    // Loop-closure surface pairs within [start_idx, end_idx)
-    std::vector<bool> has_explicit_loop_target(end_idx, false);
+    // Loop-closure surface pairs touching REFINED nodes
+    std::vector<bool> has_explicit_loop_target(total_n, false);
     for (const auto& e : edges_) {
-        if (e.is_loop_closure &&
-            e.source_idx >= start_idx && e.source_idx < end_idx &&
-            e.target_idx >= start_idx && e.target_idx < end_idx) {
+        if (e.is_loop_closure && pair_touches_refined_and_active(e.source_idx, e.target_idx)) {
             add_surface_factors(e.source_idx, e.target_idx, true, &e.T_ij);
             has_explicit_loop_target[e.target_idx] = true;
         }
@@ -1025,15 +1162,17 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
     if (!has_refined_edges_) {
         const float cos_max_loop_angle =
             std::cos(kLoopSurfaceMaxAngleDeg * static_cast<float>(kPiD) / 180.0f);
-        for (size_t i = start_idx + min_loop_separation_; i < end_idx; ++i) {
-            if (has_explicit_loop_target[i] || nodes_[i].arcore_anchor_count < kLoopSurfaceMinAnchors) {
+        for (size_t i = min_loop_separation_; i < total_n; ++i) {
+            if (node_to_local[i] < 0 || has_explicit_loop_target[i] ||
+                nodes_[i].arcore_anchor_count < kLoopSurfaceMinAnchors) {
                 continue;
             }
             const Eigen::Vector3f fwd_i = nodes_[i].T_wc.block<3, 1>(0, 2).normalized();
             size_t best_j = i;
             float best_covis = 0.0f;
-            for (size_t j = start_idx; j + min_loop_separation_ <= i; ++j) {
-                if (nodes_[j].arcore_anchor_count < kLoopSurfaceMinAnchors) {
+            for (size_t j = 0; j + min_loop_separation_ <= i; ++j) {
+                if (!pair_touches_refined_and_active(j, i) ||
+                    nodes_[j].arcore_anchor_count < kLoopSurfaceMinAnchors) {
                     continue;
                 }
                 const float trans_dist =
@@ -1059,15 +1198,19 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
         }
     }
 
-    // Soft per-node ARCore VIO pose prior when surface edges are present (~5 cm / ~5.7 deg std)
+    // Soft per-node ARCore VIO pose prior on REFINED nodes when surface edges are present
     if (surface_edges_added > 0) {
         Eigen::Matrix<double, 6, 6> prior_pose_info = Eigen::Matrix<double, 6, 6>::Zero();
         prior_pose_info.block<3, 3>(0, 0) = (100.0 * vio_scale) * Eigen::Matrix3d::Identity();
         prior_pose_info.block<3, 3>(3, 3) = (400.0 * vio_scale) * Eigen::Matrix3d::Identity();
-        for (size_t k = 1; k < window_n; ++k) {
+        for (size_t k = 0; k < active_n; ++k) {
+            const size_t gi = active_indices[k];
+            if (node_states[gi] != NodeBaState::kRefined || pose_vertices[k]->fixed()) {
+                continue;
+            }
             auto* p_prior = new EdgePosePrior();
             p_prior->setVertex(0, pose_vertices[k]);
-            p_prior->setMeasurement(Matrix4fToSe3Quat(nodes_[start_idx + k].T_wc_initial).inverse());
+            p_prior->setMeasurement(Matrix4fToSe3Quat(nodes_[gi].T_wc_initial).inverse());
             p_prior->setInformation(prior_pose_info);
             optimizer.addEdge(p_prior);
         }
@@ -1076,7 +1219,7 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
     result.num_edges = pose_edges_added + surface_edges_added;
 
     if (!optimizer.initializeOptimization()) {
-        LOGW("%s: g2o initializeOptimization failed (nodes=%zu)", mode_label, window_n);
+        LOGW("%s: g2o initializeOptimization failed (active=%zu)", mode_label, active_n);
         return result;
     }
 
@@ -1093,8 +1236,12 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
     float min_a_opt = 10.0f;
     float max_a_opt = 0.0f;
     float max_abs_b = 0.0f;
-    for (size_t k = 0; k < window_n; ++k) {
-        PoseGraphNode& node = nodes_[start_idx + k];
+    for (size_t k = 0; k < active_n; ++k) {
+        const size_t gi = active_indices[k];
+        if (node_states[gi] != NodeBaState::kRefined) {
+            continue;
+        }
+        PoseGraphNode& node = nodes_[gi];
         const Eigen::Matrix4f updated =
             OrthonormalizePose(Se3QuatToMatrix4f(pose_vertices[k]->estimate().inverse()));
         const float pose_corr =
@@ -1118,10 +1265,10 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeRangeG2o(
     result.solve_time_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
 
-    LOGI("%s: nodes=%zu, se3_edges=%zu, surf_edges=%zu (loop_pairs=%zu), iters=%d, "
+    LOGI("%s: refined=%zu constant=%zu, se3_edges=%zu, surf_edges=%zu (loop_pairs=%zu), iters=%d, "
          "chi2=%.3f->%.3f, max_pose_corr=%.1fmm, a=[%.3f, %.3f], max_|b|=%.3f, "
          "max_scale_corr=%.1f%%, lock_b=%d, time=%.1fms",
-         mode_label, window_n, pose_edges_added, surface_edges_added, loop_surface_pairs,
+         mode_label, num_refined, num_constant, pose_edges_added, surface_edges_added, loop_surface_pairs,
          result.iterations_run, result.initial_cost, result.final_cost,
          result.max_pose_correction_m * 1000.0f, min_a_opt, max_a_opt, max_abs_b,
          result.max_scale_correction_pct, cfg.lock_depth_shift ? 1 : 0,
@@ -1833,6 +1980,159 @@ std::vector<std::pair<size_t, size_t>> MatchSiftFeatures(
     return matches;
 }
 
+namespace {
+
+struct AcRansacTables {
+    size_t n = 0;
+    size_t s = 3;
+    double loge0 = 0.0;
+    double logalpha0 = 0.0;
+    std::vector<double> logc_n;
+    std::vector<double> logc_k;
+
+    void Init(size_t num_samples, size_t sample_size, double image_area_px2) {
+        n = num_samples;
+        s = sample_size;
+        logc_n.assign(n + 1, 0.0);
+        logc_k.assign(n + 1, 0.0);
+        if (n <= s) {
+            return;
+        }
+        for (size_t k = 1; k <= n; ++k) {
+            logc_n[k] = logc_n[k - 1] +
+                        std::log10(static_cast<double>(n - k + 1) / static_cast<double>(k));
+        }
+        for (size_t k = s + 1; k <= n; ++k) {
+            logc_k[k] = logc_k[k - 1] +
+                        std::log10(static_cast<double>(k) / static_cast<double>(k - s));
+        }
+        loge0 = std::log10(static_cast<double>(n - s));
+        const double area = std::max(1.0, image_area_px2);
+        logalpha0 = std::log10(kPiD / area);
+    }
+};
+
+inline int FrexpBinIndex(double val) {
+    int exp_val = 0;
+    const double mant = std::frexp(std::max(val, 1e-12), &exp_val);
+    const int sub = std::clamp(static_cast<int>(mant * 32.0 - 16.0), 0, 15);
+    return (exp_val << 4) + sub;
+}
+
+double AcRansacBestNfaLowerBound(
+    const std::vector<double>& residuals_px,
+    const AcRansacTables& tables,
+    double max_threshold_px) {
+    const size_t n = tables.n;
+    const size_t s = tables.s;
+    if (n <= s || residuals_px.size() != n) {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    double min_r = std::numeric_limits<double>::infinity();
+    double max_r = -1.0;
+    size_t valid_count = 0;
+    for (double r : residuals_px) {
+        if (std::isfinite(r) && r <= max_threshold_px) {
+            min_r = std::min(min_r, r);
+            max_r = std::max(max_r, r);
+            ++valid_count;
+        }
+    }
+    if (valid_count <= s) {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    const int bin_min = FrexpBinIndex(min_r);
+    const int bin_max = FrexpBinIndex(max_r);
+    const int max_bins = static_cast<int>(std::max<size_t>(n, 64));
+    int shift = 0;
+    while (((bin_max >> shift) - (bin_min >> shift) + 1) > max_bins && shift < 24) {
+        ++shift;
+    }
+    const int base_bin = bin_min >> shift;
+    const int num_bins = (bin_max >> shift) - base_bin + 1;
+
+    std::vector<size_t> counts(static_cast<size_t>(num_bins), 0);
+    std::vector<double> bin_min_val(static_cast<size_t>(num_bins), std::numeric_limits<double>::infinity());
+    for (double r : residuals_px) {
+        if (!std::isfinite(r) || r > max_threshold_px) {
+            continue;
+        }
+        const int b = (FrexpBinIndex(r) >> shift) - base_bin;
+        const size_t bu = static_cast<size_t>(std::clamp(b, 0, num_bins - 1));
+        counts[bu]++;
+        if (r < bin_min_val[bu]) {
+            bin_min_val[bu] = r;
+        }
+    }
+
+    double best_lb = std::numeric_limits<double>::infinity();
+    size_t k_cum = 0;
+    for (int b = 0; b < num_bins; ++b) {
+        const size_t cnt = counts[static_cast<size_t>(b)];
+        if (cnt == 0) {
+            continue;
+        }
+        const size_t k_prev = k_cum;
+        k_cum += cnt;
+        if (k_cum <= s) {
+            continue;
+        }
+        const size_t k_lo = std::max(k_prev + 1, s + 1);
+        const double log_comb_lo = tables.logc_n[k_lo] + tables.logc_k[k_lo];
+        const double log_comb_hi = tables.logc_n[k_cum] + tables.logc_k[k_cum];
+        const double log_comb_min = std::min(log_comb_lo, log_comb_hi);
+
+        const double logalpha = tables.logalpha0 + 2.0 * std::log10(bin_min_val[static_cast<size_t>(b)] + 1e-6);
+        const size_t k_alpha = (logalpha < 0.0) ? k_cum : k_lo;
+        const double nfa_lb = tables.loge0 + logalpha * static_cast<double>(k_alpha - s) + log_comb_min;
+        if (nfa_lb < best_lb) {
+            best_lb = nfa_lb;
+        }
+    }
+    return best_lb;
+}
+
+PoseGraphOptimizer::AcRansacNfaResult AcRansacBestNfa(
+    const std::vector<double>& residuals_px,
+    const AcRansacTables& tables,
+    double max_threshold_px,
+    std::vector<double>& scratch_sorted) {
+    PoseGraphOptimizer::AcRansacNfaResult res;
+    const size_t n = tables.n;
+    const size_t s = tables.s;
+    if (n <= s || residuals_px.size() != n) {
+        return res;
+    }
+
+    scratch_sorted.clear();
+    for (double r : residuals_px) {
+        if (std::isfinite(r) && r <= max_threshold_px) {
+            scratch_sorted.push_back(r);
+        }
+    }
+    if (scratch_sorted.size() <= s) {
+        return res;
+    }
+    std::sort(scratch_sorted.begin(), scratch_sorted.end());
+
+    for (size_t k = s + 1; k <= scratch_sorted.size(); ++k) {
+        const double r = scratch_sorted[k - 1];
+        const double logalpha = tables.logalpha0 + 2.0 * std::log10(r + 1e-6);
+        const double nfa = tables.loge0 + logalpha * static_cast<double>(k - s) +
+                           tables.logc_n[k] + tables.logc_k[k];
+        if (nfa < res.log_nfa) {
+            res.log_nfa = nfa;
+            res.inlier_count = k;
+            res.threshold_px = r;
+        }
+    }
+    return res;
+}
+
+}  // namespace
+
 struct SiftRansacResult {
     Eigen::Matrix4d T_ij = Eigen::Matrix4d::Identity();
     std::vector<std::pair<size_t, size_t>> inlier_matches;
@@ -1868,16 +2168,24 @@ SiftRansacResult EstimateSiftRansacPose(
     const double min_z = static_cast<double>(PoseGraphOptimizer::kMinIcpDepthM);
     const double max_z = static_cast<double>(PoseGraphOptimizer::kMaxValidDepthM);
 
-    auto eval_msac = [&](const Eigen::Matrix4d& T_cand,
-                         std::vector<std::pair<size_t, size_t>>* out_inliers) -> double {
+    const double img_w = (target_i.sift_intrinsics.width > 0)
+        ? static_cast<double>(target_i.sift_intrinsics.width) : 640.0;
+    const double img_h = (target_i.sift_intrinsics.height > 0)
+        ? static_cast<double>(target_i.sift_intrinsics.height) : 480.0;
+    AcRansacTables ac_tables;
+    if (config.use_ac_ransac) {
+        ac_tables.Init(matches.size(), 3, img_w * img_h);
+    }
+    std::vector<double> residuals_buf(matches.size(), std::numeric_limits<double>::infinity());
+    std::vector<double> sorted_buf;
+    sorted_buf.reserve(matches.size());
+
+    auto compute_symmetric_residuals = [&](const Eigen::Matrix4d& T_cand) {
         const Eigen::Matrix3d R = T_cand.block<3, 3>(0, 0);
         const Eigen::Vector3d t = T_cand.block<3, 1>(0, 3);
         const Eigen::Matrix3d Rt = R.transpose();
-        double cost = 0.0;
-        if (out_inliers != nullptr) {
-            out_inliers->clear();
-        }
-        for (const auto& m : matches) {
+        for (size_t idx = 0; idx < matches.size(); ++idx) {
+            const auto& m = matches[idx];
             const SiftKeypoint& kp_i = target_i.sift_keypoints[m.first];
             const SiftKeypoint& kp_j = source_j.sift_keypoints[m.second];
             bool has_ji = false;
@@ -1904,65 +2212,125 @@ SiftRansacResult EstimateSiftRansacPose(
                 }
             }
             if (!has_ji && !has_ij) {
+                residuals_buf[idx] = std::numeric_limits<double>::infinity();
+            } else {
+                residuals_buf[idx] = (has_ji && has_ij)
+                    ? std::max(err_ji, err_ij)
+                    : (has_ji ? err_ji : err_ij);
+            }
+        }
+    };
+
+    auto eval_msac = [&](const Eigen::Matrix4d& T_cand,
+                         std::vector<std::pair<size_t, size_t>>* out_inliers) -> double {
+        compute_symmetric_residuals(T_cand);
+        double cost = 0.0;
+        if (out_inliers != nullptr) {
+            out_inliers->clear();
+        }
+        for (size_t idx = 0; idx < matches.size(); ++idx) {
+            const double err = residuals_buf[idx];
+            if (!std::isfinite(err)) {
                 cost += thresh_sq;
                 continue;
             }
-            const double err = (has_ji && has_ij)
-                ? std::max(err_ji, err_ij)
-                : (has_ji ? err_ji : err_ij);
-            const double e2 = err * err;
-            cost += std::min(e2, thresh_sq);
+            cost += std::min(err * err, thresh_sq);
             if (err <= thresh && out_inliers != nullptr) {
-                out_inliers->push_back(m);
+                out_inliers->push_back(matches[idx]);
             }
         }
         return cost;
     };
 
     std::vector<std::pair<size_t, size_t>> prior_inliers;
-    out.prior_cost = eval_msac(T_prior, &prior_inliers);
-    out.best_cost = out.prior_cost;
-    out.inlier_matches = prior_inliers;
+    double best_ac_thresh_px = config.ac_ransac_max_error_px;
+    if (config.use_ac_ransac) {
+        compute_symmetric_residuals(T_prior);
+        const auto prior_nfa = AcRansacBestNfa(
+            residuals_buf, ac_tables, config.ac_ransac_max_error_px, sorted_buf);
+        out.prior_cost = prior_nfa.log_nfa;
+        out.best_cost = prior_nfa.log_nfa;
+        if (prior_nfa.log_nfa < 0.0) {
+            best_ac_thresh_px = prior_nfa.threshold_px;
+            for (size_t idx = 0; idx < matches.size(); ++idx) {
+                if (residuals_buf[idx] <= best_ac_thresh_px) {
+                    prior_inliers.push_back(matches[idx]);
+                }
+            }
+        }
+        out.inlier_matches = prior_inliers;
+    } else {
+        out.prior_cost = eval_msac(T_prior, &prior_inliers);
+        out.best_cost = out.prior_cost;
+        out.inlier_matches = prior_inliers;
+    }
 
     std::vector<size_t> valid_3d;
     std::vector<size_t> clean_3d;
     valid_3d.reserve(matches.size());
     clean_3d.reserve(matches.size());
+    std::vector<int> match_to_pool_flag(matches.size(), 0);
     for (size_t k = 0; k < matches.size(); ++k) {
         const SiftKeypoint& kp_i = target_i.sift_keypoints[matches[k].first];
         const SiftKeypoint& kp_j = source_j.sift_keypoints[matches[k].second];
         if (kp_i.point_c.z() > PoseGraphOptimizer::kMinIcpDepthM &&
             kp_j.point_c.z() > PoseGraphOptimizer::kMinIcpDepthM) {
             valid_3d.push_back(k);
+            match_to_pool_flag[k] = 1;
             if (std::min(kp_i.depth_weight, kp_j.depth_weight) >= 0.4f) {
                 clean_3d.push_back(k);
             }
         }
     }
 
-    const std::vector<size_t>& pool = (clean_3d.size() >= 6) ? clean_3d : valid_3d;
-    if (pool.size() < 3) {
+    const std::vector<size_t>& base_pool = (clean_3d.size() >= 6) ? clean_3d : valid_3d;
+    if (base_pool.size() < 3) {
         return out;
+    }
+
+    std::vector<size_t> focused_pool;
+    const std::vector<size_t>* active_pool = &base_pool;
+    const int n_iter_reserve = std::max(1, config.sift_ransac_iterations / 10);
+    int max_iter = config.sift_ransac_iterations;
+    bool focused_mode = false;
+    auto enter_focused_mode = [&](int cur_iter) {
+        if (!config.use_ac_ransac || focused_mode || out.best_cost >= 0.0) {
+            return;
+        }
+        focused_pool.clear();
+        for (size_t k = 0; k < matches.size(); ++k) {
+            if (match_to_pool_flag[k] && residuals_buf[k] <= best_ac_thresh_px) {
+                focused_pool.push_back(k);
+            }
+        }
+        if (focused_pool.size() >= 3) {
+            active_pool = &focused_pool;
+            focused_mode = true;
+            max_iter = std::min(max_iter, cur_iter + 1 + n_iter_reserve);
+        }
+    };
+    if (config.use_ac_ransac && out.best_cost < 0.0) {
+        enter_focused_mode(-1);
     }
 
     const Eigen::Matrix4d T_prior_inv = T_prior.inverse();
     std::mt19937 rng(42);
-    std::uniform_int_distribution<size_t> dist(0, pool.size() - 1);
 
     size_t best_inlier_cnt = prior_inliers.size();
     std::vector<std::pair<size_t, size_t>> cand_inliers;
     cand_inliers.reserve(matches.size());
 
-    for (int iter = 0; iter < config.sift_ransac_iterations; ++iter) {
+    for (int iter = 0; iter < max_iter; ++iter) {
+        std::uniform_int_distribution<size_t> dist(0, active_pool->size() - 1);
         const size_t s0 = dist(rng);
         size_t s1 = dist(rng);
         size_t s2 = dist(rng);
         if (s1 == s0 || s2 == s0 || s2 == s1) {
             continue;
         }
-        const auto& m0 = matches[pool[s0]];
-        const auto& m1 = matches[pool[s1]];
-        const auto& m2 = matches[pool[s2]];
+        const auto& m0 = matches[(*active_pool)[s0]];
+        const auto& m1 = matches[(*active_pool)[s1]];
+        const auto& m2 = matches[(*active_pool)[s2]];
 
         const Eigen::Vector3d pj0 = source_j.sift_keypoints[m0.second].point_c.cast<double>();
         const Eigen::Vector3d pj1 = source_j.sift_keypoints[m1.second].point_c.cast<double>();
@@ -2004,17 +2372,48 @@ SiftRansacResult EstimateSiftRansacPose(
             continue;
         }
 
-        const double cost = eval_msac(T_cand, &cand_inliers);
-        if (cost < out.best_cost - 1e-6 ||
-            (std::abs(cost - out.best_cost) <= 1e-6 && cand_inliers.size() > best_inlier_cnt)) {
-            out.best_cost = cost;
-            out.T_ij = T_cand;
-            out.inlier_matches = cand_inliers;
-            best_inlier_cnt = cand_inliers.size();
+        if (config.use_ac_ransac) {
+            compute_symmetric_residuals(T_cand);
+            const double lb = AcRansacBestNfaLowerBound(
+                residuals_buf, ac_tables, config.ac_ransac_max_error_px);
+            if (lb >= out.best_cost - 1e-6) {
+                continue;
+            }
+            const auto cand_nfa = AcRansacBestNfa(
+                residuals_buf, ac_tables, config.ac_ransac_max_error_px, sorted_buf);
+            if (cand_nfa.log_nfa < out.best_cost - 1e-6) {
+                out.best_cost = cand_nfa.log_nfa;
+                out.T_ij = T_cand;
+                best_ac_thresh_px = cand_nfa.threshold_px;
+                best_inlier_cnt = cand_nfa.inlier_count;
+                out.inlier_matches.clear();
+                if (cand_nfa.log_nfa < 0.0) {
+                    for (size_t idx = 0; idx < matches.size(); ++idx) {
+                        if (residuals_buf[idx] <= best_ac_thresh_px) {
+                            out.inlier_matches.push_back(matches[idx]);
+                        }
+                    }
+                    enter_focused_mode(iter);
+                }
+            }
+        } else {
+            const double cost = eval_msac(T_cand, &cand_inliers);
+            if (cost < out.best_cost - 1e-6 ||
+                (std::abs(cost - out.best_cost) <= 1e-6 && cand_inliers.size() > best_inlier_cnt)) {
+                out.best_cost = cost;
+                out.T_ij = T_cand;
+                out.inlier_matches = cand_inliers;
+                best_inlier_cnt = cand_inliers.size();
+            }
         }
     }
 
-    out.improved_over_prior = (out.best_cost < 0.85 * out.prior_cost);
+    if (config.use_ac_ransac) {
+        out.improved_over_prior = (out.best_cost < 0.0) &&
+            (!std::isfinite(out.prior_cost) || out.best_cost < out.prior_cost - 0.5);
+    } else {
+        out.improved_over_prior = (out.best_cost < 0.85 * out.prior_cost);
+    }
     return out;
 }
 
@@ -2535,6 +2934,27 @@ void PoseGraphOptimizer::SetMaxLoopAngleDeg(float max_angle_deg) {
 void PoseGraphOptimizer::SetMinCovisibilityRatio(float min_covis) {
     std::lock_guard<std::mutex> lock(mutex_);
     min_covisibility_ratio_ = std::clamp(min_covis, 0.0f, 1.0f);
+}
+
+PoseGraphOptimizer::AcRansacNfaResult PoseGraphOptimizer::EvaluateAcRansac2D(
+    const std::vector<double>& residuals_px,
+    size_t sample_size,
+    double image_area_px2,
+    double max_threshold_px) {
+    AcRansacTables tables;
+    tables.Init(residuals_px.size(), sample_size, image_area_px2);
+    std::vector<double> scratch;
+    return AcRansacBestNfa(residuals_px, tables, max_threshold_px, scratch);
+}
+
+double PoseGraphOptimizer::ComputeAcRansacLowerBound2D(
+    const std::vector<double>& residuals_px,
+    size_t sample_size,
+    double image_area_px2,
+    double max_threshold_px) {
+    AcRansacTables tables;
+    tables.Init(residuals_px.size(), sample_size, image_area_px2);
+    return AcRansacBestNfaLowerBound(residuals_px, tables, max_threshold_px);
 }
 
 }  // namespace pocketscan

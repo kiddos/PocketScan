@@ -35,6 +35,12 @@ struct ScaleShiftResult {
     float tilt_v = 0.0f;
 };
 
+enum class DepthRefinementMode : int {
+    kJointBilateral = 0,
+    kSurfaceBend = 1,
+    kNone = 2
+};
+
 /**
  * Runtime-tunable parameters for `MetricDepthAligner`.
  * Defaults match the `static constexpr` baseline constants on `MetricDepthAligner`.
@@ -64,10 +70,14 @@ struct MetricDepthAlignerConfig {
     float max_tilt_inv_depth_fraction = 0.30f;
 
     float max_silhouette_gradient_m_per_px = 0.04f;
+    DepthRefinementMode refinement_mode = DepthRefinementMode::kSurfaceBend;
     int bilateral_radius = 2;
     float bilateral_sigma_spatial_px = 2.0f;
     float bilateral_sigma_color = 0.10f;
     float bilateral_sigma_depth_m = 0.03f;
+    int surface_bend_iterations = 5;
+    float surface_bend_color_grad_mid = 20.0f;
+    float surface_bend_max_drift_px_size = 12.0f;
 };
 
 /**
@@ -228,6 +238,22 @@ public:
         float sigma_spatial_px,
         float sigma_color,
         float sigma_depth_m);
+
+    /**
+     * Color-gradient-gated 3D surface bend regularization (adapted from AliceVision's
+     * optimize_depthSimMap_kernel). Preserves slanted planes (zero bend angle) and
+     * sharp color-aligned depth discontinuities while flattening interior spikes.
+     */
+    static void ApplySurfaceBendRegularization(
+        const float* in_depth,
+        const uint8_t* guide_rgb,
+        int width,
+        int height,
+        const Intrinsics& K,
+        float* out_depth,
+        int iterations = 5,
+        float color_grad_mid = 20.0f,
+        float max_drift_px_size = 12.0f);
 
     /**
      * Combined helper: recovers metric depth from (s, t), applies 3x3 Sobel

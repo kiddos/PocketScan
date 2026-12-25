@@ -534,5 +534,92 @@ TEST(PoseGraphOptimizerTest, RefineRelativePoseProjectiveIcpRelativeScaleAbsorbs
     EXPECT_LT(err_t_7dof, 0.015f);
 }
 
+TEST(PoseGraphOptimizerTest, AcRansacNfaAcceptsInliersRejectsOutliersAndLowerBoundIsSound) {
+    constexpr double kArea = 640.0 * 480.0;
+    constexpr size_t kSample = 3;
+    constexpr double kMaxThresh = 16.0;
+
+    // 1. Clean 2px inliers + 15 outliers -> meaningful (log_nfa < 0), adaptive thresh ~ 2.5px
+    std::vector<double> tight_res;
+    for (int i = 0; i < 30; ++i) tight_res.push_back(0.4 + 0.06 * i);  // [0.4 .. 2.14]
+    for (int i = 0; i < 15; ++i) tight_res.push_back(25.0 + i);
+    const auto tight_nfa = PoseGraphOptimizer::EvaluateAcRansac2D(tight_res, kSample, kArea, kMaxThresh);
+    const double tight_lb = PoseGraphOptimizer::ComputeAcRansacLowerBound2D(tight_res, kSample, kArea, kMaxThresh);
+    EXPECT_LT(tight_nfa.log_nfa, -5.0);
+    EXPECT_EQ(tight_nfa.inlier_count, 30u);
+    EXPECT_LE(tight_nfa.threshold_px, 2.5);
+    EXPECT_LE(tight_lb, tight_nfa.log_nfa + 1e-9);
+
+    // 2. Noisy 9px inliers (would be rejected by a 6px fixed threshold) -> still meaningful under NFA!
+    std::vector<double> noisy_res;
+    for (int i = 0; i < 30; ++i) noisy_res.push_back(6.5 + 0.1 * i);  // [6.5 .. 9.4]
+    for (int i = 0; i < 10; ++i) noisy_res.push_back(30.0 + i);
+    const auto noisy_nfa = PoseGraphOptimizer::EvaluateAcRansac2D(noisy_res, kSample, kArea, kMaxThresh);
+    const double noisy_lb = PoseGraphOptimizer::ComputeAcRansacLowerBound2D(noisy_res, kSample, kArea, kMaxThresh);
+    EXPECT_LT(noisy_nfa.log_nfa, -2.0);
+    EXPECT_EQ(noisy_nfa.inlier_count, 30u);
+    EXPECT_GE(noisy_nfa.threshold_px, 9.0);
+    EXPECT_LE(noisy_lb, noisy_nfa.log_nfa + 1e-9);
+
+    // 3. Pure uniform random outliers across 640x480 -> rejected (log_nfa >= 0)
+    std::vector<double> random_res;
+    for (int i = 0; i < 40; ++i) random_res.push_back(20.0 + 5.0 * i);
+    const auto rand_nfa = PoseGraphOptimizer::EvaluateAcRansac2D(random_res, kSample, kArea, kMaxThresh);
+    EXPECT_GE(rand_nfa.log_nfa, 0.0);
+    EXPECT_EQ(rand_nfa.inlier_count, 0u);
+}
+
+TEST(PoseGraphOptimizerTest, CovisibilityLocalBaBfsPartitionsRefinedConstantIgnoredAndClosesLoop) {
+    PoseGraphOptimizer opt;
+    BaConfig ba_cfg = opt.GetBaConfig();
+    ba_cfg.use_covisibility_local_ba = true;
+    ba_cfg.local_ba_graph_distance = 1;
+    opt.SetBaConfig(ba_cfg);
+
+    Intrinsics K{300.0f, 300.0f, 160.0f, 120.0f, 320, 240};
+    for (size_t i = 0; i < 15; ++i) {
+        Eigen::Matrix4f T = Eigen::Matrix4f::Identity();
+        T(0, 3) = static_cast<float>(i) * 0.60f;
+        opt.AddKeyframe(i, static_cast<int64_t>(i * 1000000), T, K);
+    }
+    // Advance Local BA watermark to 15 before adding keyframe 15 + loop closure
+    opt.OptimizeSlidingWindow(8, 5);
+
+    Eigen::Matrix4f T15 = Eigen::Matrix4f::Identity();
+    T15(0, 3) = 15.0f * 0.60f;
+    opt.AddKeyframe(15, 15000000, T15, K);
+
+    // Add loop closure 1 -> 15 with a 3 cm shift on node 15
+    Eigen::Matrix4f T_loop = Eigen::Matrix4f::Identity();
+    T_loop(0, 3) = 14.0f * 0.60f - 0.03f;
+    ASSERT_TRUE(opt.AddLoopClosureEdge(1, 15, T_loop, 5.0f, 0.8f));
+
+    // Seed = node 15 (d=0):
+    //   d=0: 15 (REFINED)
+    //   d=1: 14, 1 (REFINED)
+    //   d=2: 13, 0, 2 (CONSTANT)
+    //   d>=3: 3..12 (IGNORED)
+    const auto states = opt.ComputeCovisibilityLocalBaStates(15);
+    ASSERT_EQ(states.size(), 16u);
+    EXPECT_EQ(states[15], PoseGraphOptimizer::NodeBaState::kRefined);
+    EXPECT_EQ(states[14], PoseGraphOptimizer::NodeBaState::kRefined);
+    EXPECT_EQ(states[1], PoseGraphOptimizer::NodeBaState::kRefined);
+    EXPECT_EQ(states[13], PoseGraphOptimizer::NodeBaState::kConstant);
+    EXPECT_EQ(states[0], PoseGraphOptimizer::NodeBaState::kConstant);
+    EXPECT_EQ(states[2], PoseGraphOptimizer::NodeBaState::kConstant);
+    for (size_t i = 3; i <= 12; ++i) {
+        EXPECT_EQ(states[i], PoseGraphOptimizer::NodeBaState::kIgnored);
+    }
+
+    const auto nodes_before = opt.GetNodesSnapshot();
+    const auto res = opt.OptimizeSlidingWindow(8, 10);
+    EXPECT_TRUE(res.converged);
+    const auto nodes_after = opt.GetNodesSnapshot();
+    // CONSTANT and IGNORED nodes remain untouched
+    EXPECT_NEAR(nodes_after[0].T_wc(0, 3), nodes_before[0].T_wc(0, 3), 1e-6f);
+    EXPECT_NEAR(nodes_after[2].T_wc(0, 3), nodes_before[2].T_wc(0, 3), 1e-6f);
+    EXPECT_NEAR(nodes_after[8].T_wc(0, 3), nodes_before[8].T_wc(0, 3), 1e-6f);
+}
+
 }  // namespace
 }  // namespace pocketscan

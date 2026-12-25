@@ -143,6 +143,28 @@ data class RoiBoundingBox(
     }
 }
 
+enum class DepthRefinementMode(val displayName: String) {
+    JOINT_BILATERAL("Joint Bilateral (5×5)"),
+    SURFACE_BEND("3D Surface Bend (Color-Gated)"),
+    NONE("None");
+
+    companion object {
+        fun fromOrdinal(index: Int): DepthRefinementMode =
+            entries.getOrElse(index) { SURFACE_BEND }
+    }
+}
+
+enum class MeshSmoothingMode(val displayName: String) {
+    TAUBIN("Taubin (Volume-Preserving)"),
+    BI_LAPLACIAN("Bi-Laplacian (Kobbelt)"),
+    SD_NORMAL_FILTER("SD Normal Filter (Sharp Edges)");
+
+    companion object {
+        fun fromOrdinal(index: Int): MeshSmoothingMode =
+            entries.getOrElse(index) { BI_LAPLACIAN }
+    }
+}
+
 /**
  * Runtime g2o Bundle Adjustment parameters editable from the scanner BA Settings panel.
  */
@@ -150,6 +172,7 @@ data class BaSettings(
     val enabled: Boolean = true,
     val enableGlobalBa: Boolean = true,
     val lockDepthShift: Boolean = true,
+    val useCovisibilityLocalBa: Boolean = false,
     val maxScaleDeviation: Float = 0.25f,
     val surfaceWeightScale: Float = 1.0f,
     val vioPriorScale: Float = 1.0f,
@@ -166,6 +189,8 @@ data class SequentialIcpSettings(
     val usePlaneToPlaneGicp: Boolean = true,
     val enableRelativeDepthScale: Boolean = true,
     val enableSiftRansac: Boolean = false,
+    val enableLoopSiftRansac: Boolean = true,
+    val useAcRansac: Boolean = true,
     val siftReprojWeight: Float = 3.0f,
     val maxCorrespondenceDistM: Float = 0.05f,
     val maxRmseM: Float = 0.005f,
@@ -189,6 +214,8 @@ data class ScanConfig(
     val roiBox: RoiBoundingBox = RoiBoundingBox(),
     val showDepthPip: Boolean = true,
     val showMeshPreview: Boolean = true,
+    val depthRefinementMode: DepthRefinementMode = DepthRefinementMode.SURFACE_BEND,
+    val meshSmoothingMode: MeshSmoothingMode = MeshSmoothingMode.BI_LAPLACIAN,
     val baSettings: BaSettings = BaSettings(),
     val sequentialIcpSettings: SequentialIcpSettings = SequentialIcpSettings()
 ) {

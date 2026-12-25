@@ -267,5 +267,62 @@ TEST(MetricDepthAlignerTest, JointBilateralFilterSmoothsNoiseWhilePreservingEdge
     EXPECT_NEAR(filtered_depth[24 * width + 24], 1.20f, 0.015f);
 }
 
+TEST(MetricDepthAlignerTest, SurfaceBendPreservesSlantedPlaneAttenuatesSpikeAndRespectsRgbEdge) {
+    constexpr int width = 48;
+    constexpr int height = 48;
+    const Intrinsics K{200.0f, 200.0f, 24.0f, 24.0f, width, height};
+
+    // 1. Exact slanted plane z(u) = 0.8 + 0.01*(u - 24): must have near-zero drift
+    std::vector<float> plane_depth(width * height, 0.0f);
+    std::vector<uint8_t> flat_rgb(width * height * 3, 128);
+    for (int v = 0; v < height; ++v) {
+        for (int u = 0; u < width; ++u) {
+            plane_depth[v * width + u] = 0.80f + 0.01f * static_cast<float>(u - 24);
+        }
+    }
+    std::vector<float> plane_out(width * height, 0.0f);
+    MetricDepthAligner::ApplySurfaceBendRegularization(
+        plane_depth.data(), flat_rgb.data(), width, height, K, plane_out.data(), 5, 20.0f, 12.0f);
+    double max_plane_drift = 0.0;
+    for (int v = 2; v < height - 2; ++v) {
+        for (int u = 2; u < width - 2; ++u) {
+            max_plane_drift = std::max(max_plane_drift,
+                static_cast<double>(std::abs(plane_out[v * width + u] - plane_depth[v * width + u])));
+        }
+    }
+    EXPECT_LT(max_plane_drift, 0.002);
+
+    // 2. Single-pixel spike on a flat-color plane is strongly attenuated
+    std::vector<float> spike_depth = plane_depth;
+    spike_depth[24 * width + 24] += 0.05f;
+    std::vector<float> spike_out(width * height, 0.0f);
+    MetricDepthAligner::ApplySurfaceBendRegularization(
+        spike_depth.data(), flat_rgb.data(), width, height, K, spike_out.data(), 5, 20.0f, 12.0f);
+    const float spike_err_before = std::abs(spike_depth[24 * width + 24] - plane_depth[24 * width + 24]);
+    const float spike_err_after = std::abs(spike_out[24 * width + 24] - plane_depth[24 * width + 24]);
+    EXPECT_LT(spike_err_after, spike_err_before * 0.7f);
+
+    // 3. Sharp depth step aligned with sharp RGB edge is preserved
+    std::vector<float> step_depth(width * height, 0.0f);
+    std::vector<uint8_t> step_rgb(width * height * 3, 20);
+    for (int v = 0; v < height; ++v) {
+        for (int u = 0; u < width; ++u) {
+            if (u < 24) {
+                step_depth[v * width + u] = 0.60f;
+            } else {
+                step_depth[v * width + u] = 1.20f;
+                step_rgb[(v * width + u) * 3 + 0] = 240;
+                step_rgb[(v * width + u) * 3 + 1] = 240;
+                step_rgb[(v * width + u) * 3 + 2] = 240;
+            }
+        }
+    }
+    std::vector<float> step_out(width * height, 0.0f);
+    MetricDepthAligner::ApplySurfaceBendRegularization(
+        step_depth.data(), step_rgb.data(), width, height, K, step_out.data(), 5, 20.0f, 12.0f);
+    EXPECT_NEAR(step_out[24 * width + 23], 0.60f, 0.01f);
+    EXPECT_NEAR(step_out[24 * width + 24], 1.20f, 0.01f);
+}
+
 }  // namespace
 }  // namespace pocketscan

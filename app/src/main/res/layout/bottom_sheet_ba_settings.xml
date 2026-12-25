@@ -70,6 +70,16 @@
             android:textColor="#F3F4F6"
             android:textSize="13sp" />
 
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/switchCovisLocalBa"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:checked="false"
+            android:text="Covisibility Local BA Graph (BFS Shell)"
+            android:textColor="#F3F4F6"
+            android:textSize="13sp" />
+
         <!-- Max Scale Deviation -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -319,7 +329,27 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:checked="false"
-            android:text="Enable SIFT RANSAC (Large Drift)"
+            android:text="Enable SeqICP SIFT RANSAC (Large Drift)"
+            android:textColor="#F3F4F6"
+            android:textSize="13sp" />
+
+        <CheckBox
+            android:id="@+id/checkSeqIcpLoopSiftRansac"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:checked="true"
+            android:text="Enable LoopICP SIFT RANSAC"
+            android:textColor="#F3F4F6"
+            android:textSize="13sp" />
+
+        <CheckBox
+            android:id="@+id/checkSeqIcpAcRansac"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:checked="true"
+            android:text="AC-RANSAC NFA (Adaptive Threshold)"
             android:textColor="#F3F4F6"
             android:textSize="13sp" />
 
@@ -619,6 +649,51 @@
             android:layout_height="wrap_content"
             android:max="25"
             android:progress="10" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="14dp"
+            android:layout_marginBottom="12dp"
+            android:background="#374151" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Depth &amp; Mesh Filtering"
+            android:textColor="#F9FAFB"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Depth Refinement Mode"
+            android:textColor="#D1D5DB"
+            android:textSize="13sp" />
+
+        <Spinner
+            android:id="@+id/spinnerDepthRefinementMode"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#9CA3AF" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Mesh Smoothing Mode"
+            android:textColor="#D1D5DB"
+            android:textSize="13sp" />
+
+        <Spinner
+            android:id="@+id/spinnerMeshSmoothingMode"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#9CA3AF" />
 
         <Button
             android:id="@+id/btnCloseBaSettings"

@@ -1,10 +1,13 @@
 package app.kiddos.pocketscan
 
 import app.kiddos.pocketscan.engine.DepthModelType
+import app.kiddos.pocketscan.engine.DepthRefinementMode
+import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.ScanConfig
 import app.kiddos.pocketscan.engine.VoxelQualityPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeReconstructionEngineTest {
@@ -50,6 +53,27 @@ class NativeReconstructionEngineTest {
         assertEquals(DepthModelType.DISTILL_ANY_DEPTH_SMALL_336, DepthModelType.fromOrdinal(5))
         assertEquals(DepthModelType.MOGE_2_VITS, DepthModelType.fromOrdinal(6))
         assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL_336, DepthModelType.fromOrdinal(999))
+    }
+
+    @Test
+    fun testAliceVisionAdoptionDefaultsAndEnumOrdinals() {
+        val cfg = ScanConfig()
+        assertFalse(cfg.baSettings.useCovisibilityLocalBa)
+        assertFalse(cfg.sequentialIcpSettings.enableSiftRansac)
+        assertTrue(cfg.sequentialIcpSettings.enableLoopSiftRansac)
+        assertTrue(cfg.sequentialIcpSettings.useAcRansac)
+        assertEquals(DepthRefinementMode.SURFACE_BEND, cfg.depthRefinementMode)
+        assertEquals(MeshSmoothingMode.BI_LAPLACIAN, cfg.meshSmoothingMode)
+
+        assertEquals(DepthRefinementMode.JOINT_BILATERAL, DepthRefinementMode.fromOrdinal(0))
+        assertEquals(DepthRefinementMode.SURFACE_BEND, DepthRefinementMode.fromOrdinal(1))
+        assertEquals(DepthRefinementMode.NONE, DepthRefinementMode.fromOrdinal(2))
+        assertEquals(DepthRefinementMode.SURFACE_BEND, DepthRefinementMode.fromOrdinal(999))
+
+        assertEquals(MeshSmoothingMode.TAUBIN, MeshSmoothingMode.fromOrdinal(0))
+        assertEquals(MeshSmoothingMode.BI_LAPLACIAN, MeshSmoothingMode.fromOrdinal(1))
+        assertEquals(MeshSmoothingMode.SD_NORMAL_FILTER, MeshSmoothingMode.fromOrdinal(2))
+        assertEquals(MeshSmoothingMode.BI_LAPLACIAN, MeshSmoothingMode.fromOrdinal(999))
     }
 
     @Test

@@ -447,6 +447,18 @@ void ReconstructionPipeline::SetAlignerConfig(const MetricDepthAlignerConfig& co
     metric_aligner_.SetConfig(config);
 }
 
+void ReconstructionPipeline::SetDepthRefinementMode(DepthRefinementMode mode) {
+    MetricDepthAlignerConfig cfg = metric_aligner_.GetConfig();
+    cfg.refinement_mode = mode;
+    metric_aligner_.SetConfig(cfg);
+}
+
+void ReconstructionPipeline::SetMeshSmoothingMode(MeshSmoothingMode mode) {
+    TsdfPostProcessConfig cfg = tsdf_manager_.GetPostProcessConfig();
+    cfg.smoothing_mode = mode;
+    tsdf_manager_.SetPostProcessConfig(cfg);
+}
+
 const MetricDepthAlignerConfig& ReconstructionPipeline::GetAlignerConfig() const noexcept {
     return metric_aligner_.GetConfig();
 }

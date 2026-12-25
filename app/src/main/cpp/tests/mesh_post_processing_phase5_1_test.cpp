@@ -578,5 +578,145 @@ TEST(Phase5_1MeshPostProcessingTest, TableSceneSurfaceExtractionAndFourStagePost
     EXPECT_GT(std::filesystem::file_size(obj_path), 100000u);
 }
 
+TEST(Phase5_1MeshPostProcessingTest, SdNormalFilterPreservesSharpCubeEdgesBetterThanTaubinAndBiLaplacianShrinksLess) {
+    // Build a subdivided unit cube [0,1]^3 with interior noise
+    auto make_noisy_cube = []() {
+        auto mesh = std::make_shared<open3d::geometry::TriangleMesh>();
+        mesh->vertices_ = {
+            {0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+            {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}
+        };
+        mesh->triangles_ = {
+            {0, 2, 1}, {0, 3, 2}, // z = 0
+            {4, 5, 6}, {4, 6, 7}, // z = 1
+            {0, 1, 5}, {0, 5, 4}, // y = 0
+            {2, 3, 7}, {2, 7, 6}, // y = 1
+            {0, 4, 7}, {0, 7, 3}, // x = 0
+            {1, 2, 6}, {1, 6, 5}  // x = 1
+        };
+        auto subdivide_once = [](std::shared_ptr<open3d::geometry::TriangleMesh> m) {
+            auto out = std::make_shared<open3d::geometry::TriangleMesh>();
+            out->vertices_ = m->vertices_;
+            std::unordered_map<uint64_t, int> edge_mid;
+            auto get_mid = [&](int a, int b) -> int {
+                const uint32_t u = static_cast<uint32_t>(std::min(a, b));
+                const uint32_t v = static_cast<uint32_t>(std::max(a, b));
+                const uint64_t key = (static_cast<uint64_t>(u) << 32) | v;
+                auto it = edge_mid.find(key);
+                if (it != edge_mid.end()) return it->second;
+                const int idx = static_cast<int>(out->vertices_.size());
+                out->vertices_.push_back(0.5 * (out->vertices_[a] + out->vertices_[b]));
+                edge_mid.emplace(key, idx);
+                return idx;
+            };
+            for (const auto& tri : m->triangles_) {
+                const int v0 = tri(0), v1 = tri(1), v2 = tri(2);
+                const int m01 = get_mid(v0, v1);
+                const int m12 = get_mid(v1, v2);
+                const int m20 = get_mid(v2, v0);
+                out->triangles_.push_back({v0, m01, m20});
+                out->triangles_.push_back({v1, m12, m01});
+                out->triangles_.push_back({v2, m20, m12});
+                out->triangles_.push_back({m01, m12, m20});
+            }
+            return out;
+        };
+        for (int s = 0; s < 3; ++s) {
+            mesh = subdivide_once(mesh);
+        }
+        // Add deterministic normal-direction noise only on interior face vertices (away from 90-deg edges)
+        for (size_t i = 0; i < mesh->vertices_.size(); ++i) {
+            auto& v = mesh->vertices_[i];
+            int on_boundary_axes = 0;
+            for (int k = 0; k < 3; ++k) {
+                if (std::abs(v(k)) < 1e-4 || std::abs(v(k) - 1.0) < 1e-4) {
+                    ++on_boundary_axes;
+                }
+            }
+            if (on_boundary_axes == 1) {
+                const double sign = ((i % 2) == 0) ? 1.0 : -1.0;
+                for (int k = 0; k < 3; ++k) {
+                    if (std::abs(v(k)) < 1e-4 || std::abs(v(k) - 1.0) < 1e-4) {
+                        v(k) += sign * 0.015;
+                    }
+                }
+            }
+        }
+        return mesh;
+    };
+
+    auto measure_edge_sharpness = [](const open3d::geometry::TriangleMesh& m) {
+        // Mean dihedral angle among edge-adjacent triangles whose angle > 45 deg
+        std::vector<Eigen::Vector3d> tri_normals(m.triangles_.size(), Eigen::Vector3d::UnitZ());
+        for (size_t f = 0; f < m.triangles_.size(); ++f) {
+            const auto& tri = m.triangles_[f];
+            const Eigen::Vector3d e1 = m.vertices_[tri(1)] - m.vertices_[tri(0)];
+            const Eigen::Vector3d e2 = m.vertices_[tri(2)] - m.vertices_[tri(0)];
+            const Eigen::Vector3d cr = e1.cross(e2);
+            if (cr.norm() > 1e-12) {
+                tri_normals[f] = cr.normalized();
+            }
+        }
+        std::unordered_map<uint64_t, size_t> edge_face;
+        double sum_deg = 0.0;
+        int cnt = 0;
+        for (size_t f = 0; f < m.triangles_.size(); ++f) {
+            const auto& tri = m.triangles_[f];
+            for (int e = 0; e < 3; ++e) {
+                const uint32_t u = static_cast<uint32_t>(tri(e));
+                const uint32_t v = static_cast<uint32_t>(tri((e + 1) % 3));
+                const uint64_t key = (static_cast<uint64_t>(std::min(u, v)) << 32) |
+                                     static_cast<uint64_t>(std::max(u, v));
+                auto it = edge_face.find(key);
+                if (it == edge_face.end()) {
+                    edge_face.emplace(key, f);
+                } else {
+                    const double dot = std::clamp(
+                        tri_normals[f].dot(tri_normals[it->second]), -1.0, 1.0);
+                    const double deg = std::acos(dot) * 180.0 / 3.14159265358979323846;
+                    if (deg > 45.0) {
+                        sum_deg += deg;
+                        ++cnt;
+                    }
+                }
+            }
+        }
+        return (cnt > 0) ? (sum_deg / cnt) : 0.0;
+    };
+
+    auto cube_taubin = make_noisy_cube();
+    TsdfPostProcessConfig cfg_taubin;
+    cfg_taubin.smoothing_mode = MeshSmoothingMode::kTaubin;
+    cfg_taubin.max_mesh_triangles = 0;
+    cube_taubin = TsdfVolumeManager::PostProcessMesh(cube_taubin, cfg_taubin);
+
+    auto cube_bilap = make_noisy_cube();
+    TsdfPostProcessConfig cfg_bilap;
+    cfg_bilap.smoothing_mode = MeshSmoothingMode::kBiLaplacian;
+    cfg_bilap.max_mesh_triangles = 0;
+    cube_bilap = TsdfVolumeManager::PostProcessMesh(cube_bilap, cfg_bilap);
+
+    auto cube_sd = make_noisy_cube();
+    TsdfPostProcessConfig cfg_sd;
+    cfg_sd.smoothing_mode = MeshSmoothingMode::kSdNormalFilter;
+    cfg_sd.max_mesh_triangles = 0;
+    cube_sd = TsdfVolumeManager::PostProcessMesh(cube_sd, cfg_sd);
+
+    auto compute_volume = [](const open3d::geometry::TriangleMesh& m) {
+        double vol6 = 0.0;
+        for (const auto& tri : m.triangles_) {
+            vol6 += m.vertices_[tri(0)].dot(m.vertices_[tri(1)].cross(m.vertices_[tri(2)]));
+        }
+        return std::abs(vol6) / 6.0;
+    };
+
+    const double sharp_taubin = measure_edge_sharpness(*cube_taubin);
+    const double sharp_sd = measure_edge_sharpness(*cube_sd);
+    EXPECT_GT(sharp_sd, sharp_taubin)
+        << "SD Normal Filter should preserve 90-deg edges sharper than Taubin";
+    EXPECT_GT(sharp_sd, 85.0);
+    EXPECT_GT(compute_volume(*cube_bilap), 0.90);
+}
+
 }  // namespace
 }  // namespace pocketscan

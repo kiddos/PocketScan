@@ -399,6 +399,7 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     jboolean enabled,
     jboolean enable_global_ba,
     jboolean lock_depth_shift,
+    jboolean use_covisibility_local_ba,
     jfloat max_scale_deviation,
     jfloat surface_weight_scale,
     jfloat vio_prior_scale,
@@ -415,6 +416,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     jboolean use_plane_to_plane_gicp,
     jboolean enable_relative_depth_scale,
     jboolean enable_sift_ransac,
+    jboolean enable_loop_sift_ransac,
+    jboolean use_ac_ransac,
     jfloat sift_reproj_weight,
     jfloat max_correspondence_dist_m,
     jfloat max_rmse_m,
@@ -424,6 +427,20 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     jfloat max_delta_translation_m,
     jfloat max_delta_rotation_deg,
     jfloat edge_weight);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetDepthRefinementMode(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint mode_ordinal);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMeshSmoothingMode(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint mode_ordinal);
 
 JNIEXPORT jstring JNICALL
 Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(

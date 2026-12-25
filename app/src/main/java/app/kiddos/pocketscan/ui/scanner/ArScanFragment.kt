@@ -25,8 +25,10 @@ import app.kiddos.pocketscan.databinding.BottomSheetBaSettingsBinding
 import app.kiddos.pocketscan.databinding.FragmentArScanBinding
 import app.kiddos.pocketscan.engine.BaSettings
 import app.kiddos.pocketscan.engine.DepthModelType
+import app.kiddos.pocketscan.engine.DepthRefinementMode
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import app.kiddos.pocketscan.engine.MeshExportSummary
+import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
 import app.kiddos.pocketscan.engine.ScanConfig
 import app.kiddos.pocketscan.engine.ScanProgress
@@ -148,6 +150,10 @@ class ArScanFragment : Fragment() {
         } else {
             engine.setMeshPreviewEnabled(config.showMeshPreview)
             engine.setCaptureEnabled(isScanning && !isReconstructing)
+            engine.setBaConfig(config.baSettings)
+            engine.setSequentialIcpConfig(config.sequentialIcpSettings)
+            engine.setDepthRefinementMode(config.depthRefinementMode)
+            engine.setMeshSmoothingMode(config.meshSmoothingMode)
         }
     }
 
@@ -405,10 +411,33 @@ class ArScanFragment : Fragment() {
         val sheet = BottomSheetBaSettingsBinding.inflate(layoutInflater)
         dialog.setContentView(sheet.root)
 
-        fun bindUi(s: BaSettings, icp: SequentialIcpSettings) {
+        val depthRefinementAdapter = ArrayAdapter(
+            ctx,
+            android.R.layout.simple_spinner_item,
+            DepthRefinementMode.entries.map { it.displayName }
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        sheet.spinnerDepthRefinementMode.adapter = depthRefinementAdapter
+
+        val meshSmoothingAdapter = ArrayAdapter(
+            ctx,
+            android.R.layout.simple_spinner_item,
+            MeshSmoothingMode.entries.map { it.displayName }
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        sheet.spinnerMeshSmoothingMode.adapter = meshSmoothingAdapter
+
+        var isBindingUi = false
+
+        fun bindUi(
+            s: BaSettings,
+            icp: SequentialIcpSettings,
+            depthMode: DepthRefinementMode,
+            meshMode: MeshSmoothingMode
+        ) {
+            isBindingUi = true
             sheet.switchBaEnabled.isChecked = s.enabled
             sheet.switchEnableGlobalBa.isChecked = s.enableGlobalBa
             sheet.switchLockDepthShift.isChecked = s.lockDepthShift
+            sheet.switchCovisLocalBa.isChecked = s.useCovisibilityLocalBa
             sheet.seekMaxScaleDev.progress = (s.maxScaleDeviation * 100f).toInt().coerceIn(0, 60)
             sheet.seekSurfaceWeight.progress = ((s.surfaceWeightScale - 0.1f) * 10f).toInt().coerceIn(0, 29)
             sheet.seekVioPrior.progress = ((s.vioPriorScale - 0.2f) * 10f).toInt().coerceIn(0, 48)
@@ -428,6 +457,8 @@ class ArScanFragment : Fragment() {
             sheet.checkSeqIcpUseGicp.isChecked = icp.usePlaneToPlaneGicp
             sheet.checkSeqIcpRelScale.isChecked = icp.enableRelativeDepthScale
             sheet.checkSeqIcpSiftRansac.isChecked = icp.enableSiftRansac
+            sheet.checkSeqIcpLoopSiftRansac.isChecked = icp.enableLoopSiftRansac
+            sheet.checkSeqIcpAcRansac.isChecked = icp.useAcRansac
             sheet.seekSeqIcpSiftWeight.progress = (icp.siftReprojWeight * 2f).toInt().coerceIn(0, 12)
             sheet.tvSeqIcpSiftWeightValue.text =
                 if (icp.siftReprojWeight <= 0f) "Off" else String.format(Locale.US, "%.1fx", icp.siftReprojWeight)
@@ -448,13 +479,19 @@ class ArScanFragment : Fragment() {
             sheet.tvSeqIcpMaxDeltaTValue.text = String.format(Locale.US, "%d mm", (icp.maxDeltaTranslationM * 1000f).toInt())
             sheet.tvSeqIcpMaxDeltaRValue.text = String.format(Locale.US, "%.1f°", icp.maxDeltaRotationDeg)
             sheet.tvSeqIcpWeightValue.text = String.format(Locale.US, "%.1fx", icp.edgeWeight)
+
+            sheet.spinnerDepthRefinementMode.setSelection(depthMode.ordinal, false)
+            sheet.spinnerMeshSmoothingMode.setSelection(meshMode.ordinal, false)
+            isBindingUi = false
         }
 
         fun readAndApplyFromUi() {
+            if (isBindingUi) return
             val updatedBa = BaSettings(
                 enabled = sheet.switchBaEnabled.isChecked,
                 enableGlobalBa = sheet.switchEnableGlobalBa.isChecked,
                 lockDepthShift = sheet.switchLockDepthShift.isChecked,
+                useCovisibilityLocalBa = sheet.switchCovisLocalBa.isChecked,
                 maxScaleDeviation = sheet.seekMaxScaleDev.progress / 100f,
                 surfaceWeightScale = 0.1f + sheet.seekSurfaceWeight.progress / 10f,
                 vioPriorScale = 0.2f + sheet.seekVioPrior.progress / 10f,
@@ -467,6 +504,8 @@ class ArScanFragment : Fragment() {
                 usePlaneToPlaneGicp = sheet.checkSeqIcpUseGicp.isChecked,
                 enableRelativeDepthScale = sheet.checkSeqIcpRelScale.isChecked,
                 enableSiftRansac = sheet.checkSeqIcpSiftRansac.isChecked,
+                enableLoopSiftRansac = sheet.checkSeqIcpLoopSiftRansac.isChecked,
+                useAcRansac = sheet.checkSeqIcpAcRansac.isChecked,
                 siftReprojWeight = sheet.seekSeqIcpSiftWeight.progress * 0.5f,
                 maxCorrespondenceDistM = 0.01f + sheet.seekSeqIcpMaxDist.progress / 100f,
                 maxRmseM = 0.002f + sheet.seekSeqIcpMaxRmse.progress / 1000f,
@@ -477,9 +516,18 @@ class ArScanFragment : Fragment() {
                 maxDeltaRotationDeg = 1.0f + sheet.seekSeqIcpMaxDeltaR.progress / 2f,
                 edgeWeight = 0.5f + sheet.seekSeqIcpWeight.progress / 10f
             )
-            scanConfig = scanConfig.copy(baSettings = updatedBa, sequentialIcpSettings = updatedIcp)
+            val updatedDepthMode = DepthRefinementMode.fromOrdinal(sheet.spinnerDepthRefinementMode.selectedItemPosition)
+            val updatedMeshMode = MeshSmoothingMode.fromOrdinal(sheet.spinnerMeshSmoothingMode.selectedItemPosition)
+            scanConfig = scanConfig.copy(
+                baSettings = updatedBa,
+                sequentialIcpSettings = updatedIcp,
+                depthRefinementMode = updatedDepthMode,
+                meshSmoothingMode = updatedMeshMode
+            )
             engine.setBaConfig(updatedBa)
             engine.setSequentialIcpConfig(updatedIcp)
+            engine.setDepthRefinementMode(updatedDepthMode)
+            engine.setMeshSmoothingMode(updatedMeshMode)
 
             sheet.tvMaxScaleDevValue.text = String.format(Locale.US, "±%d%%", sheet.seekMaxScaleDev.progress)
             sheet.tvSurfaceWeightValue.text = String.format(Locale.US, "%.1fx", updatedBa.surfaceWeightScale)
@@ -501,7 +549,12 @@ class ArScanFragment : Fragment() {
             sheet.tvSeqIcpWeightValue.text = String.format(Locale.US, "%.1fx", updatedIcp.edgeWeight)
         }
 
-        bindUi(scanConfig.baSettings, scanConfig.sequentialIcpSettings)
+        bindUi(
+            scanConfig.baSettings,
+            scanConfig.sequentialIcpSettings,
+            scanConfig.depthRefinementMode,
+            scanConfig.meshSmoothingMode
+        )
 
         val seekListener = object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -514,6 +567,7 @@ class ArScanFragment : Fragment() {
         sheet.switchBaEnabled.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
         sheet.switchEnableGlobalBa.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
         sheet.switchLockDepthShift.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.switchCovisLocalBa.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
         sheet.seekMaxScaleDev.setOnSeekBarChangeListener(seekListener)
         sheet.seekSurfaceWeight.setOnSeekBarChangeListener(seekListener)
         sheet.seekVioPrior.setOnSeekBarChangeListener(seekListener)
@@ -525,6 +579,16 @@ class ArScanFragment : Fragment() {
         sheet.checkSeqIcpUseGicp.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
         sheet.checkSeqIcpRelScale.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
         sheet.checkSeqIcpSiftRansac.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.checkSeqIcpLoopSiftRansac.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        sheet.checkSeqIcpAcRansac.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
+        val spinnerListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                readAndApplyFromUi()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        sheet.spinnerDepthRefinementMode.onItemSelectedListener = spinnerListener
+        sheet.spinnerMeshSmoothingMode.onItemSelectedListener = spinnerListener
         sheet.seekSeqIcpSiftWeight.setOnSeekBarChangeListener(seekListener)
         sheet.seekSeqIcpMaxDist.setOnSeekBarChangeListener(seekListener)
         sheet.seekSeqIcpMaxRmse.setOnSeekBarChangeListener(seekListener)
@@ -538,10 +602,19 @@ class ArScanFragment : Fragment() {
         sheet.btnResetBaDefaults.setOnClickListener {
             val defaultBa = BaSettings()
             val defaultIcp = SequentialIcpSettings()
-            scanConfig = scanConfig.copy(baSettings = defaultBa, sequentialIcpSettings = defaultIcp)
+            val defaultDepthMode = DepthRefinementMode.SURFACE_BEND
+            val defaultMeshMode = MeshSmoothingMode.BI_LAPLACIAN
+            scanConfig = scanConfig.copy(
+                baSettings = defaultBa,
+                sequentialIcpSettings = defaultIcp,
+                depthRefinementMode = defaultDepthMode,
+                meshSmoothingMode = defaultMeshMode
+            )
             engine.setBaConfig(defaultBa)
             engine.setSequentialIcpConfig(defaultIcp)
-            bindUi(defaultBa, defaultIcp)
+            engine.setDepthRefinementMode(defaultDepthMode)
+            engine.setMeshSmoothingMode(defaultMeshMode)
+            bindUi(defaultBa, defaultIcp, defaultDepthMode, defaultMeshMode)
         }
 
         sheet.btnCloseBaSettings.setOnClickListener {

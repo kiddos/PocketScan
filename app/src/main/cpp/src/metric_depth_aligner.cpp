@@ -827,6 +827,147 @@ void MetricDepthAligner::ApplyJointBilateralFilter(
     }
 }
 
+void MetricDepthAligner::ApplySurfaceBendRegularization(
+    const float* in_depth,
+    const uint8_t* guide_rgb,
+    int width,
+    int height,
+    const Intrinsics& K,
+    float* out_depth,
+    int iterations,
+    float color_grad_mid,
+    float max_drift_px_size) {
+    if (in_depth == nullptr || out_depth == nullptr || width <= 0 || height <= 0) {
+        return;
+    }
+    const size_t n_px = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (iterations <= 0 || width < 3 || height < 3 || K.fx <= 0.0f || K.fy <= 0.0f) {
+        if (in_depth != out_depth) {
+            std::copy(in_depth, in_depth + n_px, out_depth);
+        }
+        return;
+    }
+
+    const std::vector<float> z0(in_depth, in_depth + n_px);
+    std::vector<float> z_curr = z0;
+    std::vector<float> z_next = z0;
+
+    std::vector<float> grad_l(n_px, 0.0f);
+    if (guide_rgb != nullptr) {
+        auto luma = [&](int idx) -> float {
+            const uint8_t* rgb = guide_rgb + idx * 3;
+            return 0.299f * static_cast<float>(rgb[0]) +
+                   0.587f * static_cast<float>(rgb[1]) +
+                   0.114f * static_cast<float>(rgb[2]);
+        };
+#pragma omp parallel for schedule(static)
+        for (int v = 1; v < height - 1; ++v) {
+            for (int u = 1; u < width - 1; ++u) {
+                const int idx = v * width + u;
+                const float gx = luma(idx + 1) - luma(idx - 1);
+                const float gy = luma(idx + width) - luma(idx - width);
+                grad_l[idx] = std::sqrt(gx * gx + gy * gy);
+            }
+        }
+    }
+
+    const float inv_fx = 1.0f / K.fx;
+    const float inv_fy = 1.0f / K.fy;
+    const float max_f = std::max(K.fx, K.fy);
+    constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
+
+    auto backproject = [&](int u, int v, float z) -> Eigen::Vector3f {
+        return Eigen::Vector3f(
+            (static_cast<float>(u) - K.cx) * inv_fx * z,
+            (static_cast<float>(v) - K.cy) * inv_fy * z,
+            z);
+    };
+
+    const int n_iters = std::clamp(iterations, 1, 30);
+    for (int it = 0; it < n_iters; ++it) {
+#pragma omp parallel for schedule(static)
+        for (int v = 1; v < height - 1; ++v) {
+            for (int u = 1; u < width - 1; ++u) {
+                const int idx = v * width + u;
+                const float z_init = z0[idx];
+                const float z_c = z_curr[idx];
+                if (z_init <= 0.0f || !std::isfinite(z_init) ||
+                    z_c <= 0.0f || !std::isfinite(z_c)) {
+                    z_next[idx] = 0.0f;
+                    continue;
+                }
+
+                const float z_l = z_curr[idx - 1];
+                const float z_r = z_curr[idx + 1];
+                const float z_u = z_curr[idx - width];
+                const float z_b = z_curr[idx + width];
+
+                const bool ok_l = (z_l > 0.0f && std::isfinite(z_l));
+                const bool ok_r = (z_r > 0.0f && std::isfinite(z_r));
+                const bool ok_u = (z_u > 0.0f && std::isfinite(z_u));
+                const bool ok_b = (z_b > 0.0f && std::isfinite(z_b));
+
+                Eigen::Vector3f cg = Eigen::Vector3f::Zero();
+                int valid_nb = 0;
+                Eigen::Vector3f p_l, p_r, p_u, p_b;
+                if (ok_l) { p_l = backproject(u - 1, v, z_l); cg += p_l; ++valid_nb; }
+                if (ok_r) { p_r = backproject(u + 1, v, z_r); cg += p_r; ++valid_nb; }
+                if (ok_u) { p_u = backproject(u, v - 1, z_u); cg += p_u; ++valid_nb; }
+                if (ok_b) { p_b = backproject(u, v + 1, z_b); cg += p_b; ++valid_nb; }
+
+                if (valid_nb < 2 || (!ok_l && !ok_r) || (!ok_u && !ok_b)) {
+                    z_next[idx] = z_c;
+                    continue;
+                }
+                if (!(ok_l && ok_r) && !(ok_u && ok_b)) {
+                    z_next[idx] = z_c;
+                    continue;
+                }
+
+                cg /= static_cast<float>(valid_nb);
+                const Eigen::Vector3f p0 = backproject(u, v, z_c);
+                const Eigen::Vector3f r_hat = p0.normalized();
+                const Eigen::Vector3f p_s = cg.dot(r_hat) * r_hat;
+                const float z_smooth = p_s.z();
+
+                const float delta = std::max(1e-4f, z_init / max_f);
+                const float step_cap = 1.5f * delta;
+                const float dz_smooth = std::clamp(z_smooth - z_c, -step_cap, step_cap);
+
+                float bend_deg = 0.0f;
+                if (ok_l && ok_r) {
+                    const Eigen::Vector3f dl = (p_l - p0).normalized();
+                    const Eigen::Vector3f dr = (p_r - p0).normalized();
+                    const float angle_lr = std::acos(std::clamp(dl.dot(dr), -1.0f, 1.0f)) * kRadToDeg;
+                    bend_deg = std::max(bend_deg, 180.0f - angle_lr);
+                }
+                if (ok_u && ok_b) {
+                    const Eigen::Vector3f du = (p_u - p0).normalized();
+                    const Eigen::Vector3f db = (p_b - p0).normalized();
+                    const float angle_ub = std::acos(std::clamp(du.dot(db), -1.0f, 1.0f)) * kRadToDeg;
+                    bend_deg = std::max(bend_deg, 180.0f - angle_ub);
+                }
+
+                const float g_l = grad_l[idx];
+                const float w_col = 5.0f + 25.0f / (1.0f + std::exp(-10.0f * (g_l - color_grad_mid) / 40.0f));
+                const float w_flat = 1.0f / (1.0f + std::exp(10.0f * (bend_deg - w_col) / 30.0f));
+                const float w_edge_stop = 1.0f / (1.0f + std::exp(10.0f * (g_l - 2.0f * color_grad_mid) / 40.0f));
+                const float drift_norm = std::abs(z_init - z_c) / delta;
+                const float w_anchor =
+                    1.0f - 1.0f / (1.0f + std::exp(10.0f * (drift_norm - max_drift_px_size) / 6.0f));
+
+                const float dz_anchor = z_init - z_c;
+                z_next[idx] = std::max(
+                    1e-4f,
+                    z_c + w_anchor * dz_anchor + (1.0f - w_anchor) * w_edge_stop * (1.0f - w_flat) * dz_smooth);
+            }
+        }
+        z_curr.swap(z_next);
+    }
+
+    std::copy(z_curr.begin(), z_curr.end(), out_depth);
+}
+
 void MetricDepthAligner::ApplyScaleShiftAndMaskEdges(
     const float* pred_disparity,
     int width,
@@ -982,22 +1123,53 @@ ScaleShiftResult MetricDepthAligner::AlignDisparityToMetricDepth(
         return res;
     }
 
-    ApplyScaleShiftAndMaskEdges(
-        pred_disparity,
-        width,
-        height,
-        res.scale,
-        res.shift,
-        out_metric_depth,
-        guide_rgb,
-        max_recovered_depth_m_,
-        res.tilt_u,
-        res.tilt_v,
-        config_.max_silhouette_gradient_m_per_px,
-        config_.bilateral_radius,
-        config_.bilateral_sigma_spatial_px,
-        config_.bilateral_sigma_color,
-        config_.bilateral_sigma_depth_m);
+    if (config_.refinement_mode == DepthRefinementMode::kJointBilateral) {
+        ApplyScaleShiftAndMaskEdges(
+            pred_disparity,
+            width,
+            height,
+            res.scale,
+            res.shift,
+            out_metric_depth,
+            guide_rgb,
+            max_recovered_depth_m_,
+            res.tilt_u,
+            res.tilt_v,
+            config_.max_silhouette_gradient_m_per_px,
+            config_.bilateral_radius,
+            config_.bilateral_sigma_spatial_px,
+            config_.bilateral_sigma_color,
+            config_.bilateral_sigma_depth_m);
+    } else {
+        ApplyScaleShiftAndMaskEdges(
+            pred_disparity,
+            width,
+            height,
+            res.scale,
+            res.shift,
+            out_metric_depth,
+            guide_rgb,
+            max_recovered_depth_m_,
+            res.tilt_u,
+            res.tilt_v,
+            config_.max_silhouette_gradient_m_per_px,
+            /*bilateral_radius=*/0,
+            config_.bilateral_sigma_spatial_px,
+            config_.bilateral_sigma_color,
+            config_.bilateral_sigma_depth_m);
+        if (config_.refinement_mode == DepthRefinementMode::kSurfaceBend) {
+            ApplySurfaceBendRegularization(
+                out_metric_depth,
+                guide_rgb,
+                width,
+                height,
+                scaled_K,
+                out_metric_depth,
+                config_.surface_bend_iterations,
+                config_.surface_bend_color_grad_mid,
+                config_.surface_bend_max_drift_px_size);
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lock(ref_mutex_);
