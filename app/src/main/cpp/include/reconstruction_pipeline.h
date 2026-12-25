@@ -39,6 +39,8 @@ struct ScanProgress {
     float trans_y = 0.0f;
     float trans_z = 0.0f;
     float trans_distance = 0.0f;
+    int live_arcore_points = 0;
+    int live_sift_points = 0;
 };
 
 /**

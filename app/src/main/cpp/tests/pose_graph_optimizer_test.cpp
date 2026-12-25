@@ -674,5 +674,91 @@ TEST(PoseGraphOptimizerTest, GetLatestSiftPointsTransformsToWorldAndRespectsCap)
     EXPECT_TRUE(opt.GetLatestSiftPoints().empty());
 }
 
+TEST(PoseGraphOptimizerTest, EstimateSiftMetricAnchorsTriangulatesFromBootstrapAndMatchesPureRotation) {
+    constexpr int kW = 240;
+    constexpr int kH = 180;
+    const Intrinsics K{220.0f, 220.0f, 120.0f, 90.0f, kW, kH};
+
+    // Synthetic aperiodic multi-scale textured plane at world z = 1.0 m
+    auto render_plane_view = [&](const Eigen::Matrix4f& T_wc) -> std::vector<uint8_t> {
+        std::vector<uint8_t> rgb(static_cast<size_t>(kW * kH * 3), 20);
+        const Eigen::Matrix3f R_wc = T_wc.block<3, 3>(0, 0);
+        const Eigen::Vector3f t_wc = T_wc.block<3, 1>(0, 3);
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                const Eigen::Vector3f ray_c(
+                    (static_cast<float>(x) - K.cx) / K.fx,
+                    (static_cast<float>(y) - K.cy) / K.fy,
+                    1.0f);
+                const Eigen::Vector3f ray_w = R_wc * ray_c;
+                if (ray_w.z() <= 1e-4f) continue;
+                const float s = (1.0f - t_wc.z()) / ray_w.z();
+                if (s <= 0.0f) continue;
+                const float wx = t_wc.x() + s * ray_w.x();
+                const float wy = t_wc.y() + s * ray_w.y();
+                const float v1 = std::sin(wx * 47.0f + 0.3f * wy * wy) * std::cos(wy * 53.0f - 0.5f * wx);
+                const float v2 = std::sin(wx * 113.0f + wy * 79.0f) * std::cos(wx * 31.0f - wy * 97.0f);
+                const float v3 = std::sin((wx + 0.7f) * (wy - 0.4f) * 190.0f);
+                const int iv = std::clamp(static_cast<int>(128.0f + 60.0f * v1 + 45.0f * v2 + 25.0f * v3), 0, 255);
+                const uint8_t val = static_cast<uint8_t>(iv);
+                const size_t idx = static_cast<size_t>((y * kW + x) * 3);
+                rgb[idx + 0] = val;
+                rgb[idx + 1] = val;
+                rgb[idx + 2] = val;
+            }
+        }
+        return rgb;
+    };
+
+    PoseGraphOptimizer opt;
+    const Eigen::Matrix4f T0 = Eigen::Matrix4f::Identity();
+    Eigen::Matrix4f T1 = Eigen::Matrix4f::Identity();
+    T1(0, 3) = 0.12f;  // 12 cm lateral translation baseline
+
+    const auto rgb0 = render_plane_view(T0);
+    const auto rgb1 = render_plane_view(T1);
+
+    std::vector<SiftKeypoint> kps0;
+    PoseGraphOptimizer::ExtractSiftKeypoints2D(rgb0.data(), kW, kH, kps0);
+    ASSERT_GE(kps0.size(), 20u);
+    opt.AddBootstrapSiftFrame(0, T0, K, kps0);
+
+    const SiftAlignmentAnchors anchors1 =
+        opt.EstimateSiftMetricAnchors(rgb1.data(), kW, kH, K, T1, 0.10f, 3.0f);
+    ASSERT_GE(anchors1.triangulated_world_pts.size(), 12u);
+
+    std::vector<float> z_vals;
+    z_vals.reserve(anchors1.triangulated_world_pts.size());
+    for (const auto& pt : anchors1.triangulated_world_pts) {
+        z_vals.push_back(pt.z());
+    }
+    std::nth_element(z_vals.begin(), z_vals.begin() + z_vals.size() / 2, z_vals.end());
+    EXPECT_NEAR(z_vals[z_vals.size() / 2], 1.0f, 0.05f);
+
+    // Verify pure rotation uses matched 3D landmarks when no high-parallax frame is present
+    PoseGraphOptimizer opt_rot;
+    MetricKeyframe kf1;
+    kf1.frame_id = 1;
+    kf1.timestamp_ns = 2000000;
+    kf1.T_wc = T1;
+    kf1.depth_intrinsics = K;
+    kf1.rgb_aligned = rgb1;
+    kf1.metric_depth_m.assign(static_cast<size_t>(kW * kH), 1.0f);
+    kf1.alignment_confidence = 1.0f;
+    opt_rot.AddMetricKeyframe(kf1, {}, 1.0f, 0.0f, anchors1.triangulated_world_pts.size(), &anchors1.extracted_2d_keypoints);
+
+    const auto recent_pts = opt_rot.GetRecentSiftPoints(512, 4);
+    EXPECT_FALSE(recent_pts.empty());
+
+    Eigen::Matrix4f T2 = T1;
+    T2.block<3, 3>(0, 0) =
+        Eigen::AngleAxisf(8.0f * 3.14159265f / 180.0f, Eigen::Vector3f::UnitY()).toRotationMatrix();
+    const auto rgb2 = render_plane_view(T2);
+    const SiftAlignmentAnchors anchors2 =
+        opt_rot.EstimateSiftMetricAnchors(rgb2.data(), kW, kH, K, T2, 0.10f, 3.0f);
+    EXPECT_TRUE(anchors2.triangulated_world_pts.empty());
+    EXPECT_GE(anchors2.matched_landmark_world_pts.size(), 12u);
+}
+
 }  // namespace
 }  // namespace pocketscan

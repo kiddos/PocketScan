@@ -298,6 +298,8 @@ class ScanOverlayRenderer(
                 sparsePointsBuffer.position(0)
             }
             currentSparsePointCount = pts.size / 4
+        } else {
+            currentSparsePointCount = 0
         }
 
         if (currentSparsePointCount <= 0) return

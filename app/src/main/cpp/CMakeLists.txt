@@ -236,6 +236,7 @@ if(POCKETSCAN_BUILD_TESTS)
     )
     target_link_libraries(pocketscan_step1_tests
         PRIVATE
+        vlfeat_sift
         GTest::gtest_main
     )
     if(ANDROID)
@@ -267,6 +268,7 @@ if(POCKETSCAN_BUILD_TESTS)
     )
     target_link_libraries(pocketscan_step2_3_tests
         PRIVATE
+        vlfeat_sift
         GTest::gtest_main
     )
     if(ANDROID)
@@ -301,6 +303,7 @@ if(POCKETSCAN_BUILD_TESTS)
     )
     target_link_libraries(pocketscan_depth_benchmark_tests
         PRIVATE
+        vlfeat_sift
         GTest::gtest_main
     )
     if(ANDROID)

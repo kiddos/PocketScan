@@ -55,11 +55,17 @@ struct MockArFrameInput {
     Eigen::Matrix4f T_wa_gl = Eigen::Matrix4f::Identity();
 };
 
+struct LiveSift2dStats {
+    int keypoint_count = 0;
+    int occupied_grid_cells = 0;
+};
+
 /**
  * Runtime-tunable parameters for `ArCoreTracker`'s 3-stage keyframe gatekeeper.
  */
 struct KeyframeGatekeeperConfig {
     int min_valid_feature_points = 25;
+    int live_min_valid_feature_points = 12;
     float min_point_confidence = 0.2f;
     float max_angular_velocity_rad_per_sec = 1.2f;
     float min_translation_delta_m = 0.05f;
@@ -70,6 +76,15 @@ struct KeyframeGatekeeperConfig {
     float motion_blur_sharpness_ratio = 0.38f;
     float motion_blur_linear_velocity_mps = 0.08f;
     float motion_blur_angular_velocity_rad_ps = 0.35f;
+    bool enable_sift_gatekeeper = true;
+    float min_auxiliary_point_confidence = 0.15f;
+    float max_auxiliary_point_depth_m = 4.50f;
+    int sift_2d_max_dim = 240;
+    int min_sift_2d_keypoints_with_3d = 20;
+    int min_sift_2d_grid_cells_with_3d = 3;
+    int min_sift_2d_bootstrap_keypoints = 40;
+    int min_sift_2d_bootstrap_grid_cells = 5;
+    int64_t live_sift_probe_interval_ns = 120'000'000LL;
 };
 
 /**
@@ -223,6 +238,30 @@ public:
         int y_row_stride);
 
     /**
+     * Fast detection-only VLFeat SIFT on downsampled Y luminance plane (no descriptors)
+     * plus 4x4 spatial-grid cell occupancy count.
+     */
+    static LiveSift2dStats DetectSift2dFromLuminance(
+        const uint8_t* y_ptr,
+        int width,
+        int height,
+        int y_row_stride,
+        int max_dim = 240);
+
+    /**
+     * Stores auxiliary 3D world landmarks (e.g. recent 3D SIFT keypoints) used as a
+     * visibility fallback when per-frame ARCore ArPointCloud is sparse.
+     */
+    void SetAuxiliaryWorldPoints(std::vector<Eigen::Vector4f> world_pts);
+
+    /**
+     * Counts auxiliary 3D world landmarks visible in the current camera frustum.
+     */
+    int CountVisibleAuxiliaryPoints(
+        const Eigen::Matrix4f& T_wc_cv,
+        const Intrinsics& intrinsics) const;
+
+    /**
      * Full 3-stage keyframe gatekeeper evaluation (Gate 1 + Gate 2 + Gate 3).
      * Also updates frame-to-frame angular/linear velocity and adaptive visual
      * sharpness blur gate state when `frame_sharpness >= 0.0f`.
@@ -233,7 +272,9 @@ public:
         int64_t timestamp_ns,
         const std::vector<Eigen::Vector4f>& world_pts,
         int min_valid_points = kMinValidFeaturePoints,
-        float frame_sharpness = -1.0f);
+        float frame_sharpness = -1.0f,
+        int visible_sift_3d_points = 0,
+        LiveSift2dStats live_sift_2d = {});
 
     /**
      * Copies the 8-float transformed camera texture UV coordinates corresponding
@@ -281,6 +322,9 @@ public:
     ArTrackingState GetTrackingState() const noexcept { return last_tracking_state_; }
     uint64_t GetAcceptedKeyframeCount() const noexcept { return accepted_keyframe_count_; }
     int GetLastValidFeaturePoints() const noexcept { return last_valid_feature_points_; }
+    int GetLastVisibleSift3dPoints() const noexcept;
+    int GetLastDetectedSift2dPoints() const noexcept;
+    int GetLastLiveSiftPoints() const noexcept;
     int GetLastPointCloudPointCount() const noexcept { return last_point_cloud_point_count_; }
     float GetLastAngularVelocityRadPerSec() const noexcept { return last_angular_velocity_rad_s_; }
     float GetLastLinearVelocityMetersPerSec() const noexcept { return last_linear_velocity_m_s_; }
@@ -348,11 +392,17 @@ private:
     Eigen::Vector3f initial_camera_pos_{0.0f, 0.0f, 0.0f};
 
     std::vector<Eigen::Vector4f> latest_point_cloud_;
+    std::vector<Eigen::Vector4f> auxiliary_world_pts_;
     bool has_camera_vp_matrix_ = false;
     Eigen::Matrix4f camera_vp_matrix_ = Eigen::Matrix4f::Identity();
 
     ArTrackingState last_tracking_state_ = AR_TRACKING_STATE_PAUSED;
     int last_valid_feature_points_ = 0;
+    int last_visible_sift_3d_points_ = 0;
+    int last_detected_sift_2d_points_ = 0;
+    int64_t last_detected_sift_2d_ts_ns_ = 0;
+    int64_t last_sift_probe_ts_ns_ = 0;
+    int64_t last_frame_ts_ns_ = 0;
     int last_point_cloud_point_count_ = 0;
 
     // Display-transformed camera texture UV coordinates [u0,v0, u1,v1, u2,v2, u3,v3]

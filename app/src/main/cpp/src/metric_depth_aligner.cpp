@@ -1452,7 +1452,8 @@ ScaleShiftResult MetricDepthAligner::AlignDisparityToMetricDepth(
     const uint8_t* raw_depth_conf,
     int raw_depth_w,
     int raw_depth_h,
-    float max_valid_depth_m) {
+    float max_valid_depth_m,
+    const std::vector<Eigen::Vector4f>* fallback_world_points) {
     if (pred_disparity == nullptr || out_metric_depth == nullptr || width <= 0 || height <= 0) {
         return {1.0f, 0.0f, false, 0};
     }
@@ -1472,10 +1473,31 @@ ScaleShiftResult MetricDepthAligner::AlignDisparityToMetricDepth(
         config_.raw_depth_grid_stride);
     const size_t arcore_corr_count = corrs.size();
 
+    if (corrs.size() < config_.min_correspondences &&
+        fallback_world_points != nullptr &&
+        !fallback_world_points->empty()) {
+        std::vector<Correspondence> fb_corrs = BuildCorrespondences(
+            pred_disparity,
+            width,
+            height,
+            scaled_K,
+            T_wc,
+            *fallback_world_points,
+            nullptr,
+            nullptr,
+            0,
+            0,
+            max_valid_depth_m_);
+        corrs.insert(
+            corrs.end(),
+            std::make_move_iterator(fb_corrs.begin()),
+            std::make_move_iterator(fb_corrs.end()));
+    }
+
     // Only propagate dense metric depth from the previous keyframe as a fallback when
-    // ARCore provides fewer than min_correspondences real anchors; chaining prev-KF
-    // fits on top of dense real anchors causes errors-in-variables slope collapse.
-    if (arcore_corr_count < config_.min_correspondences) {
+    // primary + fallback landmarks still provide fewer than min_correspondences anchors;
+    // chaining prev-KF fits on top of dense real anchors causes errors-in-variables slope collapse.
+    if (corrs.size() < config_.min_correspondences) {
         std::lock_guard<std::mutex> lock(ref_mutex_);
         if (has_ref_keyframe_ &&
             ref_K_.width > 2 && ref_K_.height > 2 &&
@@ -1640,7 +1662,9 @@ ScaleShiftResult MetricDepthAligner::AlignKeyframePacket(
     const uint8_t* resized_rgb,
     int depth_w,
     int depth_h,
-    MetricKeyframe& out_metric_keyframe) {
+    MetricKeyframe& out_metric_keyframe,
+    const std::vector<Eigen::Vector4f>* extra_geometric_world_pts,
+    const std::vector<Eigen::Vector4f>* fallback_world_pts) {
     out_metric_keyframe.frame_id = packet.frame_id;
     out_metric_keyframe.timestamp_ns = packet.timestamp_ns;
     out_metric_keyframe.T_wc = packet.T_wc;
@@ -1659,19 +1683,34 @@ ScaleShiftResult MetricDepthAligner::AlignKeyframePacket(
     const uint8_t* raw_conf_ptr =
         packet.raw_depth_conf.empty() ? nullptr : packet.raw_depth_conf.data();
 
+    std::vector<Eigen::Vector4f> combined_world_pts;
+    const std::vector<Eigen::Vector4f>* primary_world_pts = &packet.world_pts;
+    if (extra_geometric_world_pts != nullptr && !extra_geometric_world_pts->empty()) {
+        combined_world_pts.reserve(packet.world_pts.size() + extra_geometric_world_pts->size());
+        combined_world_pts.insert(
+            combined_world_pts.end(), packet.world_pts.begin(), packet.world_pts.end());
+        combined_world_pts.insert(
+            combined_world_pts.end(),
+            extra_geometric_world_pts->begin(),
+            extra_geometric_world_pts->end());
+        primary_world_pts = &combined_world_pts;
+    }
+
     const ScaleShiftResult res = AlignDisparityToMetricDepth(
         pred_disparity,
         depth_w,
         depth_h,
         out_metric_keyframe.depth_intrinsics,
         packet.T_wc,
-        packet.world_pts,
+        *primary_world_pts,
         out_metric_keyframe.metric_depth_m.data(),
         resized_rgb,
         raw_mm_ptr,
         raw_conf_ptr,
         packet.raw_depth_w,
-        packet.raw_depth_h);
+        packet.raw_depth_h,
+        kMaxValidDepthM,
+        fallback_world_pts);
     float err = res.fit_med_rel_err;
     if (res.has_nonlinear_warp && res.num_correspondences > 20) {
         const float dof_scale = std::sqrt(

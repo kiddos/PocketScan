@@ -718,8 +718,9 @@ class ArScanFragment : Fragment() {
         )
         binding.tvSparsePoints.text = String.format(
             Locale.US,
-            "Points: %d",
-            progress.matchedSparsePoints
+            "AR: %d | SIFT: %d",
+            progress.liveArcorePoints,
+            progress.liveSiftPoints
         )
         binding.tvCameraPos.text = String.format(
             Locale.US,
@@ -765,8 +766,10 @@ class ArScanFragment : Fragment() {
                 "Ready — Move camera slowly, then tap Start Scan" to "#FBBF24"
             }
             progress.trackingState == ScanProgress.TRACKING_STATE_TRACKING &&
+                progress.liveArcorePoints < 4 &&
+                progress.liveSiftPoints < 20 &&
                 progress.matchedSparsePoints in 1..3 -> {
-                "Scanning — Low Texture (< 4 pts), aim at textured surfaces" to "#FBBF24"
+                "Scanning — Low Texture (< 4 AR / < 20 SIFT), aim at textured surfaces" to "#FBBF24"
             }
             progress.trackingState == ScanProgress.TRACKING_STATE_TRACKING -> {
                 val msg = if (isHardwareArSessionActive) {

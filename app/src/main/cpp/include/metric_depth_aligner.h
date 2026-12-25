@@ -324,7 +324,8 @@ public:
         const uint8_t* raw_depth_conf = nullptr,
         int raw_depth_w = 0,
         int raw_depth_h = 0,
-        float max_valid_depth_m = kMaxValidDepthM);
+        float max_valid_depth_m = kMaxValidDepthM,
+        const std::vector<Eigen::Vector4f>* fallback_world_points = nullptr);
 
     /**
      * Aligns a KeyframePacket + predicted disparity map into a complete
@@ -336,7 +337,9 @@ public:
         const uint8_t* resized_rgb,
         int depth_w,
         int depth_h,
-        MetricKeyframe& out_metric_keyframe);
+        MetricKeyframe& out_metric_keyframe,
+        const std::vector<Eigen::Vector4f>* extra_geometric_world_pts = nullptr,
+        const std::vector<Eigen::Vector4f>* fallback_world_pts = nullptr);
 
     bool HasPrior() const noexcept { return has_prior_; }
     float GetLastScale() const noexcept { return prev_s_; }

@@ -66,6 +66,8 @@ struct MockCreatedObject : public _jobject {
     float trans_y = 0.0f;
     float trans_z = 0.0f;
     float trans_distance = 0.0f;
+    int live_arcore_points = 0;
+    int live_sift_points = 0;
 
     bool success = false;
     int vertex_count = 0;
@@ -117,7 +119,7 @@ jmethodID MockGetMethodID(
     const std::string method_sig(sig);
     if (clazz == &g_mock_jni->scan_progress_cls &&
         method_name == "<init>" &&
-        method_sig == "(IFFIIFFFFFFF)V") {
+        method_sig == "(IFFIIFFFFFFFII)V") {
         return reinterpret_cast<jmethodID>(g_mock_jni->scan_progress_ctor_token);
     }
     if (clazz == &g_mock_jni->mesh_summary_cls &&
@@ -152,6 +154,8 @@ jobject MockNewObjectV(
         obj->trans_y = static_cast<float>(va_arg(args, double));
         obj->trans_z = static_cast<float>(va_arg(args, double));
         obj->trans_distance = static_cast<float>(va_arg(args, double));
+        obj->live_arcore_points = va_arg(args, jint);
+        obj->live_sift_points = va_arg(args, jint);
     } else if (clazz == &g_mock_jni->mesh_summary_cls &&
                ctor_id == g_mock_jni->mesh_summary_ctor_token) {
         obj->kind = MockObjectKind::kMeshExportSummary;

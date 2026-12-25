@@ -54,6 +54,8 @@ struct MockCreatedObject : public _jobject {
     float trans_y = 0.0f;
     float trans_z = 0.0f;
     float trans_distance = 0.0f;
+    int live_arcore_points = 0;
+    int live_sift_points = 0;
 
     // MeshExportSummary fields
     bool success = false;
@@ -139,7 +141,7 @@ jmethodID MockGetMethodID(
     const std::string method_sig(sig);
     if (clazz == &g_mock_jni->scan_progress_cls &&
         method_name == "<init>" &&
-        method_sig == "(IFFIIFFFFFFF)V") {
+        method_sig == "(IFFIIFFFFFFFII)V") {
         return reinterpret_cast<jmethodID>(g_mock_jni->scan_progress_ctor_token);
     }
     if (clazz == &g_mock_jni->mesh_summary_cls &&
@@ -179,6 +181,8 @@ jobject MockNewObjectV(
         obj->trans_y = static_cast<float>(va_arg(args, double));
         obj->trans_z = static_cast<float>(va_arg(args, double));
         obj->trans_distance = static_cast<float>(va_arg(args, double));
+        obj->live_arcore_points = va_arg(args, jint);
+        obj->live_sift_points = va_arg(args, jint);
     } else if (clazz == &g_mock_jni->mesh_summary_cls &&
                ctor_id == g_mock_jni->mesh_summary_ctor_token) {
         obj->kind = MockObjectKind::kMeshExportSummary;
@@ -753,6 +757,85 @@ TEST(Phase5_2PipelineAndJniTest, TableSceneFullPipelineAndJniBridgeExportToTestR
 
     Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
         env, nullptr, handle);
+}
+
+TEST(Phase5_2PipelineAndJniTest, ZeroArCoreScanBootstrapsAndReconstructsUsingSift) {
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(models_dir.empty());
+    const std::string model_path =
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
+
+    ReconstructionPipeline pipeline;
+    PipelineConfig cfg;
+    cfg.model_asset_path = model_path;
+    cfg.cache_dir = "/tmp/pocketscan_cache";
+    cfg.voxel_size_meters = 0.005f;
+    cfg.sdf_trunc_meters = 0.020f;
+    cfg.target_depth_width = 240;
+    cfg.target_depth_height = 180;
+    ASSERT_TRUE(pipeline.Init(cfg));
+    pipeline.SetRoiBoundingBox(-2.0f, -2.0f, -2.0f, 2.0f, 2.0f, 2.0f);
+
+    constexpr int kW = 240;
+    constexpr int kH = 180;
+    const Intrinsics K{220.0f, 220.0f, 120.0f, 90.0f, kW, kH};
+
+    // Render a textured plane at world z = 1.0 m into YUV420 frames with ZERO ARCore world_pts
+    auto make_zero_arcore_frame = [&](uint64_t id, int64_t ts_ns, float tx,
+                                      std::vector<uint8_t>& y_buf,
+                                      std::vector<uint8_t>& u_buf,
+                                      std::vector<uint8_t>& v_buf) {
+        y_buf.assign(static_cast<size_t>(kW * kH), 20);
+        u_buf.assign(static_cast<size_t>((kW / 2) * (kH / 2)), 128);
+        v_buf.assign(static_cast<size_t>((kW / 2) * (kH / 2)), 128);
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                const Eigen::Vector3f ray_c(
+                    (static_cast<float>(x) - K.cx) / K.fx,
+                    (static_cast<float>(y) - K.cy) / K.fy,
+                    1.0f);
+                const float s = 1.0f / ray_c.z();
+                const float wx = tx + s * ray_c.x();
+                const float wy = s * ray_c.y();
+                const float v1 = std::sin(wx * 47.0f + 0.3f * wy * wy) * std::cos(wy * 53.0f - 0.5f * wx);
+                const float v2 = std::sin(wx * 113.0f + wy * 79.0f) * std::cos(wx * 31.0f - wy * 97.0f);
+                const float v3 = std::sin((wx + 0.7f) * (wy - 0.4f) * 190.0f);
+                const int iv = std::clamp(static_cast<int>(128.0f + 60.0f * v1 + 45.0f * v2 + 25.0f * v3), 0, 255);
+                y_buf[static_cast<size_t>(y * kW + x)] = static_cast<uint8_t>(iv);
+            }
+        }
+        MockArFrameInput f;
+        f.frame_id = id;
+        f.timestamp_ns = ts_ns;
+        f.tracking_state = AR_TRACKING_STATE_TRACKING;
+        f.T_wc_gl = Eigen::Matrix4f::Identity();
+        f.T_wc_gl(0, 3) = tx;
+        f.cpu_intrinsics = K;
+        f.y_ptr = y_buf.data();
+        f.u_ptr = u_buf.data();
+        f.v_ptr = v_buf.data();
+        f.y_row_stride = kW;
+        f.uv_row_stride = kW / 2;
+        f.uv_pixel_stride = 1;
+        return f;
+    };
+
+    std::vector<uint8_t> y, u, v;
+    for (int i = 0; i < 4; ++i) {
+        const auto frame = make_zero_arcore_frame(
+            static_cast<uint64_t>(i),
+            1'000'000'000LL + static_cast<int64_t>(i) * 300'000'000LL,
+            0.08f * static_cast<float>(i),
+            y, u, v);
+        pipeline.ProcessMockFrame(frame);
+        ASSERT_TRUE(pipeline.FlushInFlightQueues(10000));
+    }
+
+    const ScanProgress progress = pipeline.GetScanProgress();
+    EXPECT_EQ(progress.live_arcore_points, 0);
+    EXPECT_GT(progress.live_sift_points, 0);
+    EXPECT_GE(pipeline.GetKeyframeCount(), 2);
+    pipeline.Shutdown();
 }
 
 }  // namespace

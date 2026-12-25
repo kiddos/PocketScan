@@ -215,6 +215,7 @@ void PoseGraphOptimizer::Reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     nodes_.clear();
     edges_.clear();
+    bootstrap_sift_frames_.clear();
     loop_closure_count_ = 0;
     last_local_ba_node_count_ = 0;
     has_refined_edges_ = false;
@@ -610,7 +611,8 @@ size_t PoseGraphOptimizer::AddMetricKeyframe(
     const std::vector<Eigen::Vector4f>& world_pts_4d,
     float depth_scale,
     float depth_shift,
-    size_t arcore_anchor_count) {
+    size_t arcore_anchor_count,
+    const std::vector<SiftKeypoint>* precomputed_2d_sift) {
     std::vector<Eigen::Vector3f> landmarks;
     if (!world_pts_4d.empty()) {
         landmarks.reserve(world_pts_4d.size());
@@ -644,7 +646,7 @@ size_t PoseGraphOptimizer::AddMetricKeyframe(
         }
     }
 
-    OrganizedSurfaceCloud cloud = BuildOrganizedSurfaceCloud(keyframe);
+    OrganizedSurfaceCloud cloud = BuildOrganizedSurfaceCloud(keyframe, 80, precomputed_2d_sift);
     const size_t idx = AddKeyframeImpl(
         keyframe.frame_id,
         keyframe.timestamp_ns,
@@ -1392,6 +1394,70 @@ bool PoseGraphOptimizer::HasRefinedEdges() const {
 
 namespace {
 
+void PopulateSiftKeypointDepths(
+    const MetricKeyframe& keyframe,
+    std::vector<SiftKeypoint>& keypoints) {
+    const int w = keyframe.depth_intrinsics.width;
+    const int h = keyframe.depth_intrinsics.height;
+    if (w < 16 || h < 16 ||
+        keyframe.depth_intrinsics.fx <= 0.0f ||
+        keyframe.depth_intrinsics.fy <= 0.0f ||
+        keyframe.metric_depth_m.size() != static_cast<size_t>(w) * static_cast<size_t>(h)) {
+        return;
+    }
+
+    for (auto& skp : keypoints) {
+        const int ui = std::clamp(static_cast<int>(std::lround(skp.u)), 0, w - 1);
+        const int vi = std::clamp(static_cast<int>(std::lround(skp.v)), 0, h - 1);
+
+        float z = keyframe.metric_depth_m[static_cast<size_t>(vi * w + ui)];
+        if (z < PoseGraphOptimizer::kMinIcpDepthM || z > PoseGraphOptimizer::kMaxValidDepthM || !std::isfinite(z)) {
+            z = 0.0f;
+            for (int dy = -1; dy <= 1 && z == 0.0f; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int nx = std::clamp(ui + dx, 0, w - 1);
+                    const int ny = std::clamp(vi + dy, 0, h - 1);
+                    const float cand = keyframe.metric_depth_m[static_cast<size_t>(ny * w + nx)];
+                    if (cand >= PoseGraphOptimizer::kMinIcpDepthM &&
+                        cand <= PoseGraphOptimizer::kMaxValidDepthM &&
+                        std::isfinite(cand)) {
+                        z = cand;
+                        break;
+                    }
+                }
+            }
+        }
+
+        skp.depth_weight = 0.0f;
+        skp.point_c = Eigen::Vector3f::Zero();
+        if (z >= PoseGraphOptimizer::kMinIcpDepthM &&
+            z <= PoseGraphOptimizer::kMaxValidDepthM &&
+            std::isfinite(z)) {
+            skp.point_c = Eigen::Vector3f(
+                (skp.u - keyframe.depth_intrinsics.cx) * z / keyframe.depth_intrinsics.fx,
+                (skp.v - keyframe.depth_intrinsics.cy) * z / keyframe.depth_intrinsics.fy,
+                z);
+            const int xl = std::max(0, ui - 1);
+            const int xr = std::min(w - 1, ui + 1);
+            const int yu = std::max(0, vi - 1);
+            const int yd = std::min(h - 1, vi + 1);
+            auto sample_or_z = [&](int px, int py) -> float {
+                const float cand = keyframe.metric_depth_m[static_cast<size_t>(py * w + px)];
+                return (cand >= PoseGraphOptimizer::kMinIcpDepthM &&
+                        cand <= PoseGraphOptimizer::kMaxValidDepthM &&
+                        std::isfinite(cand))
+                    ? cand
+                    : z;
+            };
+            const float gx = 0.5f * (sample_or_z(xr, vi) - sample_or_z(xl, vi));
+            const float gy = 0.5f * (sample_or_z(ui, yd) - sample_or_z(ui, yu));
+            const float rel_grad = std::hypot(gx, gy) / std::max(z, 1e-3f);
+            const float ratio = rel_grad / 0.08f;
+            skp.depth_weight = 1.0f / (1.0f + ratio * ratio);
+        }
+    }
+}
+
 void ExtractSiftFeatures(
     const MetricKeyframe& keyframe,
     Intrinsics& out_intrinsics,
@@ -1403,7 +1469,8 @@ void ExtractSiftFeatures(
 
 OrganizedSurfaceCloud PoseGraphOptimizer::BuildOrganizedSurfaceCloud(
     const MetricKeyframe& keyframe,
-    int max_dim) {
+    int max_dim,
+    const std::vector<SiftKeypoint>* precomputed_2d_sift) {
     OrganizedSurfaceCloud cloud;
     const int w = keyframe.depth_intrinsics.width;
     const int h = keyframe.depth_intrinsics.height;
@@ -1535,8 +1602,14 @@ OrganizedSurfaceCloud PoseGraphOptimizer::BuildOrganizedSurfaceCloud(
         }
     }
 
-    ExtractSiftFeatures(
-        keyframe, cloud.sift_intrinsics, cloud.sift_keypoints);
+    if (precomputed_2d_sift != nullptr) {
+        cloud.sift_intrinsics = keyframe.depth_intrinsics;
+        cloud.sift_keypoints = *precomputed_2d_sift;
+        PopulateSiftKeypointDepths(keyframe, cloud.sift_keypoints);
+    } else {
+        ExtractSiftFeatures(
+            keyframe, cloud.sift_intrinsics, cloud.sift_keypoints);
+    }
     return cloud;
 }
 
@@ -1760,47 +1833,42 @@ void AccumulatePlaneToPlaneGicpSystem(
     }
 }
 
-void ExtractSiftFeatures(
-    const MetricKeyframe& keyframe,
-    Intrinsics& out_intrinsics,
+}  // namespace
+
+void PoseGraphOptimizer::ExtractSiftKeypoints2D(
+    const uint8_t* rgb,
+    int width,
+    int height,
     std::vector<SiftKeypoint>& out_keypoints,
     int max_sift_dim,
     int max_keypoints) {
     out_keypoints.clear();
-    out_intrinsics = keyframe.depth_intrinsics;
-
-    const int w = keyframe.depth_intrinsics.width;
-    const int h = keyframe.depth_intrinsics.height;
-    if (w < 16 || h < 16 ||
-        keyframe.depth_intrinsics.fx <= 0.0f ||
-        keyframe.depth_intrinsics.fy <= 0.0f ||
-        keyframe.rgb_aligned.size() != static_cast<size_t>(w) * static_cast<size_t>(h) * 3u ||
-        keyframe.metric_depth_m.size() != static_cast<size_t>(w) * static_cast<size_t>(h)) {
+    if (rgb == nullptr || width < 16 || height < 16 || max_sift_dim < 16 || max_keypoints <= 0) {
         return;
     }
 
-    const int max_wh = std::max(w, h);
+    const int max_wh = std::max(width, height);
     const float ds_scale = (max_wh > max_sift_dim)
         ? (static_cast<float>(max_sift_dim) / static_cast<float>(max_wh))
         : 1.0f;
-    const int gw = std::max(16, static_cast<int>(std::lround(static_cast<float>(w) * ds_scale)));
-    const int gh = std::max(16, static_cast<int>(std::lround(static_cast<float>(h) * ds_scale)));
+    const int gw = std::max(16, static_cast<int>(std::lround(static_cast<float>(width) * ds_scale)));
+    const int gh = std::max(16, static_cast<int>(std::lround(static_cast<float>(height) * ds_scale)));
 
     std::vector<float> gray(static_cast<size_t>(gw) * static_cast<size_t>(gh));
-    const float sx = static_cast<float>(w) / static_cast<float>(gw);
-    const float sy = static_cast<float>(h) / static_cast<float>(gh);
+    const float sx = static_cast<float>(width) / static_cast<float>(gw);
+    const float sy = static_cast<float>(height) / static_cast<float>(gh);
     for (int gy = 0; gy < gh; ++gy) {
-        const float fy = std::clamp((static_cast<float>(gy) + 0.5f) * sy - 0.5f, 0.0f, static_cast<float>(h - 1));
+        const float fy = std::clamp((static_cast<float>(gy) + 0.5f) * sy - 0.5f, 0.0f, static_cast<float>(height - 1));
         const int y0 = static_cast<int>(std::floor(fy));
-        const int y1 = std::min(y0 + 1, h - 1);
+        const int y1 = std::min(y0 + 1, height - 1);
         const float wy = fy - static_cast<float>(y0);
         for (int gx = 0; gx < gw; ++gx) {
-            const float fx = std::clamp((static_cast<float>(gx) + 0.5f) * sx - 0.5f, 0.0f, static_cast<float>(w - 1));
+            const float fx = std::clamp((static_cast<float>(gx) + 0.5f) * sx - 0.5f, 0.0f, static_cast<float>(width - 1));
             const int x0 = static_cast<int>(std::floor(fx));
-            const int x1 = std::min(x0 + 1, w - 1);
+            const int x1 = std::min(x0 + 1, width - 1);
             const float wx = fx - static_cast<float>(x0);
             auto luma = [&](int px, int py) -> float {
-                const uint8_t* p = keyframe.rgb_aligned.data() + (static_cast<size_t>(py * w + px) * 3u);
+                const uint8_t* p = rgb + (static_cast<size_t>(py * width + px) * 3u);
                 return 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
             };
             const float top = (1.0f - wx) * luma(x0, y0) + wx * luma(x1, y0);
@@ -1819,8 +1887,8 @@ void ExtractSiftFeatures(
     std::vector<SiftKeypoint> candidates;
     candidates.reserve(600);
 
-    const float ux_scale = static_cast<float>(w) / static_cast<float>(gw);
-    const float vy_scale = static_cast<float>(h) / static_cast<float>(gh);
+    const float ux_scale = static_cast<float>(width) / static_cast<float>(gw);
+    const float vy_scale = static_cast<float>(height) / static_cast<float>(gh);
 
     int oct_status = vl_sift_process_first_octave(filt, gray.data());
     while (oct_status != VL_ERR_EOF) {
@@ -1851,60 +1919,11 @@ void ExtractSiftFeatures(
                 }
                 const double inv_l2 = (l2_sq > 1e-12) ? (1.0 / std::sqrt(l2_sq)) : 0.0;
 
-                const float u = kps[i].x * ux_scale;
-                const float v = kps[i].y * vy_scale;
-                const int ui = std::clamp(static_cast<int>(std::lround(u)), 0, w - 1);
-                const int vi = std::clamp(static_cast<int>(std::lround(v)), 0, h - 1);
-
-                float z = keyframe.metric_depth_m[static_cast<size_t>(vi * w + ui)];
-                if (z < PoseGraphOptimizer::kMinIcpDepthM || z > PoseGraphOptimizer::kMaxValidDepthM || !std::isfinite(z)) {
-                    z = 0.0f;
-                    for (int dy = -1; dy <= 1 && z == 0.0f; ++dy) {
-                        for (int dx = -1; dx <= 1; ++dx) {
-                            const int nx = std::clamp(ui + dx, 0, w - 1);
-                            const int ny = std::clamp(vi + dy, 0, h - 1);
-                            const float cand = keyframe.metric_depth_m[static_cast<size_t>(ny * w + nx)];
-                            if (cand >= PoseGraphOptimizer::kMinIcpDepthM &&
-                                cand <= PoseGraphOptimizer::kMaxValidDepthM &&
-                                std::isfinite(cand)) {
-                                z = cand;
-                                break;
-                            }
-                        }
-                    }
-                }
-
                 SiftKeypoint skp;
-                skp.u = u;
-                skp.v = v;
+                skp.u = kps[i].x * ux_scale;
+                skp.v = kps[i].y * vy_scale;
                 skp.scale = kps[i].sigma * ux_scale;
                 skp.depth_weight = 0.0f;
-                if (z >= PoseGraphOptimizer::kMinIcpDepthM &&
-                    z <= PoseGraphOptimizer::kMaxValidDepthM &&
-                    std::isfinite(z)) {
-                    skp.point_c = Eigen::Vector3f(
-                        (u - keyframe.depth_intrinsics.cx) * z / keyframe.depth_intrinsics.fx,
-                        (v - keyframe.depth_intrinsics.cy) * z / keyframe.depth_intrinsics.fy,
-                        z);
-                    // Depth-edge confidence weight: downweight keypoints near discontinuities
-                    const int xl = std::max(0, ui - 1);
-                    const int xr = std::min(w - 1, ui + 1);
-                    const int yu = std::max(0, vi - 1);
-                    const int yd = std::min(h - 1, vi + 1);
-                    auto sample_or_z = [&](int px, int py) -> float {
-                        const float cand = keyframe.metric_depth_m[static_cast<size_t>(py * w + px)];
-                        return (cand >= PoseGraphOptimizer::kMinIcpDepthM &&
-                                cand <= PoseGraphOptimizer::kMaxValidDepthM &&
-                                std::isfinite(cand))
-                            ? cand
-                            : z;
-                    };
-                    const float gx = 0.5f * (sample_or_z(xr, vi) - sample_or_z(xl, vi));
-                    const float gy = 0.5f * (sample_or_z(ui, yd) - sample_or_z(ui, yu));
-                    const float rel_grad = std::hypot(gx, gy) / std::max(z, 1e-3f);
-                    const float ratio = rel_grad / 0.08f;
-                    skp.depth_weight = 1.0f / (1.0f + ratio * ratio);
-                }
                 for (int d = 0; d < 128; ++d) {
                     const int q = static_cast<int>(std::lround(512.0 * root_vals[d] * inv_l2));
                     skp.desc[d] = static_cast<uint8_t>(std::clamp(q, 0, 255));
@@ -1923,8 +1942,8 @@ void ExtractSiftFeatures(
         constexpr int kCells = kGrid * kGrid;
         std::array<std::vector<SiftKeypoint>, kCells> buckets;
         for (const auto& kp : candidates) {
-            const int cx = std::clamp(static_cast<int>(kp.u * kGrid / std::max(1, w)), 0, kGrid - 1);
-            const int cy = std::clamp(static_cast<int>(kp.v * kGrid / std::max(1, h)), 0, kGrid - 1);
+            const int cx = std::clamp(static_cast<int>(kp.u * kGrid / std::max(1, width)), 0, kGrid - 1);
+            const int cy = std::clamp(static_cast<int>(kp.v * kGrid / std::max(1, height)), 0, kGrid - 1);
             buckets[static_cast<size_t>(cy * kGrid + cx)].push_back(kp);
         }
 
@@ -1963,6 +1982,37 @@ void ExtractSiftFeatures(
     } else {
         out_keypoints = std::move(candidates);
     }
+}
+
+namespace {
+
+void ExtractSiftFeatures(
+    const MetricKeyframe& keyframe,
+    Intrinsics& out_intrinsics,
+    std::vector<SiftKeypoint>& out_keypoints,
+    int max_sift_dim,
+    int max_keypoints) {
+    out_keypoints.clear();
+    out_intrinsics = keyframe.depth_intrinsics;
+
+    const int w = keyframe.depth_intrinsics.width;
+    const int h = keyframe.depth_intrinsics.height;
+    if (w < 16 || h < 16 ||
+        keyframe.depth_intrinsics.fx <= 0.0f ||
+        keyframe.depth_intrinsics.fy <= 0.0f ||
+        keyframe.rgb_aligned.size() != static_cast<size_t>(w) * static_cast<size_t>(h) * 3u ||
+        keyframe.metric_depth_m.size() != static_cast<size_t>(w) * static_cast<size_t>(h)) {
+        return;
+    }
+
+    PoseGraphOptimizer::ExtractSiftKeypoints2D(
+        keyframe.rgb_aligned.data(),
+        w,
+        h,
+        out_keypoints,
+        max_sift_dim,
+        max_keypoints);
+    PopulateSiftKeypointDepths(keyframe, out_keypoints);
 }
 
 std::vector<std::pair<size_t, size_t>> MatchSiftFeatures(
@@ -3006,6 +3056,310 @@ std::vector<Eigen::Vector4f> PoseGraphOptimizer::GetLatestSiftPoints(
         }
     }
     return out;
+}
+
+std::vector<Eigen::Vector4f> PoseGraphOptimizer::GetRecentSiftPoints(
+    size_t max_points,
+    size_t max_keyframes) const {
+    std::vector<Eigen::Vector4f> out;
+    if (max_points == 0 || max_keyframes == 0) {
+        return out;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (nodes_.empty()) {
+        return out;
+    }
+
+    out.reserve(max_points);
+    size_t kf_used = 0;
+    for (auto it = nodes_.rbegin(); it != nodes_.rend() && kf_used < max_keyframes && out.size() < max_points; ++it) {
+        const auto& node = *it;
+        if (node.icp_cloud.sift_keypoints.empty()) {
+            continue;
+        }
+        ++kf_used;
+        const Eigen::Matrix3f R_wc = node.T_wc.block<3, 3>(0, 0);
+        const Eigen::Vector3f t_wc = node.T_wc.block<3, 1>(0, 3);
+        for (const auto& kp : node.icp_cloud.sift_keypoints) {
+            if (kp.point_c.z() > 0.0f && kp.depth_weight > 0.0f && kp.point_c.allFinite()) {
+                const Eigen::Vector3f p_w = R_wc * kp.point_c + t_wc;
+                out.emplace_back(
+                    p_w.x(),
+                    p_w.y(),
+                    p_w.z(),
+                    std::clamp(kp.depth_weight, 0.0f, 1.0f));
+                if (out.size() >= max_points) {
+                    break;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+void PoseGraphOptimizer::AddBootstrapSiftFrame(
+    uint64_t frame_id,
+    const Eigen::Matrix4f& T_wc,
+    const Intrinsics& intrinsics,
+    std::vector<SiftKeypoint> keypoints_2d) {
+    if (keypoints_2d.empty() || intrinsics.fx <= 0.0f || intrinsics.fy <= 0.0f) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (bootstrap_sift_frames_.size() >= 4) {
+        bootstrap_sift_frames_.erase(bootstrap_sift_frames_.begin());
+    }
+    BootstrapSiftFrame bf;
+    bf.frame_id = frame_id;
+    bf.T_wc = OrthonormalizePose(T_wc);
+    bf.intrinsics = intrinsics;
+    bf.keypoints = std::move(keypoints_2d);
+    bootstrap_sift_frames_.push_back(std::move(bf));
+}
+
+SiftAlignmentAnchors PoseGraphOptimizer::EstimateSiftMetricAnchors(
+    const uint8_t* rgb,
+    int width,
+    int height,
+    const Intrinsics& scaled_K,
+    const Eigen::Matrix4f& T_wc_curr,
+    float min_depth_m,
+    float max_depth_m,
+    size_t target_triangulated_count) const {
+    SiftAlignmentAnchors result;
+    if (rgb == nullptr || width < 16 || height < 16 ||
+        scaled_K.fx <= 0.0f || scaled_K.fy <= 0.0f) {
+        return result;
+    }
+
+    ExtractSiftKeypoints2D(rgb, width, height, result.extracted_2d_keypoints);
+    if (result.extracted_2d_keypoints.size() < 4) {
+        return result;
+    }
+
+    struct RefSnapshot {
+        Eigen::Matrix4f T_wc = Eigen::Matrix4f::Identity();
+        Intrinsics intrinsics{};
+        std::vector<SiftKeypoint> keypoints;
+        bool is_aligned_node = false;
+        float baseline_m = 0.0f;
+    };
+
+    std::vector<RefSnapshot> refs;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const Eigen::Vector3f t_curr = T_wc_curr.block<3, 1>(0, 3);
+        const Eigen::Vector3f fwd_curr = T_wc_curr.block<3, 1>(0, 2).normalized();
+        constexpr float kMinCosAngle = 0.42261826f;  // cos(65 deg)
+
+        size_t node_count = 0;
+        for (auto it = nodes_.rbegin(); it != nodes_.rend() && node_count < 6; ++it) {
+            const auto& node = *it;
+            if (node.icp_cloud.sift_keypoints.empty() ||
+                node.icp_cloud.sift_intrinsics.fx <= 0.0f ||
+                node.icp_cloud.sift_intrinsics.fy <= 0.0f) {
+                continue;
+            }
+            const Eigen::Vector3f fwd_ref = node.T_wc.block<3, 1>(0, 2).normalized();
+            if (fwd_curr.dot(fwd_ref) < kMinCosAngle) {
+                continue;
+            }
+            RefSnapshot snap;
+            snap.T_wc = node.T_wc;
+            snap.intrinsics = node.icp_cloud.sift_intrinsics;
+            snap.keypoints = node.icp_cloud.sift_keypoints;
+            snap.is_aligned_node = true;
+            snap.baseline_m = (t_curr - node.T_wc.block<3, 1>(0, 3)).norm();
+            refs.push_back(std::move(snap));
+            ++node_count;
+        }
+        for (auto it = bootstrap_sift_frames_.rbegin(); it != bootstrap_sift_frames_.rend(); ++it) {
+            const Eigen::Vector3f fwd_ref = it->T_wc.block<3, 1>(0, 2).normalized();
+            if (fwd_curr.dot(fwd_ref) < kMinCosAngle) {
+                continue;
+            }
+            RefSnapshot snap;
+            snap.T_wc = it->T_wc;
+            snap.intrinsics = it->intrinsics;
+            snap.keypoints = it->keypoints;
+            snap.is_aligned_node = false;
+            snap.baseline_m = (t_curr - it->T_wc.block<3, 1>(0, 3)).norm();
+            refs.push_back(std::move(snap));
+        }
+    }
+
+    if (refs.empty()) {
+        return result;
+    }
+
+    // Prioritize frames with sufficient translation parallax (>= 3 cm, preferring ~0.15-0.35 m)
+    // before low-parallax aligned frames used for pure-rotation landmark matching.
+    std::sort(refs.begin(), refs.end(), [](const RefSnapshot& a, const RefSnapshot& b) {
+        const bool a_has_base = a.baseline_m >= 0.03f;
+        const bool b_has_base = b.baseline_m >= 0.03f;
+        if (a_has_base != b_has_base) {
+            return a_has_base;
+        }
+        if (a_has_base) {
+            return std::min(a.baseline_m, 0.35f) > std::min(b.baseline_m, 0.35f);
+        }
+        return a.is_aligned_node && !b.is_aligned_node;
+    });
+
+    const size_t n_curr = result.extracted_2d_keypoints.size();
+    struct TriangulatedObs {
+        bool valid = false;
+        Eigen::Vector3f p_w = Eigen::Vector3f::Zero();
+        float conf = 0.0f;
+        float score = 0.0f;
+    };
+    struct MatchedLandmarkObs {
+        bool valid = false;
+        Eigen::Vector3f p_w = Eigen::Vector3f::Zero();
+        float conf = 0.0f;
+        float reproj_err_px = std::numeric_limits<float>::infinity();
+    };
+
+    std::vector<TriangulatedObs> best_tri(n_curr);
+    std::vector<MatchedLandmarkObs> best_lm(n_curr);
+    size_t triangulated_count = 0;
+
+    const Eigen::Matrix3d R_wc_curr = T_wc_curr.block<3, 3>(0, 0).cast<double>();
+    const Eigen::Vector3d t_wc_curr = T_wc_curr.block<3, 1>(0, 3).cast<double>();
+    const Eigen::Matrix3d R_cw_curr = R_wc_curr.transpose();
+    const Eigen::Vector3d t_cw_curr = -R_cw_curr * t_wc_curr;
+
+    constexpr double kMinParallaxRad = 2.0 * 3.14159265358979323846 / 180.0;
+    constexpr double kMaxParallaxRad = 65.0 * 3.14159265358979323846 / 180.0;
+    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+
+    for (const auto& ref : refs) {
+        if (triangulated_count >= target_triangulated_count) {
+            break;
+        }
+        const auto matches = MatchSiftFeatures(ref.keypoints, result.extracted_2d_keypoints, 0.75f);
+        if (matches.empty()) {
+            continue;
+        }
+
+        const Eigen::Matrix3d R_wc_ref = ref.T_wc.block<3, 3>(0, 0).cast<double>();
+        const Eigen::Vector3d t_wc_ref = ref.T_wc.block<3, 1>(0, 3).cast<double>();
+        const Eigen::Matrix3d R_cw_ref = R_wc_ref.transpose();
+        const Eigen::Vector3d t_cw_ref = -R_cw_ref * t_wc_ref;
+
+        // T_rc = T_wc_ref^-1 * T_wc_curr
+        const Eigen::Matrix3d R_rc = R_cw_ref * R_wc_curr;
+        const Eigen::Vector3d t_rc = R_cw_ref * t_wc_curr + t_cw_ref;
+        const Eigen::Vector3d O_r_in_c = -R_rc.transpose() * t_rc;
+
+        for (const auto& m : matches) {
+            const SiftKeypoint& kp_r = ref.keypoints[m.first];
+            const SiftKeypoint& kp_c = result.extracted_2d_keypoints[m.second];
+
+            // 1. Two-view VIO midpoint triangulation
+            const Eigen::Vector3d d_r = Eigen::Vector3d(
+                (static_cast<double>(kp_r.u) - ref.intrinsics.cx) / ref.intrinsics.fx,
+                (static_cast<double>(kp_r.v) - ref.intrinsics.cy) / ref.intrinsics.fy,
+                1.0).normalized();
+            const Eigen::Vector3d d_c = Eigen::Vector3d(
+                (static_cast<double>(kp_c.u) - scaled_K.cx) / scaled_K.fx,
+                (static_cast<double>(kp_c.v) - scaled_K.cy) / scaled_K.fy,
+                1.0).normalized();
+
+            const Eigen::Vector3d d_r_in_c = R_rc.transpose() * d_r;
+            const double e = std::clamp(d_c.dot(d_r_in_c), -1.0, 1.0);
+            const double parallax_rad = std::acos(e);
+            const double det = 1.0 - e * e;
+
+            if (parallax_rad >= kMinParallaxRad &&
+                parallax_rad <= kMaxParallaxRad &&
+                det >= 1e-4) {
+                const double rhs0 = d_c.dot(O_r_in_c);
+                const double rhs1 = -d_r_in_c.dot(O_r_in_c);
+                const double s_c = (rhs0 + e * rhs1) / det;
+                const double s_r = (e * rhs0 + rhs1) / det;
+                if (s_c > static_cast<double>(min_depth_m) &&
+                    s_r > static_cast<double>(min_depth_m)) {
+                    const Eigen::Vector3d p_c =
+                        0.5 * (s_c * d_c + (O_r_in_c + s_r * d_r_in_c));
+                    const Eigen::Vector3d p_r = R_rc * p_c + t_rc;
+                    if (p_c.z() >= static_cast<double>(min_depth_m) &&
+                        p_c.z() <= static_cast<double>(max_depth_m) &&
+                        p_r.z() >= static_cast<double>(min_depth_m) &&
+                        p_r.z() <= static_cast<double>(max_depth_m)) {
+                        const double uc = scaled_K.fx * (p_c.x() / p_c.z()) + scaled_K.cx;
+                        const double vc = scaled_K.fy * (p_c.y() / p_c.z()) + scaled_K.cy;
+                        const double ur = ref.intrinsics.fx * (p_r.x() / p_r.z()) + ref.intrinsics.cx;
+                        const double vr = ref.intrinsics.fy * (p_r.y() / p_r.z()) + ref.intrinsics.cy;
+                        const double err_c = std::hypot(uc - kp_c.u, vc - kp_c.v);
+                        const double err_r = std::hypot(ur - kp_r.u, vr - kp_r.v);
+                        if (err_c <= 3.0 && err_r <= 3.0) {
+                            const double parallax_deg = parallax_rad * kRadToDeg;
+                            const float score = static_cast<float>(
+                                parallax_deg / (1.0 + err_c + err_r));
+                            const float conf = std::clamp(
+                                static_cast<float>(parallax_deg / 8.0) *
+                                    std::clamp(static_cast<float>(1.0 / (1.0 + 0.5 * (err_c + err_r))), 0.45f, 1.0f),
+                                0.25f, 0.80f);
+                            auto& slot = best_tri[m.second];
+                            if (!slot.valid) {
+                                ++triangulated_count;
+                            }
+                            if (!slot.valid || score > slot.score) {
+                                slot.valid = true;
+                                slot.p_w = (R_wc_curr * p_c + t_wc_curr).cast<float>();
+                                slot.conf = conf;
+                                slot.score = score;
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 2. Pure-rotation / low-parallax fallback: project aligned node's 3D SIFT landmark
+            if (ref.is_aligned_node &&
+                kp_r.point_c.z() >= min_depth_m &&
+                kp_r.point_c.z() <= max_depth_m &&
+                kp_r.depth_weight >= 0.2f &&
+                kp_r.point_c.allFinite()) {
+                const Eigen::Vector3d p_w = R_wc_ref * kp_r.point_c.cast<double>() + t_wc_ref;
+                const Eigen::Vector3d p_c = R_cw_curr * p_w + t_cw_curr;
+                if (p_c.z() >= static_cast<double>(min_depth_m) &&
+                    p_c.z() <= static_cast<double>(max_depth_m)) {
+                    const double uc = scaled_K.fx * (p_c.x() / p_c.z()) + scaled_K.cx;
+                    const double vc = scaled_K.fy * (p_c.y() / p_c.z()) + scaled_K.cy;
+                    const float err_px = static_cast<float>(std::hypot(uc - kp_c.u, vc - kp_c.v));
+                    if (err_px <= 12.0f) {
+                        const float conf = std::clamp(0.45f * kp_r.depth_weight, 0.20f, 0.55f);
+                        auto& lm_slot = best_lm[m.second];
+                        if (!lm_slot.valid ||
+                            conf > lm_slot.conf ||
+                            (conf == lm_slot.conf && err_px < lm_slot.reproj_err_px)) {
+                            lm_slot.valid = true;
+                            lm_slot.p_w = p_w.cast<float>();
+                            lm_slot.conf = conf;
+                            lm_slot.reproj_err_px = err_px;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    result.triangulated_world_pts.reserve(triangulated_count);
+    for (size_t i = 0; i < n_curr; ++i) {
+        if (best_tri[i].valid) {
+            result.triangulated_world_pts.emplace_back(
+                best_tri[i].p_w.x(), best_tri[i].p_w.y(), best_tri[i].p_w.z(), best_tri[i].conf);
+        } else if (best_lm[i].valid) {
+            result.matched_landmark_world_pts.emplace_back(
+                best_lm[i].p_w.x(), best_lm[i].p_w.y(), best_lm[i].p_w.z(), best_lm[i].conf);
+        }
+    }
+
+    return result;
 }
 
 void PoseGraphOptimizer::SetMinLoopSeparation(size_t min_sep) {

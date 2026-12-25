@@ -32,7 +32,7 @@ namespace {
 
 constexpr const char* kScanProgressClassName =
     "app/kiddos/pocketscan/engine/ScanProgress";
-constexpr const char* kScanProgressCtorSig = "(IFFIIFFFFFFF)V";
+constexpr const char* kScanProgressCtorSig = "(IFFIIFFFFFFFII)V";
 
 constexpr const char* kMeshExportSummaryClassName =
     "app/kiddos/pocketscan/engine/MeshExportSummary";
@@ -90,7 +90,9 @@ jobject ConstructScanProgressJvmObject(JNIEnv* env, const ScanProgress& progress
         static_cast<jfloat>(progress.trans_x),
         static_cast<jfloat>(progress.trans_y),
         static_cast<jfloat>(progress.trans_z),
-        static_cast<jfloat>(progress.trans_distance));
+        static_cast<jfloat>(progress.trans_distance),
+        static_cast<jint>(progress.live_arcore_points),
+        static_cast<jint>(progress.live_sift_points));
 }
 
 jobject ConstructMeshExportSummaryJvmObject(JNIEnv* env, const MeshExportSummary& summary) {

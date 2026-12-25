@@ -303,6 +303,7 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
         target_depth_height_.store(0, std::memory_order_relaxed);
     }
 
+    arcore_tracker_.SetAuxiliaryWorldPoints({});
     metric_aligner_.Reset();
     pose_graph_optimizer_.Reset();
     ClearCachedKeyframes();
@@ -409,6 +410,9 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
             metric_aligner_.SetMaxDepthRangeM(max_valid, max_valid + 0.60f);
             pose_graph_optimizer_.SetMaxLoopTranslationM(
                 std::clamp(roi_diag * 0.18f, PoseGraphOptimizer::kDefaultMaxLoopTranslationM, 0.90f));
+            KeyframeGatekeeperConfig gk_cfg = arcore_tracker_.GetGatekeeperConfig();
+            gk_cfg.max_auxiliary_point_depth_m = max_valid;
+            arcore_tracker_.SetGatekeeperConfig(gk_cfg);
         } else {
             tsdf_manager_.SetMaxIntegrationDepthM(TsdfVolumeManager::kMaxIntegrationDepthM);
             metric_aligner_.SetMaxDepthRangeM(
@@ -416,6 +420,9 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
                 MetricDepthAligner::kMaxRecoveredDepthM);
             pose_graph_optimizer_.SetMaxLoopTranslationM(
                 PoseGraphOptimizer::kDefaultMaxLoopTranslationM);
+            KeyframeGatekeeperConfig gk_cfg = arcore_tracker_.GetGatekeeperConfig();
+            gk_cfg.max_auxiliary_point_depth_m = 4.50f;
+            arcore_tracker_.SetGatekeeperConfig(gk_cfg);
         }
         LOGI("SetRoiBoundingBox: min=(%.2f,%.2f,%.2f), max=(%.2f,%.2f,%.2f), diag=%.2fm",
              roi_box_world.min().x(), roi_box_world.min().y(), roi_box_world.min().z(),
@@ -435,6 +442,9 @@ void ReconstructionPipeline::SetMaxDepthMeters(float max_depth_m) {
     metric_aligner_.SetMaxDepthRangeM(clamped, clamped + 0.60f);
     pose_graph_optimizer_.SetMaxLoopTranslationM(
         std::clamp(clamped * 0.20f, PoseGraphOptimizer::kDefaultMaxLoopTranslationM, 0.90f));
+    KeyframeGatekeeperConfig gk_cfg = arcore_tracker_.GetGatekeeperConfig();
+    gk_cfg.max_auxiliary_point_depth_m = clamped;
+    arcore_tracker_.SetGatekeeperConfig(gk_cfg);
     LOGI("SetMaxDepthMeters: max_depth=%.2fm", clamped);
 }
 
@@ -763,6 +773,8 @@ ScanProgress ReconstructionPipeline::GetScanProgress() const noexcept {
     progress.trans_y = trans.y();
     progress.trans_z = trans.z();
     progress.trans_distance = arcore_tracker_.GetPositionTransitionDistance();
+    progress.live_arcore_points = arcore_tracker_.GetLastValidFeaturePoints();
+    progress.live_sift_points = arcore_tracker_.GetLastLiveSiftPoints();
     return progress;
 }
 
@@ -1136,6 +1148,7 @@ void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packe
     matched_sparse_points_.store(valid_points, std::memory_order_relaxed);
 
     pose_graph_optimizer_.AddMetricKeyframe(metric_kf, packet.world_pts, 1.0f, 0.0f);
+    arcore_tracker_.SetAuxiliaryWorldPoints(pose_graph_optimizer_.GetRecentSiftPoints(512, 4));
 
     {
         std::lock_guard<std::mutex> lock(overlay_mutex_);
@@ -1258,6 +1271,39 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     last_inference_ms_.store(invoke_ms, std::memory_order_relaxed);
 
     const auto t_align_start = std::chrono::steady_clock::now();
+    const Intrinsics scaled_K = packet.cpu_intrinsics.ScaleTo(dst_w, dst_h);
+    const uint16_t* raw_mm_ptr =
+        packet.raw_depth_mm.empty() ? nullptr : packet.raw_depth_mm.data();
+    const uint8_t* raw_conf_ptr =
+        packet.raw_depth_conf.empty() ? nullptr : packet.raw_depth_conf.data();
+    const size_t prelim_primary_corrs = MetricDepthAligner::BuildCorrespondences(
+        pred_disparity.data(),
+        dst_w,
+        dst_h,
+        scaled_K,
+        packet.T_wc,
+        packet.world_pts,
+        raw_mm_ptr,
+        raw_conf_ptr,
+        packet.raw_depth_w,
+        packet.raw_depth_h,
+        metric_aligner_.GetMaxValidDepthM(),
+        metric_aligner_.GetConfig().raw_depth_grid_stride).size();
+
+    bool used_sift_fallback = false;
+    SiftAlignmentAnchors sift_anchors;
+    if (prelim_primary_corrs < metric_aligner_.GetConfig().min_correspondences) {
+        used_sift_fallback = true;
+        sift_anchors = pose_graph_optimizer_.EstimateSiftMetricAnchors(
+            resized_rgb.data(),
+            dst_w,
+            dst_h,
+            scaled_K,
+            packet.T_wc,
+            metric_aligner_.GetConfig().min_valid_depth_m,
+            metric_aligner_.GetMaxValidDepthM());
+    }
+
     MetricKeyframe metric_kf;
     const ScaleShiftResult align_res = metric_aligner_.AlignKeyframePacket(
         packet,
@@ -1265,7 +1311,9 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
         resized_rgb.data(),
         dst_w,
         dst_h,
-        metric_kf);
+        metric_kf,
+        used_sift_fallback ? &sift_anchors.triangulated_world_pts : nullptr,
+        used_sift_fallback ? &sift_anchors.matched_landmark_world_pts : nullptr);
     const auto t_align_end = std::chrono::steady_clock::now();
 
     const float depth_ms =
@@ -1275,10 +1323,11 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     const float total_kf_ms =
         std::chrono::duration<float, std::milli>(t_align_end - t_kf_depth_start).count();
 
-    LOGI("DepthWorker: Keyframe #%llu [backend=%s, rot=%d] pipeline complete in %.2f ms (depth_est=%.2f ms [invoke=%.2f ms], metric_align=%.2f ms, valid=%d, pts=%zu, arcore_pts=%zu, s=%.3f, t=%.3f, conf=%.2f, fit_err=%.1f%%, warp=%d, tilt=(%.2f,%.2f), q_drop=(%zu,%zu))",
+    LOGI("DepthWorker: Keyframe #%llu [backend=%s, rot=%d] pipeline complete in %.2f ms (depth_est=%.2f ms [invoke=%.2f ms], metric_align=%.2f ms, valid=%d, pts=%zu, arcore_pts=%zu, sift_tri=%zu, sift_lm=%zu, s=%.3f, t=%.3f, conf=%.2f, fit_err=%.1f%%, warp=%d, tilt=(%.2f,%.2f), q_drop=(%zu,%zu))",
          static_cast<unsigned long long>(packet.frame_id), backend_name, depth_rot_cw,
          total_kf_ms, depth_ms, invoke_ms,
          align_ms, align_res.valid ? 1 : 0, align_res.num_correspondences, align_res.arcore_correspondences,
+         sift_anchors.triangulated_world_pts.size(), sift_anchors.matched_landmark_world_pts.size(),
          align_res.scale, align_res.shift,
          metric_kf.alignment_confidence, align_res.fit_med_rel_err * 100.0f,
          align_res.has_nonlinear_warp ? 1 : 0, align_res.tilt_u, align_res.tilt_v,
@@ -1292,6 +1341,13 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
         std::memory_order_relaxed);
 
     if (!align_res.valid) {
+        if (used_sift_fallback && sift_anchors.extracted_2d_keypoints.size() >= 8) {
+            pose_graph_optimizer_.AddBootstrapSiftFrame(
+                packet.frame_id,
+                packet.T_wc,
+                scaled_K,
+                std::move(sift_anchors.extracted_2d_keypoints));
+        }
         LOGW("DepthWorker: Keyframe #%llu skipped TSDF (alignment invalid, pts=%zu, arcore_pts=%zu)",
              static_cast<unsigned long long>(packet.frame_id),
              align_res.num_correspondences, align_res.arcore_correspondences);
@@ -1310,8 +1366,24 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     }
 
     last_scale_factor_.store(align_res.scale, std::memory_order_relaxed);
-    pose_graph_optimizer_.AddMetricKeyframe(
-        metric_kf, packet.world_pts, align_res.scale, align_res.shift, align_res.arcore_correspondences);
+    if (used_sift_fallback) {
+        std::vector<Eigen::Vector4f> pgo_world_pts = packet.world_pts;
+        pgo_world_pts.insert(
+            pgo_world_pts.end(),
+            sift_anchors.triangulated_world_pts.begin(),
+            sift_anchors.triangulated_world_pts.end());
+        pose_graph_optimizer_.AddMetricKeyframe(
+            metric_kf,
+            pgo_world_pts,
+            align_res.scale,
+            align_res.shift,
+            align_res.arcore_correspondences,
+            &sift_anchors.extracted_2d_keypoints);
+    } else {
+        pose_graph_optimizer_.AddMetricKeyframe(
+            metric_kf, packet.world_pts, align_res.scale, align_res.shift, align_res.arcore_correspondences);
+    }
+    arcore_tracker_.SetAuxiliaryWorldPoints(pose_graph_optimizer_.GetRecentSiftPoints(512, 4));
 
     {
         std::lock_guard<std::mutex> lock(overlay_mutex_);
@@ -1358,6 +1430,7 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
             if (pose_graph_optimizer_.GetLatestNodeState(latest_T_wc, latest_a, latest_b)) {
                 metric_aligner_.UpdateReferenceKeyframePose(latest_T_wc, latest_a, latest_b);
             }
+            arcore_tracker_.SetAuxiliaryWorldPoints(pose_graph_optimizer_.GetRecentSiftPoints(512, 4));
         }
     }
 

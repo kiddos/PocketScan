@@ -534,5 +534,65 @@ TEST(MetricDepthAlignerTest, SparseOrClusteredAnchorsSkipNonlinearWarp) {
     EXPECT_FALSE(r_clust.has_nonlinear_warp);
 }
 
+TEST(MetricDepthAlignerTest, AlignKeyframePacketUsesTriangulatedAndFallbackWorldPoints) {
+    constexpr int kW = 64;
+    constexpr int kH = 48;
+    const Intrinsics K{80.0f, 80.0f, 32.0f, 24.0f, kW, kH};
+
+    std::vector<float> disp(kW * kH, 0.0f);
+    std::vector<uint8_t> rgb(kW * kH * 3, 180);
+    for (int r = 0; r < kH; ++r) {
+        for (int c = 0; c < kW; ++c) {
+            const float z_gt = 0.8f + 0.4f * static_cast<float>(r) / static_cast<float>(kH - 1);
+            // d_gt = 1/z_gt = 0.5 * disp + 0.2 -> disp = (1/z_gt - 0.2) / 0.5
+            disp[static_cast<size_t>(r * kW + c)] = (1.0f / z_gt - 0.2f) / 0.5f;
+        }
+    }
+
+    std::vector<Eigen::Vector4f> sift_pts;
+    for (int r = 6; r < kH - 6; r += 8) {
+        for (int c = 6; c < kW - 6; c += 8) {
+            const float z_gt = 0.8f + 0.4f * static_cast<float>(r) / static_cast<float>(kH - 1);
+            sift_pts.emplace_back(
+                (static_cast<float>(c) - K.cx) * z_gt / K.fx,
+                (static_cast<float>(r) - K.cy) * z_gt / K.fy,
+                z_gt,
+                0.75f);
+        }
+    }
+    ASSERT_GE(sift_pts.size(), 16u);
+
+    KeyframePacket pkt;
+    pkt.frame_id = 1;
+    pkt.timestamp_ns = 1000000;
+    pkt.T_wc = Eigen::Matrix4f::Identity();
+    pkt.cpu_intrinsics = K;
+
+    // 1. extra_geometric_world_pts (triangulated SIFT) populates arcore_correspondences
+    {
+        MetricDepthAligner aligner;
+        MetricKeyframe out_kf;
+        const auto res = aligner.AlignKeyframePacket(
+            pkt, disp.data(), rgb.data(), kW, kH, out_kf, &sift_pts, nullptr);
+        ASSERT_TRUE(res.valid);
+        EXPECT_NEAR(res.scale, 0.5f, 0.03f);
+        EXPECT_NEAR(res.shift, 0.2f, 0.03f);
+        EXPECT_GE(res.arcore_correspondences, 16u);
+    }
+
+    // 2. fallback_world_pts (matched 3D SIFT landmarks) aligns accurately without inflating arcore_correspondences
+    {
+        MetricDepthAligner aligner;
+        MetricKeyframe out_kf;
+        const auto res = aligner.AlignKeyframePacket(
+            pkt, disp.data(), rgb.data(), kW, kH, out_kf, nullptr, &sift_pts);
+        ASSERT_TRUE(res.valid);
+        EXPECT_NEAR(res.scale, 0.5f, 0.03f);
+        EXPECT_NEAR(res.shift, 0.2f, 0.03f);
+        EXPECT_EQ(res.arcore_correspondences, 0u);
+        EXPECT_GE(res.num_correspondences, 16u);
+    }
+}
+
 }  // namespace
 }  // namespace pocketscan

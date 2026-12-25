@@ -7,6 +7,10 @@
 
 #include "image_preprocess_neon.h"
 
+extern "C" {
+#include "sift.h"
+}
+
 #ifdef __ANDROID__
 #include <android/log.h>
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanAR", __VA_ARGS__)
@@ -303,6 +307,12 @@ void ArCoreTracker::ResetKeyframeState() {
     current_pos_transition_.setZero();
     current_trans_distance_ = 0.0f;
     latest_point_cloud_.clear();
+    auxiliary_world_pts_.clear();
+    last_visible_sift_3d_points_ = 0;
+    last_detected_sift_2d_points_ = 0;
+    last_detected_sift_2d_ts_ns_ = 0;
+    last_sift_probe_ts_ns_ = 0;
+    last_frame_ts_ns_ = 0;
     has_camera_vp_matrix_ = false;
     camera_vp_matrix_ = Eigen::Matrix4f::Identity();
 }
@@ -512,15 +522,173 @@ bool ArCoreTracker::EvaluateAndUpdateSharpnessGate(float frame_sharpness) {
     return rejected;
 }
 
+LiveSift2dStats ArCoreTracker::DetectSift2dFromLuminance(
+    const uint8_t* y_ptr,
+    int width,
+    int height,
+    int y_row_stride,
+    int max_dim) {
+    LiveSift2dStats stats;
+    if (y_ptr == nullptr || width < 16 || height < 16 || max_dim < 16) {
+        return stats;
+    }
+    const int stride = (y_row_stride >= width) ? y_row_stride : width;
+    const int max_wh = std::max(width, height);
+    const float ds_scale = (max_wh > max_dim)
+        ? (static_cast<float>(max_dim) / static_cast<float>(max_wh))
+        : 1.0f;
+    const int gw = std::max(16, static_cast<int>(std::lround(static_cast<float>(width) * ds_scale)));
+    const int gh = std::max(16, static_cast<int>(std::lround(static_cast<float>(height) * ds_scale)));
+
+    std::vector<float> gray(static_cast<size_t>(gw) * static_cast<size_t>(gh));
+    const float sx = static_cast<float>(width) / static_cast<float>(gw);
+    const float sy = static_cast<float>(height) / static_cast<float>(gh);
+    for (int gy = 0; gy < gh; ++gy) {
+        const float fy = std::clamp((static_cast<float>(gy) + 0.5f) * sy - 0.5f, 0.0f, static_cast<float>(height - 1));
+        const int y0 = static_cast<int>(std::floor(fy));
+        const int y1 = std::min(y0 + 1, height - 1);
+        const float wy = fy - static_cast<float>(y0);
+        const uint8_t* row0 = y_ptr + static_cast<size_t>(y0) * static_cast<size_t>(stride);
+        const uint8_t* row1 = y_ptr + static_cast<size_t>(y1) * static_cast<size_t>(stride);
+        float* dst_row = gray.data() + static_cast<size_t>(gy) * static_cast<size_t>(gw);
+        for (int gx = 0; gx < gw; ++gx) {
+            const float fx = std::clamp((static_cast<float>(gx) + 0.5f) * sx - 0.5f, 0.0f, static_cast<float>(width - 1));
+            const int x0 = static_cast<int>(std::floor(fx));
+            const int x1 = std::min(x0 + 1, width - 1);
+            const float wx = fx - static_cast<float>(x0);
+            const float top = (1.0f - wx) * static_cast<float>(row0[x0]) + wx * static_cast<float>(row0[x1]);
+            const float bot = (1.0f - wx) * static_cast<float>(row1[x0]) + wx * static_cast<float>(row1[x1]);
+            dst_row[gx] = (1.0f - wy) * top + wy * bot;
+        }
+    }
+
+    VlSiftFilt* filt = vl_sift_new(gw, gh, 3, 3, 0);
+    if (filt == nullptr) {
+        return stats;
+    }
+    vl_sift_set_peak_thresh(filt, 1.7);
+    vl_sift_set_edge_thresh(filt, 10.0);
+
+    uint16_t cell_mask = 0;
+    int total_kps = 0;
+    int oct_status = vl_sift_process_first_octave(filt, gray.data());
+    while (oct_status != VL_ERR_EOF) {
+        vl_sift_detect(filt);
+        const VlSiftKeypoint* kps = vl_sift_get_keypoints(filt);
+        const int nk = vl_sift_get_nkeypoints(filt);
+        total_kps += nk;
+        for (int i = 0; i < nk; ++i) {
+            const int cx = std::clamp(static_cast<int>(kps[i].x * 4.0 / static_cast<double>(gw)), 0, 3);
+            const int cy = std::clamp(static_cast<int>(kps[i].y * 4.0 / static_cast<double>(gh)), 0, 3);
+            cell_mask |= static_cast<uint16_t>(1u << (cy * 4 + cx));
+        }
+        oct_status = vl_sift_process_next_octave(filt);
+    }
+    vl_sift_delete(filt);
+
+    int occupied_cells = 0;
+    for (int bit = 0; bit < 16; ++bit) {
+        if ((cell_mask & static_cast<uint16_t>(1u << bit)) != 0) {
+            ++occupied_cells;
+        }
+    }
+    stats.keypoint_count = total_kps;
+    stats.occupied_grid_cells = occupied_cells;
+    return stats;
+}
+
+void ArCoreTracker::SetAuxiliaryWorldPoints(std::vector<Eigen::Vector4f> world_pts) {
+    std::lock_guard<std::mutex> lock(telemetry_mutex_);
+    auxiliary_world_pts_ = std::move(world_pts);
+}
+
+int ArCoreTracker::CountVisibleAuxiliaryPoints(
+    const Eigen::Matrix4f& T_wc_cv,
+    const Intrinsics& intrinsics) const {
+    std::vector<Eigen::Vector4f> aux_copy;
+    {
+        std::lock_guard<std::mutex> lock(telemetry_mutex_);
+        if (auxiliary_world_pts_.empty()) {
+            return 0;
+        }
+        aux_copy = auxiliary_world_pts_;
+    }
+
+    const Eigen::Matrix3f R_cw = T_wc_cv.block<3, 3>(0, 0).transpose();
+    const Eigen::Vector3f t_cw = -R_cw * T_wc_cv.block<3, 1>(0, 3);
+    const float min_conf = gatekeeper_config_.min_auxiliary_point_confidence;
+    const float max_depth = gatekeeper_config_.max_auxiliary_point_depth_m;
+    const bool has_intrinsics =
+        (intrinsics.fx > 0.0f && intrinsics.fy > 0.0f &&
+         intrinsics.width > 0 && intrinsics.height > 0);
+    const float fw = static_cast<float>(intrinsics.width);
+    const float fh = static_cast<float>(intrinsics.height);
+
+    int visible = 0;
+    for (const auto& pt : aux_copy) {
+        if (!pt.allFinite() || pt.w() < min_conf) {
+            continue;
+        }
+        const Eigen::Vector3f p_c = R_cw * pt.head<3>() + t_cw;
+        if (p_c.z() < 0.10f || p_c.z() > max_depth) {
+            continue;
+        }
+        if (has_intrinsics) {
+            const float u = intrinsics.fx * (p_c.x() / p_c.z()) + intrinsics.cx;
+            const float v = intrinsics.fy * (p_c.y() / p_c.z()) + intrinsics.cy;
+            if (u >= 0.0f && u < fw && v >= 0.0f && v < fh) {
+                ++visible;
+            }
+        } else {
+            const float n = p_c.norm();
+            if (n > 1e-4f && (p_c.z() / n) >= 0.70710678f) {
+                ++visible;
+            }
+        }
+    }
+    return visible;
+}
+
+int ArCoreTracker::GetLastVisibleSift3dPoints() const noexcept {
+    std::lock_guard<std::mutex> lock(telemetry_mutex_);
+    return last_visible_sift_3d_points_;
+}
+
+int ArCoreTracker::GetLastDetectedSift2dPoints() const noexcept {
+    std::lock_guard<std::mutex> lock(telemetry_mutex_);
+    return last_detected_sift_2d_points_;
+}
+
+int ArCoreTracker::GetLastLiveSiftPoints() const noexcept {
+    std::lock_guard<std::mutex> lock(telemetry_mutex_);
+    if (last_detected_sift_2d_ts_ns_ > 0 &&
+        last_frame_ts_ns_ >= last_detected_sift_2d_ts_ns_ &&
+        (last_frame_ts_ns_ - last_detected_sift_2d_ts_ns_) <= 1'000'000'000LL) {
+        return std::max(last_visible_sift_3d_points_, last_detected_sift_2d_points_);
+    }
+    return last_visible_sift_3d_points_;
+}
+
 bool ArCoreTracker::EvaluateKeyframeGates(
     ArTrackingState tracking_state,
     const Eigen::Matrix4f& T_wc_curr,
     int64_t timestamp_ns,
     const std::vector<Eigen::Vector4f>& world_pts,
     int min_valid_points,
-    float frame_sharpness) {
+    float frame_sharpness,
+    int visible_sift_3d_points,
+    LiveSift2dStats live_sift_2d) {
     last_tracking_state_ = tracking_state;
     last_valid_feature_points_ = CountValidFeaturePoints(world_pts, gatekeeper_config_.min_point_confidence);
+    {
+        std::lock_guard<std::mutex> lock(telemetry_mutex_);
+        last_visible_sift_3d_points_ = std::max(0, visible_sift_3d_points);
+        last_frame_ts_ns_ = timestamp_ns;
+        if (tracking_state != AR_TRACKING_STATE_TRACKING) {
+            last_detected_sift_2d_points_ = 0;
+            last_detected_sift_2d_ts_ns_ = 0;
+        }
+    }
 
     // Update instantaneous frame-to-frame angular and linear velocity before evaluating gates
     bool blur_rejected = false;
@@ -557,14 +725,25 @@ bool ArCoreTracker::EvaluateKeyframeGates(
         last_linear_velocity_m_s_ = 0.0f;
     }
 
-    // Gate 1: Tracking state and sparse 3D feature density
+    // Gate 1: Tracking state and tiered ARCore + SIFT feature density
     if (tracking_state != AR_TRACKING_STATE_TRACKING) {
         return false;
     }
-    if (last_valid_feature_points_ <
+    const int required_3d =
         (min_valid_points == kMinValidFeaturePoints
              ? gatekeeper_config_.min_valid_feature_points
-             : min_valid_points)) {
+             : min_valid_points);
+    const bool tier1_arcore = (last_valid_feature_points_ >= required_3d);
+    const bool tier2_overlap_and_2d =
+        gatekeeper_config_.enable_sift_gatekeeper &&
+        ((last_valid_feature_points_ + std::max(0, visible_sift_3d_points)) >= required_3d) &&
+        (live_sift_2d.keypoint_count >= gatekeeper_config_.min_sift_2d_keypoints_with_3d) &&
+        (live_sift_2d.occupied_grid_cells >= gatekeeper_config_.min_sift_2d_grid_cells_with_3d);
+    const bool tier3_bootstrap_2d =
+        gatekeeper_config_.enable_sift_gatekeeper &&
+        (live_sift_2d.keypoint_count >= gatekeeper_config_.min_sift_2d_bootstrap_keypoints) &&
+        (live_sift_2d.occupied_grid_cells >= gatekeeper_config_.min_sift_2d_bootstrap_grid_cells);
+    if (!tier1_arcore && !tier2_overlap_and_2d && !tier3_bootstrap_2d) {
         return false;
     }
 
@@ -671,9 +850,20 @@ bool ArCoreTracker::ProcessMockFrame(
         aligned_world_pts.emplace_back(p_w.x(), p_w.y(), p_w.z(), pt.w());
     }
 
+    const int visible_sift_3d =
+        (mock_frame.tracking_state == AR_TRACKING_STATE_TRACKING &&
+         gatekeeper_config_.enable_sift_gatekeeper)
+            ? CountVisibleAuxiliaryPoints(T_wc_cv, mock_frame.cpu_intrinsics)
+            : 0;
+    const int valid_arcore_pts = CountValidFeaturePoints(
+        aligned_world_pts, gatekeeper_config_.min_point_confidence);
+
     {
         std::lock_guard<std::mutex> lock(telemetry_mutex_);
         latest_point_cloud_ = aligned_world_pts;
+        last_valid_feature_points_ = valid_arcore_pts;
+        last_visible_sift_3d_points_ = visible_sift_3d;
+        last_frame_ts_ns_ = mock_frame.timestamp_ns;
         const Eigen::Vector3f curr_pos = T_wc_cv.block<3, 1>(0, 3);
         current_camera_pos_ = curr_pos;
         if (!has_initial_pos_) {
@@ -699,13 +889,31 @@ bool ArCoreTracker::ProcessMockFrame(
         mock_frame.cpu_intrinsics.height,
         mock_frame.y_row_stride > 0 ? mock_frame.y_row_stride : mock_frame.cpu_intrinsics.width);
 
+    LiveSift2dStats live_sift_2d;
+    if (gatekeeper_config_.enable_sift_gatekeeper &&
+        mock_frame.tracking_state == AR_TRACKING_STATE_TRACKING &&
+        valid_arcore_pts < gatekeeper_config_.min_valid_feature_points &&
+        mock_frame.y_ptr != nullptr) {
+        live_sift_2d = DetectSift2dFromLuminance(
+            mock_frame.y_ptr,
+            mock_frame.cpu_intrinsics.width,
+            mock_frame.cpu_intrinsics.height,
+            mock_frame.y_row_stride > 0 ? mock_frame.y_row_stride : mock_frame.cpu_intrinsics.width,
+            gatekeeper_config_.sift_2d_max_dim);
+        std::lock_guard<std::mutex> lock(telemetry_mutex_);
+        last_detected_sift_2d_points_ = live_sift_2d.keypoint_count;
+        last_detected_sift_2d_ts_ns_ = mock_frame.timestamp_ns;
+    }
+
     if (!EvaluateKeyframeGates(
             mock_frame.tracking_state,
             T_wc_cv,
             mock_frame.timestamp_ns,
             aligned_world_pts,
             kMinValidFeaturePoints,
-            frame_sharpness)) {
+            frame_sharpness,
+            visible_sift_3d,
+            live_sift_2d)) {
         return false;
     }
 
@@ -890,10 +1098,25 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
     const Eigen::Matrix4f T_wc_gl_aligned = T_reloc_world_ * T_wc_gl;
     const Eigen::Matrix4f T_wc_cv = ConvertGlPoseToCvPose(T_wc_gl_aligned);
 
+    const int valid_arcore_pts = CountValidFeaturePoints(
+        world_pts, gatekeeper_config_.min_point_confidence);
+    const int visible_sift_3d =
+        (tracking_state == AR_TRACKING_STATE_TRACKING &&
+         gatekeeper_config_.enable_sift_gatekeeper)
+            ? CountVisibleAuxiliaryPoints(T_wc_cv, cpu_intrinsics)
+            : 0;
+    last_valid_feature_points_ = valid_arcore_pts;
+
     {
         std::lock_guard<std::mutex> lock(telemetry_mutex_);
         std::memcpy(cpu_image_uvs_, temp_cpu_uvs, sizeof(float) * 8);
         latest_point_cloud_ = world_pts;
+        last_visible_sift_3d_points_ = visible_sift_3d;
+        last_frame_ts_ns_ = timestamp_ns;
+        if (tracking_state != AR_TRACKING_STATE_TRACKING) {
+            last_detected_sift_2d_points_ = 0;
+            last_detected_sift_2d_ts_ns_ = 0;
+        }
         if (has_camera_matrices) {
             const Eigen::Matrix4f V_aligned = camera_view_gl * T_reloc_world_.inverse();
             camera_vp_matrix_ = camera_proj_gl * V_aligned;
@@ -921,9 +1144,9 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
         return false;
     }
 
-    // 3. Evaluate Keyframe Gatekeeper (Tracking + Feature Density + Anti-Blur + SE(3) Baseline)
-    int min_points = 12;
-    if (raw_depth_supported_) {
+    // 3. Evaluate Keyframe Gatekeeper (Tracking + Tiered ARCore/SIFT Density + Anti-Blur + SE(3) Baseline)
+    int min_points = gatekeeper_config_.live_min_valid_feature_points;
+    if (raw_depth_supported_ || automatic_depth_supported_) {
         ArImage* raw_depth_image = nullptr;
         if (ArFrame_acquireRawDepthImage16Bits(session_, frame_, &raw_depth_image) == AR_SUCCESS &&
             raw_depth_image != nullptr) {
@@ -963,11 +1186,34 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
         }
     }
 
+    const bool tier1_satisfied = (min_points <= 0) || (valid_arcore_pts >= min_points);
+    bool need_live_sift_check = false;
+    int effective_min_points = min_points;
+    if (!tier1_satisfied &&
+        gatekeeper_config_.enable_sift_gatekeeper &&
+        tracking_state == AR_TRACKING_STATE_TRACKING) {
+        const bool probe_allowed =
+            has_previous_keyframe_ ||
+            (last_sift_probe_ts_ns_ == 0) ||
+            ((timestamp_ns - last_sift_probe_ts_ns_) >= gatekeeper_config_.live_sift_probe_interval_ns);
+        if (probe_allowed) {
+            need_live_sift_check = true;
+            effective_min_points = 0;
+        }
+    }
+
     const bool prev_has_keyframe = has_previous_keyframe_;
     const Eigen::Matrix4f prev_keyframe_pose = last_keyframe_T_wc_;
     const uint64_t prev_keyframe_count = accepted_keyframe_count_;
 
-    if (!EvaluateKeyframeGates(tracking_state, T_wc_cv, timestamp_ns, world_pts, min_points)) {
+    if (!EvaluateKeyframeGates(
+            tracking_state,
+            T_wc_cv,
+            timestamp_ns,
+            world_pts,
+            effective_min_points,
+            -1.0f,
+            visible_sift_3d)) {
         return false;
     }
 
@@ -1013,6 +1259,34 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
         LOGI("Keyframe rejected by adaptive sharpness blur gate (score=%.1f, baseline=%.1f, v=%.2f m/s)",
              frame_sharpness, running_sharpness_baseline_, last_linear_velocity_m_s_);
         return false;
+    }
+
+    LiveSift2dStats live_sift_2d;
+    if (need_live_sift_check) {
+        last_sift_probe_ts_ns_ = timestamp_ns;
+        live_sift_2d = DetectSift2dFromLuminance(
+            y_ptr, img_w, img_h, y_row_stride, gatekeeper_config_.sift_2d_max_dim);
+        {
+            std::lock_guard<std::mutex> lock(telemetry_mutex_);
+            last_detected_sift_2d_points_ = live_sift_2d.keypoint_count;
+            last_detected_sift_2d_ts_ns_ = timestamp_ns;
+        }
+        const bool tier2_ok =
+            ((valid_arcore_pts + visible_sift_3d) >= min_points) &&
+            (live_sift_2d.keypoint_count >= gatekeeper_config_.min_sift_2d_keypoints_with_3d) &&
+            (live_sift_2d.occupied_grid_cells >= gatekeeper_config_.min_sift_2d_grid_cells_with_3d);
+        const bool tier3_ok =
+            (live_sift_2d.keypoint_count >= gatekeeper_config_.min_sift_2d_bootstrap_keypoints) &&
+            (live_sift_2d.occupied_grid_cells >= gatekeeper_config_.min_sift_2d_bootstrap_grid_cells);
+        if (!tier2_ok && !tier3_ok) {
+            ArImage_release(ar_image);
+            has_previous_keyframe_ = prev_has_keyframe;
+            last_keyframe_T_wc_ = prev_keyframe_pose;
+            accepted_keyframe_count_ = prev_keyframe_count;
+            LOGI("Keyframe rejected by SIFT gatekeeper (ar=%d, sift3d=%d, sift2d=%d, cells=%d/16)",
+                 valid_arcore_pts, visible_sift_3d, live_sift_2d.keypoint_count, live_sift_2d.occupied_grid_cells);
+            return false;
+        }
     }
 
     KeyframePacket packet;
@@ -1129,10 +1403,11 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
 
     const bool pushed_clean = out_queue.PushDropOldest(std::move(packet));
 #ifdef __ANDROID__
-    LOGI("Captured KF #%llu: pos=(%.2f,%.2f,%.2f), rot=%d, pc=%d(valid=%d), dense=%d(%dx%d), raw=%d/%d(%dx%d), q=%zu(drop=%zu)",
+    LOGI("Captured KF #%llu: pos=(%.2f,%.2f,%.2f), rot=%d, pc=%d(valid=%d), sift3d=%d, sift2d=%d(%d/16), dense=%d(%dx%d), raw=%d/%d(%dx%d), q=%zu(drop=%zu)",
          static_cast<unsigned long long>(kf_id),
          cam_pos.x(), cam_pos.y(), cam_pos.z(), rot_deg,
          pc_total, pc_valid,
+         visible_sift_3d, live_sift_2d.keypoint_count, live_sift_2d.occupied_grid_cells,
          dense_status_code, dense_w, dense_h,
          raw_depth_status_code, raw_conf_status_code, raw_w, raw_h,
          out_queue.Size(), out_queue.DroppedCount());

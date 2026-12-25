@@ -252,5 +252,120 @@ TEST(ArCoreTrackerTest, ComputeGravityUprightRotationHandlesAllOrientations) {
     EXPECT_EQ(ArCoreTracker::ComputeGravityUprightRotationCwDeg(T_down, 3), 180);
 }
 
+TEST(ArCoreTrackerTest, DetectSift2dFromLuminanceCountsTexturedAndRejectsBlank) {
+    constexpr int kW = 240;
+    constexpr int kH = 180;
+    std::vector<uint8_t> blank(static_cast<size_t>(kW * kH), 128);
+    const auto blank_stats = ArCoreTracker::DetectSift2dFromLuminance(blank.data(), kW, kH, kW);
+    EXPECT_EQ(blank_stats.keypoint_count, 0);
+    EXPECT_EQ(blank_stats.occupied_grid_cells, 0);
+
+    std::vector<uint8_t> textured(static_cast<size_t>(kW * kH), 20);
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            const bool checker = ((x / 12) + (y / 12)) % 2 == 0;
+            const bool inner = ((x % 12) >= 3 && (x % 12) <= 8 && (y % 12) >= 3 && (y % 12) <= 8);
+            textured[static_cast<size_t>(y * kW + x)] = (checker ^ inner) ? 235 : 25;
+        }
+    }
+    const auto tex_stats = ArCoreTracker::DetectSift2dFromLuminance(textured.data(), kW, kH, kW);
+    EXPECT_GE(tex_stats.keypoint_count, 40);
+    EXPECT_GE(tex_stats.occupied_grid_cells, 5);
+}
+
+TEST(ArCoreTrackerTest, TieredGatekeeperHandlesSiftOverlapBootstrapAndClusteredCornerRejection) {
+    constexpr int kW = 240;
+    constexpr int kH = 180;
+    MockYuvImage yuv_blank;
+    yuv_blank.AllocateI420(kW, kH);
+    std::fill(yuv_blank.y_plane.begin(), yuv_blank.y_plane.end(), 128);
+
+    MockYuvImage yuv_tex;
+    yuv_tex.AllocateI420(kW, kH);
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            const bool checker = ((x / 12) + (y / 12)) % 2 == 0;
+            const bool inner = ((x % 12) >= 3 && (x % 12) <= 8 && (y % 12) >= 3 && (y % 12) <= 8);
+            yuv_tex.y_plane[static_cast<size_t>(y * kW + x)] = (checker ^ inner) ? 235 : 25;
+        }
+    }
+
+    // 1. Blank frame with 0 ARCore + 0 SIFT -> rejected
+    {
+        ArCoreTracker tracker;
+        LockFreeRingBuffer<KeyframePacket, 4> queue;
+        MockArFrameInput f;
+        f.frame_id = 0;
+        f.timestamp_ns = 1'000'000'000LL;
+        f.tracking_state = AR_TRACKING_STATE_TRACKING;
+        f.cpu_intrinsics = {200.0f, 200.0f, 120.0f, 90.0f, kW, kH};
+        f.y_ptr = yuv_blank.y_plane.data();
+        f.u_ptr = yuv_blank.u_plane.data();
+        f.v_ptr = yuv_blank.v_plane.data();
+        f.y_row_stride = kW;
+        f.uv_row_stride = kW / 2;
+        EXPECT_FALSE(tracker.ProcessMockFrame(f, queue));
+    }
+
+    // 2. Tier 3 bootstrap: 0 ARCore + 0 3D SIFT + spread textured 2D SIFT -> accepted
+    {
+        ArCoreTracker tracker;
+        LockFreeRingBuffer<KeyframePacket, 4> queue;
+        MockArFrameInput f;
+        f.frame_id = 0;
+        f.timestamp_ns = 1'000'000'000LL;
+        f.tracking_state = AR_TRACKING_STATE_TRACKING;
+        f.cpu_intrinsics = {200.0f, 200.0f, 120.0f, 90.0f, kW, kH};
+        f.y_ptr = yuv_tex.y_plane.data();
+        f.u_ptr = yuv_tex.u_plane.data();
+        f.v_ptr = yuv_tex.v_plane.data();
+        f.y_row_stride = kW;
+        f.uv_row_stride = kW / 2;
+        EXPECT_TRUE(tracker.ProcessMockFrame(f, queue));
+        EXPECT_GE(tracker.GetLastLiveSiftPoints(), 40);
+    }
+
+    // 3. Clustered 2D SIFT in a single 4x4 cell -> rejected even if keypoint count is high
+    {
+        ArCoreTracker tracker;
+        const std::vector<Eigen::Vector4f> empty_ar;
+        const Eigen::Matrix4f pose0 = Eigen::Matrix4f::Identity();
+        EXPECT_FALSE(tracker.EvaluateKeyframeGates(
+            AR_TRACKING_STATE_TRACKING,
+            pose0,
+            1'000'000'000LL,
+            empty_ar,
+            25,
+            -1.0f,
+            0,
+            LiveSift2dStats{60, 1}));
+
+        // Tier 2: 0 ARCore + 25 visible 3D SIFT + >=20 2D SIFT across >=3 cells -> accepted
+        EXPECT_TRUE(tracker.EvaluateKeyframeGates(
+            AR_TRACKING_STATE_TRACKING,
+            pose0,
+            1'100'000'000LL,
+            empty_ar,
+            25,
+            -1.0f,
+            25,
+            LiveSift2dStats{22, 3}));
+    }
+
+    // 4. Auxiliary 3D SIFT frustum visibility ignores behind-camera points
+    {
+        ArCoreTracker tracker;
+        std::vector<Eigen::Vector4f> aux_pts;
+        for (int i = 0; i < 30; ++i) {
+            // In CV space at identity pose, +Z is forward and -Z is behind camera
+            aux_pts.emplace_back(0.05f * static_cast<float>(i % 5 - 2), 0.0f, 1.0f, 0.8f);
+            aux_pts.emplace_back(0.0f, 0.0f, -1.0f, 0.8f);  // behind camera
+        }
+        tracker.SetAuxiliaryWorldPoints(aux_pts);
+        const Intrinsics K{200.0f, 200.0f, 120.0f, 90.0f, kW, kH};
+        EXPECT_EQ(tracker.CountVisibleAuxiliaryPoints(Eigen::Matrix4f::Identity(), K), 30);
+    }
+}
+
 }  // namespace
 }  // namespace pocketscan

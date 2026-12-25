@@ -26,6 +26,12 @@ struct SiftKeypoint {
     std::array<uint8_t, 128> desc{};
 };
 
+struct SiftAlignmentAnchors {
+    std::vector<Eigen::Vector4f> triangulated_world_pts;
+    std::vector<Eigen::Vector4f> matched_landmark_world_pts;
+    std::vector<SiftKeypoint> extracted_2d_keypoints;
+};
+
 struct OrganizedSurfaceCloud {
     Intrinsics intrinsics{};
     std::vector<Eigen::Vector3f> points_c;
@@ -286,7 +292,44 @@ public:
         const std::vector<Eigen::Vector4f>& world_pts_4d = {},
         float depth_scale = 1.0f,
         float depth_shift = 0.0f,
-        size_t arcore_anchor_count = 0);
+        size_t arcore_anchor_count = 0,
+        const std::vector<SiftKeypoint>* precomputed_2d_sift = nullptr);
+
+    /**
+     * Extracts 2D RootSIFT keypoints and descriptors from an RGB888 image.
+     */
+    static void ExtractSiftKeypoints2D(
+        const uint8_t* rgb,
+        int width,
+        int height,
+        std::vector<SiftKeypoint>& out_keypoints,
+        int max_sift_dim = 320,
+        int max_keypoints = 400);
+
+    /**
+     * Estimates metric 3D SIFT anchors for a candidate frame by two-view VIO
+     * triangulation (against recent aligned nodes and bootstrap frames) and
+     * matched 3D SIFT landmarks (for pure-rotation / low-parallax motion).
+     */
+    SiftAlignmentAnchors EstimateSiftMetricAnchors(
+        const uint8_t* rgb,
+        int width,
+        int height,
+        const Intrinsics& scaled_K,
+        const Eigen::Matrix4f& T_wc_curr,
+        float min_depth_m = kMinValidDepthM,
+        float max_depth_m = 2.50f,
+        size_t target_triangulated_count = 48) const;
+
+    /**
+     * Caches an unaligned 2D SIFT bootstrap frame (bounded ring of 4) so the
+     * next translated keyframe can triangulate metric 3D SIFT anchors.
+     */
+    void AddBootstrapSiftFrame(
+        uint64_t frame_id,
+        const Eigen::Matrix4f& T_wc,
+        const Intrinsics& intrinsics,
+        std::vector<SiftKeypoint> keypoints_2d);
 
     /**
      * Explicitly adds a loop-closure constraint edge between source_idx and target_idx
@@ -342,7 +385,8 @@ public:
      */
     static OrganizedSurfaceCloud BuildOrganizedSurfaceCloud(
         const MetricKeyframe& keyframe,
-        int max_dim = 80);
+        int max_dim = 80,
+        const std::vector<SiftKeypoint>* precomputed_2d_sift = nullptr);
 
     /**
      * VIO-regularized 6-DoF SE(3) projective point-to-plane ICP estimating
@@ -367,6 +411,9 @@ public:
     std::vector<PoseGraphEdge> GetEdgesSnapshot() const;
     bool GetOptimizedPose(uint64_t frame_id, Eigen::Matrix4f& out_T_wc) const;
     std::vector<Eigen::Vector4f> GetLatestSiftPoints(size_t max_points = 512) const;
+    std::vector<Eigen::Vector4f> GetRecentSiftPoints(
+        size_t max_points = 512,
+        size_t max_keyframes = 4) const;
 
     void SetMinLoopSeparation(size_t min_sep);
     void SetMaxLoopTranslationM(float max_trans_m);
@@ -440,9 +487,17 @@ private:
         int max_iterations,
         const char* mode_label);
 
+    struct BootstrapSiftFrame {
+        uint64_t frame_id = 0;
+        Eigen::Matrix4f T_wc = Eigen::Matrix4f::Identity();
+        Intrinsics intrinsics{};
+        std::vector<SiftKeypoint> keypoints;
+    };
+
     mutable std::mutex mutex_;
     std::vector<PoseGraphNode> nodes_;
     std::vector<PoseGraphEdge> edges_;
+    std::vector<BootstrapSiftFrame> bootstrap_sift_frames_;
     size_t loop_closure_count_ = 0;
     size_t last_local_ba_node_count_ = 0;
     bool has_refined_edges_ = false;
