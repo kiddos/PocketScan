@@ -12,6 +12,17 @@
 #include <system_error>
 #include <unordered_map>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanTSDF", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanTSDF", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketScanTSDF", __VA_ARGS__)
+#else
+#define LOGI(...)
+#define LOGW(...)
+#define LOGE(...)
+#endif
+
 namespace pocketscan {
 
 TsdfVolumeManager::TsdfVolumeManager(
@@ -39,6 +50,7 @@ void TsdfVolumeManager::Reset() {
         volume_->Reset();
     }
     keyframe_window_.clear();
+    spatial_ref_bank_.clear();
     integrated_keyframe_count_ = 0;
     last_integration_latency_ms_ = 0.0;
     last_consistency_rejected_pixels_ = 0;
@@ -70,6 +82,7 @@ void TsdfVolumeManager::ConfigureVolume(
         volume_unit_resolution_,
         depth_sampling_stride_);
     keyframe_window_.clear();
+    spatial_ref_bank_.clear();
     integrated_keyframe_count_ = 0;
     last_integration_latency_ms_ = 0.0;
     last_consistency_rejected_pixels_ = 0;
@@ -226,6 +239,33 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
     float* out_filtered_depth,
     size_t* out_consistency_rejected_count,
     size_t* out_roi_accepted_count) const {
+    std::vector<const MetricKeyframe*> ref_ptrs;
+    ref_ptrs.reserve(reference_window.size());
+    for (const auto& rk : reference_window) {
+        ref_ptrs.push_back(&rk);
+    }
+    const size_t seq_ref_count = keyframe_window_.size();
+    const size_t bank_ref_used = ref_ptrs.size() - seq_ref_count;
+
+    PrepareFilteredDepthBufferRefs(
+        in_metric_depth, width, height, K, T_wc, roi_box_world,
+        ref_ptrs, enable_consistency_check, max_rel_depth_diff,
+        out_filtered_depth, out_consistency_rejected_count, out_roi_accepted_count);
+}
+
+void TsdfVolumeManager::PrepareFilteredDepthBufferRefs(
+    const float* in_metric_depth,
+    int width,
+    int height,
+    const Intrinsics& K,
+    const Eigen::Matrix4f& T_wc,
+    const Eigen::AlignedBox3f& roi_box_world,
+    const std::vector<const MetricKeyframe*>& reference_frames,
+    bool enable_consistency_check,
+    float max_rel_depth_diff,
+    float* out_filtered_depth,
+    size_t* out_consistency_rejected_count,
+    size_t* out_roi_accepted_count) const {
     if (out_filtered_depth == nullptr || width <= 0 || height <= 0) {
         if (out_consistency_rejected_count) *out_consistency_rejected_count = 0;
         if (out_roi_accepted_count) *out_roi_accepted_count = 0;
@@ -249,9 +289,11 @@ void TsdfVolumeManager::PrepareFilteredDepthBuffer(
     };
 
     std::vector<RefCameraData> refs;
-    if (enable_consistency_check && !reference_window.empty()) {
-        refs.reserve(reference_window.size());
-        for (const auto& ref_kf : reference_window) {
+    if (enable_consistency_check && !reference_frames.empty()) {
+        refs.reserve(reference_frames.size());
+        for (const MetricKeyframe* ref_ptr : reference_frames) {
+            if (ref_ptr == nullptr) continue;
+            const auto& ref_kf = *ref_ptr;
             if (ref_kf.metric_depth_m.empty() ||
                 ref_kf.depth_intrinsics.width <= 0 ||
                 ref_kf.depth_intrinsics.height <= 0 ||
@@ -414,7 +456,8 @@ void TsdfVolumeManager::IntegrateKeyframe(
     int height,
     const Intrinsics& K,
     const Eigen::Matrix4f& T_wc,
-    const Eigen::AlignedBox3f& roi_box_world) {
+    const Eigen::AlignedBox3f& roi_box_world,
+    float frame_weight) {
     if (metric_depth_data == nullptr || width <= 0 || height <= 0 || K.fx <= 0.0f || K.fy <= 0.0f) {
         return;
     }
@@ -438,14 +481,46 @@ void TsdfVolumeManager::IntegrateKeyframe(
 
     size_t consistency_rejected = 0;
     size_t roi_accepted = 0;
-    PrepareFilteredDepthBuffer(
+    std::vector<const MetricKeyframe*> ref_ptrs;
+    ref_ptrs.reserve(keyframe_window_.size() + 2);
+    for (const auto& rk : keyframe_window_) {
+        ref_ptrs.push_back(&rk);
+    }
+    if (multi_view_consistency_enabled_ && !spatial_ref_bank_.empty()) {
+        const Eigen::Vector3f cur_pos = T_wc.block<3, 1>(0, 3);
+        const Eigen::Vector3f cur_fwd = T_wc.block<3, 1>(0, 2);
+        const float min_ref_conf = std::max(0.50f, frame_weight);
+        std::vector<std::pair<float, const MetricKeyframe*>> cands;
+        cands.reserve(spatial_ref_bank_.size());
+        for (const auto& ref : spatial_ref_bank_) {
+            if (integrated_keyframe_count_ < static_cast<int>(ref.frame_id) + 4) continue;
+            if (ref.alignment_confidence < min_ref_conf) continue;
+            const Eigen::Vector3f ref_pos = ref.T_wc.block<3, 1>(0, 3);
+            const Eigen::Vector3f ref_fwd = ref.T_wc.block<3, 1>(0, 2);
+            if (cur_fwd.dot(ref_fwd) <= 0.25f) continue;
+            const float dist = (cur_pos - ref_pos).norm();
+            if (dist > 2.5f) continue;
+            cands.emplace_back(dist, &ref);
+        }
+        std::sort(cands.begin(), cands.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+        const size_t n_add = std::min<size_t>(2, cands.size());
+        for (size_t i = 0; i < n_add; ++i) {
+            ref_ptrs.push_back(cands[i].second);
+        }
+    }
+
+    const size_t seq_ref_count = keyframe_window_.size();
+    const size_t bank_ref_used = ref_ptrs.size() - seq_ref_count;
+
+    PrepareFilteredDepthBufferRefs(
         metric_depth_data,
         width,
         height,
         K,
         T_wc,
         roi_box_world,
-        keyframe_window_,
+        ref_ptrs,
         multi_view_consistency_enabled_,
         max_rel_depth_diff_,
         depth_ptr,
@@ -464,7 +539,30 @@ void TsdfVolumeManager::IntegrateKeyframe(
 
     // Open3D Integrate expects Extrinsic = World-to-Camera (T_cw = T_wc^-1) in double precision
     const Eigen::Matrix4d extrinsic_T_cw = T_wc.cast<double>().inverse();
-    volume_->Integrate(*rgbd, intrinsic, extrinsic_T_cw);
+    volume_->Integrate(*rgbd, intrinsic, extrinsic_T_cw, frame_weight);
+
+    // Maintain lightweight depth-only spatial reference bank for non-sequential consistency
+    if (frame_weight >= 0.45f && roi_accepted > 0 && spatial_ref_bank_.size() < kMaxSpatialRefBankSize) {
+        bool spaced = spatial_ref_bank_.empty();
+        if (!spaced) {
+            const auto& last_ref = spatial_ref_bank_.back();
+            const float trans_delta = (T_wc.block<3, 1>(0, 3) - last_ref.T_wc.block<3, 1>(0, 3)).norm();
+            const float fwd_dot = T_wc.block<3, 1>(0, 2).dot(last_ref.T_wc.block<3, 1>(0, 2));
+            spaced = (trans_delta >= 0.20f) || (fwd_dot < 0.94f);
+        }
+        if (spaced) {
+            MetricKeyframe bank_kf;
+            bank_kf.frame_id = static_cast<uint64_t>(integrated_keyframe_count_);
+            bank_kf.T_wc = T_wc;
+            bank_kf.depth_intrinsics = K;
+            bank_kf.depth_intrinsics.width = width;
+            bank_kf.depth_intrinsics.height = height;
+            bank_kf.alignment_confidence = frame_weight;
+            const size_t n_px = static_cast<size_t>(width) * static_cast<size_t>(height);
+            bank_kf.metric_depth_m.assign(depth_ptr, depth_ptr + n_px);
+            spatial_ref_bank_.push_back(std::move(bank_kf));
+        }
+    }
 
     // Update sliding window of last M = 2 integrated keyframes
     MetricKeyframe stored_kf;
@@ -473,6 +571,7 @@ void TsdfVolumeManager::IntegrateKeyframe(
     stored_kf.depth_intrinsics = K;
     stored_kf.depth_intrinsics.width = width;
     stored_kf.depth_intrinsics.height = height;
+    stored_kf.alignment_confidence = frame_weight;
     const size_t num_pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
     stored_kf.metric_depth_m.assign(depth_ptr, depth_ptr + num_pixels);
     if (rgb_data != nullptr) {
@@ -491,6 +590,20 @@ void TsdfVolumeManager::IntegrateKeyframe(
     const auto t_end = std::chrono::steady_clock::now();
     last_integration_latency_ms_ =
         std::chrono::duration<double, std::milli>(t_end - t_start).count();
+#ifdef __ANDROID__
+    const size_t total_px = roi_accepted + consistency_rejected;
+    const float cons_rej_pct = total_px > 0
+        ? (100.0f * static_cast<float>(consistency_rejected) / static_cast<float>(total_px))
+        : 0.0f;
+    LOGI("Integrate #%d: w=%.2f, %dx%d, roi_acc=%zu, cons_rej=%zu(%.1f%%), refs=%zu(seq=%zu,bank=%zu/%zu), blocks=%zu, %.1fms",
+         integrated_keyframe_count_ - 1, frame_weight, width, height,
+         roi_accepted, consistency_rejected, cons_rej_pct,
+         ref_ptrs.size(), seq_ref_count, bank_ref_used, spatial_ref_bank_.size(),
+         volume_->AllocatedBlockCount(), last_integration_latency_ms_);
+#else
+    (void)seq_ref_count;
+    (void)bank_ref_used;
+#endif
 }
 
 void TsdfVolumeManager::IntegrateKeyframe(
@@ -499,13 +612,14 @@ void TsdfVolumeManager::IntegrateKeyframe(
     int width,
     int height,
     const Intrinsics& K,
-    const Eigen::Matrix4f& T_wc) {
+    const Eigen::Matrix4f& T_wc,
+    float frame_weight) {
     Eigen::AlignedBox3f roi_snapshot;
     {
         std::lock_guard<std::mutex> lock(volume_mutex_);
         roi_snapshot = roi_box_world_;
     }
-    IntegrateKeyframe(rgb_data, metric_depth_data, width, height, K, T_wc, roi_snapshot);
+    IntegrateKeyframe(rgb_data, metric_depth_data, width, height, K, T_wc, roi_snapshot, frame_weight);
 }
 
 void TsdfVolumeManager::IntegrateKeyframe(const MetricKeyframe& keyframe) {
@@ -525,7 +639,8 @@ void TsdfVolumeManager::IntegrateKeyframe(const MetricKeyframe& keyframe) {
         width,
         height,
         keyframe.depth_intrinsics,
-        keyframe.T_wc);
+        keyframe.T_wc,
+        keyframe.alignment_confidence);
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriangleMesh() {
@@ -551,11 +666,19 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
         return mesh;
     }
 
+    const auto t_pp_start = std::chrono::steady_clock::now();
+    LOGI("PostProcessMesh start: raw=(%zu verts, %zu tris), export_mode=%d, smooth_mode=%d, max_tris=%zu",
+         mesh->vertices_.size(), mesh->triangles_.size(),
+         static_cast<int>(config.export_options.mode),
+         static_cast<int>(config.smoothing_mode),
+         config.max_mesh_triangles);
+
     // Stage 1 — Topology Cleanup: weld duplicate vertices & remove degenerate triangles
     mesh->RemoveDuplicatedVertices();
     mesh->RemoveDegenerateTriangles();
     mesh->RemoveUnreferencedVertices();
     if (mesh->vertices_.empty() || mesh->triangles_.empty()) {
+        LOGW("PostProcessMesh: empty after topology cleanup");
         return mesh;
     }
 
@@ -563,6 +686,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
     auto [cluster_indices, cluster_n_triangles, cluster_area] =
         mesh->ClusterConnectedTriangles();
 
+    size_t removed_island_tris = 0;
     if (!cluster_n_triangles.empty()) {
         const size_t max_tri = *std::max_element(cluster_n_triangles.begin(), cluster_n_triangles.end());
         // Remove tiny floating debris while preserving real multi-thousand-triangle sub-structures
@@ -577,12 +701,17 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
                 triangles_to_remove.push_back(i);
             }
         }
+        removed_island_tris = triangles_to_remove.size();
         if (!triangles_to_remove.empty()) {
             mesh->RemoveTrianglesByIndex(triangles_to_remove);
             mesh->RemoveUnreferencedVertices();
         }
     }
+    LOGI("PostProcessMesh after islands: (%zu verts, %zu tris), clusters=%zu, removed_tris=%zu",
+         mesh->vertices_.size(), mesh->triangles_.size(),
+         cluster_n_triangles.size(), removed_island_tris);
     if (mesh->vertices_.empty() || mesh->triangles_.empty()) {
+        LOGW("PostProcessMesh: empty after island removal");
         return mesh;
     }
 
@@ -652,8 +781,12 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
             }
             EnsureOutwardWinding(*mesh);
             mesh->ComputeVertexNormals(true);
+            LOGI("PostProcessMesh done (Poisson) in %.1fms: (%zu verts, %zu tris)",
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
+                 mesh->vertices_.size(), mesh->triangles_.size());
             return mesh;
         }
+        LOGW("PostProcessMesh: ScreenedPoisson failed or returned empty; falling back to PlaneCutCapFill");
         // Fallback to Plane Cut + Cap + Fill if Poisson fails on degenerate input
         mesh = run_smoothing_and_decimation(std::move(mesh));
         ApplyHorizontalPlaneCutAndCap(*mesh, export_opts.plane_cut_height_ratio);
@@ -665,6 +798,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
         RepairNonManifoldEdges(*mesh);
         EnsureOutwardWinding(*mesh);
         mesh->ComputeVertexNormals(true);
+        LOGI("PostProcessMesh done (Poisson fallback) in %.1fms: (%zu verts, %zu tris)",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
+             mesh->vertices_.size(), mesh->triangles_.size());
         return mesh;
     }
 
@@ -680,6 +816,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
         EnsureOutwardWinding(*mesh);
     }
     mesh->ComputeVertexNormals(true);
+    LOGI("PostProcessMesh done in %.1fms: (%zu verts, %zu tris)",
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
+         mesh->vertices_.size(), mesh->triangles_.size());
 
     return mesh;
 }
@@ -1149,6 +1288,7 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
     const std::string& raw_mesh_cache_path) {
     std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh;
     TsdfPostProcessConfig cfg;
+    const auto t_extract_start = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(volume_mutex_);
         if (!volume_) {
@@ -1157,9 +1297,14 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
         cfg = post_process_config_;
         raw_mesh = volume_->ExtractTriangleMesh();
     }
+    const double extract_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_extract_start).count();
     if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
+        LOGW("ExtractTriangleMesh: empty TSDF volume (%.1fms)", extract_ms);
         return {false, 0, 0, "Empty TSDF volume", false, 0};
     }
+    LOGI("ExtractTriangleMesh: raw_verts=%zu, raw_tris=%zu, %.1fms",
+         raw_mesh->vertices_.size(), raw_mesh->triangles_.size(), extract_ms);
     if (!raw_mesh_cache_path.empty()) {
         const std::filesystem::path p(raw_mesh_cache_path);
         if (p.has_parent_path()) {
@@ -1170,7 +1315,13 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
     }
     cfg.max_mesh_triangles = max_triangles;
     auto mesh = PostProcessMesh(std::move(raw_mesh), cfg);
-    return WritePostProcessedMeshFiles(mesh, output_glb_path, output_obj_path);
+    const auto t_write_start = std::chrono::steady_clock::now();
+    const MeshExportResult res = WritePostProcessedMeshFiles(mesh, output_glb_path, output_obj_path);
+    const double write_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_write_start).count();
+    LOGI("WritePostProcessedMeshFiles: success=%d, watertight=%d, boundary=%d, %.1fms",
+         res.success ? 1 : 0, res.is_watertight ? 1 : 0, res.boundary_edge_count, write_ms);
+    return res;
 }
 
 MeshExportResult TsdfVolumeManager::ReprocessRawMeshAndExport(

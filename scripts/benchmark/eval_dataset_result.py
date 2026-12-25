@@ -101,6 +101,171 @@ def render_mesh_solid(verts, colors, faces, view_mode, img_size=(900, 700), shad
     return img
 
 
+def compute_zbuffer_depth_error(verts, faces, data_dir: Path, roi_bounds=None, max_views: int = 25, max_dim: int = 480):
+    poses_path = data_dir / "poses.txt"
+    calib_path = data_dir / "calibration.txt"
+    sparse_dir = data_dir / "sparse_points"
+    if len(verts) == 0 or len(faces) == 0 or not poses_path.exists() or not calib_path.exists() or not sparse_dir.exists():
+        return None
+
+    fx, fy, cx, cy = map(float, calib_path.read_text().split()[:4])
+    poses = []
+    for line in poses_path.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 20:
+            continue
+        img_rel = parts[2]
+        T_wc = np.array([float(x) for x in parts[4:20]], dtype=np.float64).reshape(4, 4)
+        poses.append((img_rel, T_wc))
+    if not poses:
+        return None
+
+    first_img = data_dir / poses[0][0]
+    if not first_img.exists():
+        return None
+    full_w, full_h = Image.open(first_img).size
+    scale = float(max_dim) / float(max(full_w, full_h))
+    rw = max(16, int(round(full_w * scale)))
+    rh = max(16, int(round(full_h * scale)))
+    rfx, rfy = fx * (rw / full_w), fy * (rh / full_h)
+    rcx, rcy = cx * (rw / full_w), cy * (rh / full_h)
+
+    if len(poses) > max_views:
+        view_indices = np.linspace(0, len(poses) - 1, max_views, dtype=int)
+        sampled_poses = [poses[i] for i in view_indices]
+    else:
+        sampled_poses = poses
+
+    all_abs_err_mm = []
+    all_fsv_flags = []
+    total_visible = 0
+    total_hits = 0
+
+    for img_rel, T_wc in sampled_poses:
+        pts_path = sparse_dir / f"{Path(img_rel).stem}.txt"
+        if not pts_path.exists():
+            continue
+        pts = np.loadtxt(pts_path)
+        if pts.size == 0:
+            continue
+        pts = pts.reshape(-1, 4)[:, :3]
+        if roi_bounds is not None:
+            x0, y0, z0, x1, y1, z1 = roi_bounds
+            rm = (
+                (pts[:, 0] >= x0) & (pts[:, 0] <= x1) &
+                (pts[:, 1] >= y0) & (pts[:, 1] <= y1) &
+                (pts[:, 2] >= z0) & (pts[:, 2] <= z1)
+            )
+            pts = pts[rm]
+        if len(pts) == 0:
+            continue
+
+        R_cw = T_wc[:3, :3].T
+        t_cw = -R_cw @ T_wc[:3, 3]
+
+        pc_sfm = (R_cw @ pts.T).T + t_cw
+        z_sfm = pc_sfm[:, 2]
+        valid_sfm = z_sfm > 0.15
+        if not np.any(valid_sfm):
+            continue
+        pc_sfm = pc_sfm[valid_sfm]
+        z_sfm = z_sfm[valid_sfm]
+        u_sfm = rfx * (pc_sfm[:, 0] / z_sfm) + rcx
+        v_sfm = rfy * (pc_sfm[:, 1] / z_sfm) + rcy
+        in_img = (u_sfm >= 0.0) & (u_sfm < rw - 1.0) & (v_sfm >= 0.0) & (v_sfm < rh - 1.0)
+        if not np.any(in_img):
+            continue
+        pc_sfm = pc_sfm[in_img]
+        z_sfm = z_sfm[in_img]
+        u_px = np.round(u_sfm[in_img]).astype(np.int32)
+        v_px = np.round(v_sfm[in_img]).astype(np.int32)
+        total_visible += len(z_sfm)
+
+        # Transform mesh vertices to camera frame and rasterize triangle IDs back-to-front
+        vc = (R_cw @ verts.T).T + t_cw
+        vz = vc[:, 2]
+        f_z_all = vz[faces]
+        front_mask = np.all(f_z_all > 0.05, axis=1)
+        if not np.any(front_mask):
+            continue
+        vis_faces = faces[front_mask]
+        vis_fz = f_z_all[front_mask]
+
+        inv_vz = 1.0 / np.maximum(vz, 1e-6)
+        u_all = rfx * (vc[:, 0] * inv_vz) + rcx
+        v_all = rfy * (vc[:, 1] * inv_vz) + rcy
+        fu = u_all[vis_faces]
+        fv = v_all[vis_faces]
+        in_frustum = (
+            (fu.max(axis=1) >= 0.0) & (fu.min(axis=1) < rw) &
+            (fv.max(axis=1) >= 0.0) & (fv.min(axis=1) < rh)
+        )
+        if not np.any(in_frustum):
+            continue
+        vis_faces = vis_faces[in_frustum]
+        vis_fz = vis_fz[in_frustum]
+        fu = fu[in_frustum]
+        fv = fv[in_frustum]
+
+        z_mean = vis_fz.mean(axis=1)
+        order = np.argsort(-z_mean)  # back-to-front (largest z drawn first)
+        pts2d = np.stack([np.round(fu[order]).astype(np.int32), np.round(fv[order]).astype(np.int32)], axis=2)
+
+        id_buf = np.full((rh, rw), -1, dtype=np.int32)
+        for draw_idx, tri in enumerate(pts2d):
+            cv2.fillConvexPoly(id_buf, tri, int(draw_idx), lineType=cv2.LINE_4)
+
+        hit_draw_ids = id_buf[v_px, u_px]
+        hit_mask = hit_draw_ids >= 0
+        if not np.any(hit_mask):
+            continue
+        total_hits += int(hit_mask.sum())
+
+        hit_vis_ids = order[hit_draw_ids[hit_mask]]
+        hit_tris = vis_faces[hit_vis_ids]
+        v0 = vc[hit_tris[:, 0]]
+        v1 = vc[hit_tris[:, 1]]
+        v2 = vc[hit_tris[:, 2]]
+        n = np.cross(v1 - v0, v2 - v0)
+        rays = pc_sfm[hit_mask] / z_sfm[hit_mask, None]
+        denom = np.einsum("ij,ij->i", rays, n)
+        numer = np.einsum("ij,ij->i", v0, n)
+        z_centroid = z_mean[hit_vis_ids]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            z_plane = numer / denom
+        good_plane = (np.abs(denom) > 1e-9) & np.isfinite(z_plane) & (z_plane > 0.05) & (z_plane < 20.0)
+        z_mesh = np.where(good_plane, z_plane, z_centroid)
+
+        diff_m = z_mesh - z_sfm[hit_mask]
+        all_abs_err_mm.append(np.abs(diff_m) * 1000.0)
+        all_fsv_flags.append(diff_m < -0.05)
+
+    if total_visible == 0 or total_hits == 0:
+        return {
+            "n_views": len(sampled_poses),
+            "n_pts": total_visible,
+            "zbuf_med_err_mm": None,
+            "zbuf_mae_mm": None,
+            "zbuf_p90_err_mm": None,
+            "zbuf_cov_pct": 0.0,
+            "zbuf_fsv_50mm_pct": 0.0,
+        }
+
+    errs = np.concatenate(all_abs_err_mm)
+    fsv = np.concatenate(all_fsv_flags)
+    return {
+        "n_views": len(sampled_poses),
+        "n_pts": total_visible,
+        "zbuf_med_err_mm": round(float(np.median(errs)), 2),
+        "zbuf_mae_mm": round(float(np.mean(errs)), 2),
+        "zbuf_p90_err_mm": round(float(np.percentile(errs, 90)), 2),
+        "zbuf_cov_pct": round(float(100.0 * total_hits / total_visible), 1),
+        "zbuf_fsv_50mm_pct": round(float(100.0 * np.mean(fsv)), 1),
+    }
+
+
 def evaluate_run(run_dir: Path, data_dir: Path, label: str):
     csv_path = run_dir / "keyframe_metrics.csv"
     obj_path = run_dir / "model.obj"
@@ -148,8 +313,10 @@ def evaluate_run(run_dir: Path, data_dir: Path, label: str):
     raw_v, _, raw_f = load_obj_with_colors(raw_obj_path) if raw_obj_path.exists() else (verts, colors, faces)
 
     sfm_pts = np.load(sfm_pts_path)
+    roi_bounds = None
     if roi_path.exists():
         x0, y0, z0, x1, y1, z1 = map(float, roi_path.read_text().split())
+        roi_bounds = (x0, y0, z0, x1, y1, z1)
         roi_mask = (
             (sfm_pts[:, 0] >= x0) & (sfm_pts[:, 0] <= x1) &
             (sfm_pts[:, 1] >= y0) & (sfm_pts[:, 1] <= y1) &
@@ -217,6 +384,15 @@ def evaluate_run(run_dir: Path, data_dir: Path, label: str):
     else:
         dw_pct = 0.0
 
+    zbuf = compute_zbuffer_depth_error(verts, faces, data_dir, roi_bounds=roi_bounds)
+    if zbuf is not None and zbuf["zbuf_med_err_mm"] is not None:
+        print(
+            f"Z-Buffer Depth Error ({zbuf['n_views']} views, {zbuf['n_pts']} pts): "
+            f"median={zbuf['zbuf_med_err_mm']:.1f} mm, mean={zbuf['zbuf_mae_mm']:.1f} mm, "
+            f"P90={zbuf['zbuf_p90_err_mm']:.1f} mm, cov={zbuf['zbuf_cov_pct']:.1f}%, "
+            f"FSV(>50mm in front)={zbuf['zbuf_fsv_50mm_pct']:.1f}%"
+        )
+
     summary = {
         "label": label,
         "keyframes_accepted": n_kf,
@@ -242,6 +418,11 @@ def evaluate_run(run_dir: Path, data_dir: Path, label: str):
         "fscore_50mm_pct": round(f1_50 * 100.0, 1),
         "local_p95_p5_med_mm": round(float(np.median(cell_spans_mm)), 2) if cell_spans_mm else 0.0,
         "double_wall_cells_pct": round(dw_pct, 1),
+        "zbuf_med_err_mm": zbuf["zbuf_med_err_mm"] if zbuf else None,
+        "zbuf_mae_mm": zbuf["zbuf_mae_mm"] if zbuf else None,
+        "zbuf_p90_err_mm": zbuf["zbuf_p90_err_mm"] if zbuf else None,
+        "zbuf_cov_pct": zbuf["zbuf_cov_pct"] if zbuf else None,
+        "zbuf_fsv_50mm_pct": zbuf["zbuf_fsv_50mm_pct"] if zbuf else None,
     }
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2))
 

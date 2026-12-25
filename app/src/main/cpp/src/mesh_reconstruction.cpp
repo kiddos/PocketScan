@@ -3,11 +3,14 @@
 #include <Eigen/Dense>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -16,6 +19,17 @@
 #include <vector>
 
 #include "Reconstructors.h"
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanMesh", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanMesh", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketScanMesh", __VA_ARGS__)
+#else
+#define LOGI(...)
+#define LOGW(...)
+#define LOGE(...)
+#endif
 
 namespace pocketscan {
 
@@ -1312,16 +1326,16 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructScreenedPoisson(
     const unsigned int num_threads = std::max(1u, std::min(4u, hw_threads == 0 ? 2u : hw_threads));
     PoissonRecon::ThreadPool::SetNumThreads(num_threads);
     if (num_threads > 1) {
-#ifdef _OPENMP
-        PoissonRecon::ThreadPool::ParallelizationType = PoissonRecon::ThreadPool::OPEN_MP;
-#else
         PoissonRecon::ThreadPool::ParallelizationType = PoissonRecon::ThreadPool::ASYNC;
-#endif
     } else {
         PoissonRecon::ThreadPool::ParallelizationType = PoissonRecon::ThreadPool::NONE;
     }
 
     auto out_mesh = std::make_shared<open3d::geometry::TriangleMesh>();
+    const auto t_poisson_start = std::chrono::steady_clock::now();
+    LOGI("ReconstructScreenedPoisson start: pts=%zu, depth=%d, threads=%u, boundary=%s",
+         pts.size(), options.poisson_depth, num_threads,
+         options.poisson_dirichlet_boundary ? "dirichlet" : "neumann");
     try {
         using namespace PoissonRecon;
         constexpr unsigned int kDim = 3;
@@ -1349,17 +1363,41 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructScreenedPoisson(
             constexpr BoundaryType kBType = decltype(btype_tag)::value;
             using FEMSigPack = IsotropicUIntPack<kDim, FEMDegreeAndBType<kDegree, kBType>::Signature>;
             MemoryOrientedSampleStream sample_stream(pts, nrms, cols);
-            auto* implicit = Reconstructor::Poisson::Solver<float, kDim, FEMSigPack, ColorAux>::Solve(
+            const auto t_solve_start = std::chrono::steady_clock::now();
+            auto* raw_implicit = Reconstructor::Poisson::Solver<float, kDim, FEMSigPack, ColorAux>::Solve(
                 sample_stream,
                 s_params,
                 ColorAux(0.0f, 0.0f, 0.0f));
-            if (implicit == nullptr) {
+            std::unique_ptr<std::remove_pointer_t<decltype(raw_implicit)>> implicit(raw_implicit);
+            const double solve_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_solve_start).count();
+            if (!implicit) {
+                LOGW("ReconstructScreenedPoisson: Solver returned nullptr (%.1fms)", solve_ms);
                 return false;
             }
-            MemoryLevelSetVertexStream vertex_stream(out_mesh->vertices_, out_mesh->vertex_colors_);
-            MemoryFaceStream face_stream(out_mesh->triangles_);
-            implicit->extractLevelSet(vertex_stream, face_stream, me_params);
-            delete implicit;
+            const auto t_lvl_start = std::chrono::steady_clock::now();
+            // Extract level set single-threaded to avoid OpenMP terminate/async static-futures races
+            PoissonRecon::ThreadPool::ParallelizationType = PoissonRecon::ThreadPool::NONE;
+            auto extract_once = [&](bool force_manifold) {
+                out_mesh->vertices_.clear();
+                out_mesh->vertex_colors_.clear();
+                out_mesh->triangles_.clear();
+                me_params.forceManifold = force_manifold;
+                MemoryLevelSetVertexStream vertex_stream(out_mesh->vertices_, out_mesh->vertex_colors_);
+                MemoryFaceStream face_stream(out_mesh->triangles_);
+                implicit->extractLevelSet(vertex_stream, face_stream, me_params);
+            };
+            try {
+                extract_once(true);
+            } catch (const std::exception& e) {
+                LOGW("ReconstructScreenedPoisson extractLevelSet(forceManifold=1) failed: %s; retrying with forceManifold=0",
+                     e.what());
+                extract_once(false);
+            }
+            const double lvl_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_lvl_start).count();
+            LOGI("ReconstructScreenedPoisson solved: solve=%.1fms, extract=%.1fms, raw=(%zu verts, %zu tris)",
+                 solve_ms, lvl_ms, out_mesh->vertices_.size(), out_mesh->triangles_.size());
             return true;
         };
 
@@ -1369,11 +1407,16 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructScreenedPoisson(
         if (!ok) {
             return nullptr;
         }
+    } catch (const std::exception& e) {
+        LOGE("ReconstructScreenedPoisson exception: %s", e.what());
+        return nullptr;
     } catch (...) {
+        LOGE("ReconstructScreenedPoisson unknown exception");
         return nullptr;
     }
 
     if (out_mesh->vertices_.empty() || out_mesh->triangles_.empty()) {
+        LOGW("ReconstructScreenedPoisson produced empty mesh");
         return nullptr;
     }
 
@@ -1386,6 +1429,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructScreenedPoisson(
     }
     EnsureOutwardWinding(*out_mesh);
     out_mesh->ComputeVertexNormals(true);
+    LOGI("ReconstructScreenedPoisson done in %.1fms: (%zu verts, %zu tris)",
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_poisson_start).count(),
+         out_mesh->vertices_.size(), out_mesh->triangles_.size());
     return out_mesh;
 }
 

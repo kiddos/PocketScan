@@ -102,13 +102,21 @@ bool ResolveDepthModelConfig(
     out_opts = config.depth_options;
     out_opts.model_token =
         DeriveModelToken(out_model_path, out_opts.model_token);
-    // Use multi-threaded XNNPACK CPU (4 threads) across all models.
-    // MiDaS runs in 0.45 ms (>2000 FPS) on CPU with zero GPU/NNAPI driver context crashes,
-    // and Depth Anything V2 runs in ~2.8s without 18s ViT GPU delegate serialization hangs.
+    out_opts.num_cpu_threads = 4;
+#ifdef __ANDROID__
+    // Probe GPU -> NNAPI -> XNNPACK CPU with a 2-invoke warmup guard so fast hardware
+    // delegates are used when supported, while slow/partial ViT delegations fall back to XNNPACK.
+    out_opts.enable_gpu_delegate = true;
+    out_opts.enable_nnapi_fallback = true;
+    out_opts.enable_xnnpack_fallback = true;
+    out_opts.skip_vit_gpu_nnapi = true;
+    out_opts.enable_delegate_warmup_guard = true;
+    out_opts.max_delegate_warmup_ms = 1200.0f;
+#else
     out_opts.enable_gpu_delegate = false;
     out_opts.enable_nnapi_fallback = false;
     out_opts.enable_xnnpack_fallback = true;
-    out_opts.num_cpu_threads = 4;
+#endif
     return is_hw_depth;
 }
 
@@ -202,7 +210,8 @@ bool ReconstructionPipeline::Init(const PipelineConfig& config) {
     depth_worker_ = std::thread(&ReconstructionPipeline::DepthWorkerLoop, this);
     tsdf_worker_ = std::thread(&ReconstructionPipeline::TsdfWorkerLoop, this);
 
-    LOGI("ReconstructionPipeline initialized (voxel=%.4fm, sdf_trunc=%.4fm)",
+    LOGI("ReconstructionPipeline initialized (backend=%s, voxel=%.4fm, sdf_trunc=%.4fm)",
+         is_hw_depth ? "ARCore_Hardware_Depth" : depth_estimator_.GetActiveBackendName(),
          static_cast<double>(config.voxel_size_meters),
          static_cast<double>(config.sdf_trunc_meters));
     return true;
@@ -319,8 +328,9 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();
 
-    LOGI("ReconstructionPipeline reconfigured successfully (model=%s, voxel=%.4fm, sdf_trunc=%.4fm)",
+    LOGI("ReconstructionPipeline reconfigured successfully (model=%s, backend=%s, voxel=%.4fm, sdf_trunc=%.4fm)",
          config.model_asset_path.c_str(),
+         is_hw_depth ? "ARCore_Hardware_Depth" : depth_estimator_.GetActiveBackendName(),
          static_cast<double>(config.voxel_size_meters),
          static_cast<double>(config.sdf_trunc_meters));
     return true;
@@ -407,11 +417,16 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
             pose_graph_optimizer_.SetMaxLoopTranslationM(
                 PoseGraphOptimizer::kDefaultMaxLoopTranslationM);
         }
+        LOGI("SetRoiBoundingBox: min=(%.2f,%.2f,%.2f), max=(%.2f,%.2f,%.2f), diag=%.2fm",
+             roi_box_world.min().x(), roi_box_world.min().y(), roi_box_world.min().z(),
+             roi_box_world.max().x(), roi_box_world.max().y(), roi_box_world.max().z(),
+             roi_diag);
     }
 }
 
 void ReconstructionPipeline::SetRoiClippingEnabled(bool enabled) {
     tsdf_manager_.SetRoiClippingEnabled(enabled);
+    LOGI("SetRoiClippingEnabled: enabled=%d", enabled ? 1 : 0);
 }
 
 void ReconstructionPipeline::SetMaxDepthMeters(float max_depth_m) {
@@ -420,6 +435,7 @@ void ReconstructionPipeline::SetMaxDepthMeters(float max_depth_m) {
     metric_aligner_.SetMaxDepthRangeM(clamped, clamped + 0.60f);
     pose_graph_optimizer_.SetMaxLoopTranslationM(
         std::clamp(clamped * 0.20f, PoseGraphOptimizer::kDefaultMaxLoopTranslationM, 0.90f));
+    LOGI("SetMaxDepthMeters: max_depth=%.2fm", clamped);
 }
 
 void ReconstructionPipeline::SetTargetDepthResolution(int width, int height) {
@@ -625,6 +641,7 @@ void ReconstructionPipeline::ResetVolume() {
     pausing_workers_.store(false, std::memory_order_seq_cst);
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();
+    LOGI("ResetVolume: cleared queues, tracker, aligner, pose graph, and TSDF volume");
 }
 
 MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
@@ -632,6 +649,7 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
     const std::string& output_obj_path,
     size_t max_triangles,
     const std::string& raw_mesh_cache_path) {
+    const auto t_export_start = std::chrono::steady_clock::now();
     // Stop capturing new keyframes while draining in-flight keyframes and reconstructing.
     const bool prev_capture_enabled =
         capture_enabled_.exchange(false, std::memory_order_seq_cst);
@@ -657,11 +675,23 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
 
     const size_t node_count = pose_graph_optimizer_.GetNodeCount();
     const BaConfig ba_cfg = pose_graph_optimizer_.GetBaConfig();
+    {
+        std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
+        LOGI("ExtractAndExportMesh start: nodes=%zu, cached=%zu, uncached=%zu, ba=%d(global=%d), q_drop=(%zu,%zu)",
+             node_count, integrated_keyframes_.size(), uncached_integrated_keyframes_,
+             ba_cfg.enabled ? 1 : 0, ba_cfg.enable_global_ba ? 1 : 0,
+             capture_to_depth_queue_.DroppedCount(), depth_to_tsdf_queue_.DroppedCount());
+    }
     if (ba_cfg.enabled && ba_cfg.enable_global_ba && node_count >= 2) {
         const PoseGraphOptimizationResult opt =
             pose_graph_optimizer_.OptimizePoseGraph(ba_cfg.global_iterations);
-        if (opt.converged &&
-            (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 1.0f)) {
+        const bool will_reintegrate = opt.converged &&
+            (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 1.0f);
+        LOGI("ExtractAndExportMesh GlobalBA: converged=%d, loops=%zu, max_pose_corr=%.1fmm, max_scale_corr=%.1f%%, will_reintegrate=%d",
+             opt.converged ? 1 : 0, opt.num_loop_closures,
+             opt.max_pose_correction_m * 1000.0f, opt.max_scale_correction_pct,
+             will_reintegrate ? 1 : 0);
+        if (will_reintegrate) {
             std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
             if (uncached_integrated_keyframes_ > 0) {
                 LOGW("ExtractAndExportMesh: skipping re-integration (%zu keyframes were not cached; "
@@ -671,13 +701,16 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
                 const size_t updated =
                     pose_graph_optimizer_.ApplyOptimizedPosesToKeyframes(integrated_keyframes_);
                 if (updated > 0) {
+                    const auto t_reint_start = std::chrono::steady_clock::now();
                     tsdf_manager_.Reset();
                     for (const auto& kf : integrated_keyframes_) {
                         tsdf_manager_.IntegrateKeyframe(kf);
                     }
-                    LOGI("ExtractAndExportMesh: re-integrated %zu keyframes after g2o BA "
+                    const float reint_ms =
+                        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_reint_start).count();
+                    LOGI("ExtractAndExportMesh: re-integrated %zu keyframes after g2o BA in %.1fms "
                          "(loop_closures=%zu, max_pose_corr=%.4fm, max_scale_corr=%.1f%%)",
-                         integrated_keyframes_.size(),
+                         integrated_keyframes_.size(), reint_ms,
                          opt.num_loop_closures,
                          opt.max_pose_correction_m,
                          opt.max_scale_correction_pct);
@@ -698,6 +731,13 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
     summary.error_message = res.error_message;
     summary.is_watertight = res.is_watertight;
     summary.boundary_edge_count = res.boundary_edge_count;
+
+    const float export_ms =
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_export_start).count();
+    LOGI("ExtractAndExportMesh done in %.1fms: success=%d, verts=%d, tris=%d, watertight=%d, boundary=%d, err=\"%s\"",
+         export_ms, summary.success ? 1 : 0, summary.vertex_count, summary.triangle_count,
+         summary.is_watertight ? 1 : 0, summary.boundary_edge_count,
+         summary.error_message.c_str());
 
     pausing_workers_.store(false, std::memory_order_seq_cst);
     capture_enabled_.store(prev_capture_enabled, std::memory_order_release);
@@ -1100,7 +1140,16 @@ void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packe
         latest_depth_h_ = depth_h;
     }
 
-    depth_to_tsdf_queue_.PushDropOldest(std::move(metric_kf));
+    const uint64_t hw_frame_id = metric_kf.frame_id;
+    const bool tsdf_pushed = depth_to_tsdf_queue_.PushDropOldest(std::move(metric_kf));
+    LOGI("DepthWorker HW Depth KF #%llu [backend=ARCore_Hardware_Depth]: %dx%d, dense=%d, valid_pts=%d, %.1fms, q_drop=(%zu,%zu)",
+         static_cast<unsigned long long>(hw_frame_id),
+         depth_w, depth_h, has_dense ? 1 : 0, valid_points, elapsed_ms,
+         capture_to_depth_queue_.DroppedCount(), depth_to_tsdf_queue_.DroppedCount());
+    if (!tsdf_pushed) {
+        LOGW("depth_to_tsdf_queue dropped oldest keyframe on HW depth KF #%llu",
+             static_cast<unsigned long long>(hw_frame_id));
+    }
 }
 
 void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packet) {
@@ -1123,11 +1172,14 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     std::vector<float> pred_disparity;
     std::vector<uint8_t> resized_rgb;
     float invoke_ms = 0.0f;
+    const char* backend_name = "None";
+    const int depth_rot_cw = ((packet.depth_rotation_cw_deg % 360) + 360) % 360;
     {
         std::lock_guard<std::mutex> depth_lock(depth_estimator_mutex_);
         if (!depth_estimator_.IsInitialized()) {
             return;
         }
+        backend_name = depth_estimator_.GetActiveBackendName();
         if (dst_w <= 0 || dst_h <= 0) {
             depth_estimator_.ComputeAspectPreservingOutputSize(
                 packet.cpu_intrinsics.width,
@@ -1138,16 +1190,61 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
         if (dst_w <= 0 || dst_h <= 0) {
             return;
         }
-        if (!depth_estimator_.PreprocessAndPredictDisparity(
+        if (depth_rot_cw != 0) {
+            std::vector<uint8_t> rot_rgb;
+            int rot_src_w = 0;
+            int rot_src_h = 0;
+            RotateRgb888Cw(
                 packet.rgb_full.data(),
                 packet.cpu_intrinsics.width,
                 packet.cpu_intrinsics.height,
+                depth_rot_cw,
+                rot_rgb,
+                rot_src_w,
+                rot_src_h);
+            const bool swap_dims = (depth_rot_cw == 90 || depth_rot_cw == 270);
+            const int rot_dst_w = swap_dims ? dst_h : dst_w;
+            const int rot_dst_h = swap_dims ? dst_w : dst_h;
+            std::vector<float> rot_disparity;
+            if (!depth_estimator_.PreprocessAndPredictDisparity(
+                    rot_rgb.data(),
+                    rot_src_w,
+                    rot_src_h,
+                    rot_disparity,
+                    rot_dst_w,
+                    rot_dst_h,
+                    nullptr)) {
+                LOGE("DepthWorker: PreprocessAndPredictDisparity failed for frame #%llu", static_cast<unsigned long long>(packet.frame_id));
+                return;
+            }
+            UnrotateFloatMapCw(
+                rot_disparity.data(),
+                rot_dst_w,
+                rot_dst_h,
+                depth_rot_cw,
                 pred_disparity,
                 dst_w,
+                dst_h);
+            resized_rgb.resize(static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) * 3u);
+            ResizeRgbBilinear(
+                packet.rgb_full.data(),
+                packet.cpu_intrinsics.width,
+                packet.cpu_intrinsics.height,
+                dst_w,
                 dst_h,
-                &resized_rgb)) {
-            LOGE("DepthWorker: PreprocessAndPredictDisparity failed for frame #%llu", static_cast<unsigned long long>(packet.frame_id));
-            return;
+                resized_rgb.data());
+        } else {
+            if (!depth_estimator_.PreprocessAndPredictDisparity(
+                    packet.rgb_full.data(),
+                    packet.cpu_intrinsics.width,
+                    packet.cpu_intrinsics.height,
+                    pred_disparity,
+                    dst_w,
+                    dst_h,
+                    &resized_rgb)) {
+                LOGE("DepthWorker: PreprocessAndPredictDisparity failed for frame #%llu", static_cast<unsigned long long>(packet.frame_id));
+                return;
+            }
         }
         invoke_ms = depth_estimator_.GetLastInferenceMs();
     }
@@ -1173,16 +1270,26 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     const float total_kf_ms =
         std::chrono::duration<float, std::milli>(t_align_end - t_kf_depth_start).count();
 
-    LOGI("DepthWorker: Keyframe #%llu pipeline complete in %.2f ms (depth_est=%.2f ms [invoke=%.2f ms], metric_align=%.2f ms, valid=%d, pts=%zu, arcore_pts=%zu, s=%.3f, t=%.3f)",
-         static_cast<unsigned long long>(packet.frame_id), total_kf_ms, depth_ms, invoke_ms,
+    LOGI("DepthWorker: Keyframe #%llu [backend=%s, rot=%d] pipeline complete in %.2f ms (depth_est=%.2f ms [invoke=%.2f ms], metric_align=%.2f ms, valid=%d, pts=%zu, arcore_pts=%zu, s=%.3f, t=%.3f, conf=%.2f, fit_err=%.1f%%, warp=%d, tilt=(%.2f,%.2f), q_drop=(%zu,%zu))",
+         static_cast<unsigned long long>(packet.frame_id), backend_name, depth_rot_cw,
+         total_kf_ms, depth_ms, invoke_ms,
          align_ms, align_res.valid ? 1 : 0, align_res.num_correspondences, align_res.arcore_correspondences,
-         align_res.scale, align_res.shift);
+         align_res.scale, align_res.shift,
+         metric_kf.alignment_confidence, align_res.fit_med_rel_err * 100.0f,
+         align_res.has_nonlinear_warp ? 1 : 0, align_res.tilt_u, align_res.tilt_v,
+         capture_to_depth_queue_.DroppedCount(), depth_to_tsdf_queue_.DroppedCount());
+#ifndef __ANDROID__
+    (void)backend_name;
+#endif
 
     matched_sparse_points_.store(
         static_cast<int>(align_res.num_correspondences),
         std::memory_order_relaxed);
 
     if (!align_res.valid) {
+        LOGW("DepthWorker: Keyframe #%llu skipped TSDF (alignment invalid, pts=%zu, arcore_pts=%zu)",
+             static_cast<unsigned long long>(packet.frame_id),
+             align_res.num_correspondences, align_res.arcore_correspondences);
         // Still publish a relative depth preview so the PiP heatmap is visible even when
         // metric alignment fails (low texture / too few sparse correspondences).
         std::vector<float> preview = BuildRelativeDepthPreview(
@@ -1209,7 +1316,12 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
         latest_depth_h_ = metric_kf.depth_intrinsics.height;
     }
 
-    depth_to_tsdf_queue_.PushDropOldest(std::move(metric_kf));
+    const uint64_t kf_id = packet.frame_id;
+    const bool tsdf_pushed = depth_to_tsdf_queue_.PushDropOldest(std::move(metric_kf));
+    if (!tsdf_pushed) {
+        LOGW("depth_to_tsdf_queue dropped oldest keyframe on KF #%llu (total_drops=%zu)",
+             static_cast<unsigned long long>(kf_id), depth_to_tsdf_queue_.DroppedCount());
+    }
 }
 
 void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyframe& metric_kf) {

@@ -126,5 +126,57 @@ TEST(ImagePreprocessTest, ResizeAndNormalizeRgbNeonProducesCorrectImageNetTensor
     }
 }
 
+TEST(ImagePreprocessTest, RotateRgbAndUnrotateFloatMapRoundTripAllAngles) {
+    constexpr int W = 7;
+    constexpr int H = 5;
+    std::vector<uint8_t> rgb(W * H * 3);
+    for (int v = 0; v < H; ++v) {
+        for (int u = 0; u < W; ++u) {
+            const size_t idx = static_cast<size_t>(v * W + u) * 3u;
+            rgb[idx + 0] = static_cast<uint8_t>(u * 30 + 1);
+            rgb[idx + 1] = static_cast<uint8_t>(v * 40 + 2);
+            rgb[idx + 2] = static_cast<uint8_t>((u + v) * 10 + 3);
+        }
+    }
+
+    for (int rot : {0, 90, 180, 270}) {
+        std::vector<uint8_t> rot_rgb;
+        int rw = 0;
+        int rh = 0;
+        RotateRgb888Cw(rgb.data(), W, H, rot, rot_rgb, rw, rh);
+        if (rot == 90 || rot == 270) {
+            ASSERT_EQ(rw, H);
+            ASSERT_EQ(rh, W);
+        } else {
+            ASSERT_EQ(rw, W);
+            ASSERT_EQ(rh, H);
+        }
+
+        // Verify orientation on (0,0) and (W-1,0)
+        if (rot == 90) {
+            // (0,0) -> (H-1, 0), (W-1, 0) -> (H-1, W-1)
+            EXPECT_EQ(rot_rgb[static_cast<size_t>(H - 1) * 3u + 0u], rgb[0]);
+            EXPECT_EQ(rot_rgb[(static_cast<size_t>(W - 1) * H + (H - 1)) * 3u + 0u],
+                      rgb[static_cast<size_t>(W - 1) * 3u + 0u]);
+        }
+
+        // Convert rotated RGB channel 0 + 0.5*ch1 into float map and unrotate back
+        std::vector<float> rot_f(static_cast<size_t>(rw * rh));
+        for (size_t i = 0; i < rot_f.size(); ++i) {
+            rot_f[i] = static_cast<float>(rot_rgb[i * 3 + 0]) +
+                       0.01f * static_cast<float>(rot_rgb[i * 3 + 1]);
+        }
+        std::vector<float> unrot_f;
+        UnrotateFloatMapCw(rot_f.data(), rw, rh, rot, unrot_f, W, H);
+        ASSERT_EQ(unrot_f.size(), static_cast<size_t>(W * H));
+        for (int i = 0; i < W * H; ++i) {
+            const float expected =
+                static_cast<float>(rgb[static_cast<size_t>(i) * 3u + 0u]) +
+                0.01f * static_cast<float>(rgb[static_cast<size_t>(i) * 3u + 1u]);
+            EXPECT_FLOAT_EQ(unrot_f[static_cast<size_t>(i)], expected);
+        }
+    }
+}
+
 }  // namespace
 }  // namespace pocketscan

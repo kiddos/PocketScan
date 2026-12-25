@@ -182,6 +182,14 @@ public:
     static float ComputeRotationAngleRad(const Eigen::Matrix3f& R_a, const Eigen::Matrix3f& R_b);
 
     /**
+     * Computes the clockwise rotation (0, 90, 180, 270 degrees) needed to orient the
+     * raw camera sensor image gravity-upright for monocular depth inference.
+     */
+    static int ComputeGravityUprightRotationCwDeg(
+        const Eigen::Matrix4f& T_wc_cv,
+        int fallback_display_rotation = -1);
+
+    /**
      * Counts the number of sparse 3D points with confidence >= min_confidence.
      */
     static int CountValidFeaturePoints(

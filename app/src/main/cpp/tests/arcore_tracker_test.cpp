@@ -217,5 +217,40 @@ TEST(ArCoreTrackerTest, EndToEndMockScanTrajectoryPopulatesRingBuffer) {
     }
 }
 
+TEST(ArCoreTrackerTest, ComputeGravityUprightRotationHandlesAllOrientations) {
+    // 1. Landscape upright: camera +Y down == world -Y down -> T_wc_cv(1,1) = -1 -> 0 deg
+    Eigen::Matrix4f T_land = Eigen::Matrix4f::Identity();
+    T_land(1, 1) = -1.0f;
+    EXPECT_EQ(ArCoreTracker::ComputeGravityUprightRotationCwDeg(T_land), 0);
+
+    // 2. Android portrait: sensor +X points world -Y down -> T_wc_cv(1,0) = -1 -> 90 deg CW
+    Eigen::Matrix4f T_port = Eigen::Matrix4f::Identity();
+    T_port(1, 0) = -1.0f;
+    T_port(1, 1) = 0.0f;
+    T_port(0, 0) = 0.0f;
+    T_port(0, 1) = 1.0f;
+    EXPECT_EQ(ArCoreTracker::ComputeGravityUprightRotationCwDeg(T_port), 90);
+
+    // 3. Upside-down landscape: T_wc_cv(1,1) = +1 -> 180 deg
+    Eigen::Matrix4f T_inv = Eigen::Matrix4f::Identity();
+    T_inv(1, 1) = 1.0f;
+    EXPECT_EQ(ArCoreTracker::ComputeGravityUprightRotationCwDeg(T_inv), 180);
+
+    // 4. Reverse portrait: T_wc_cv(1,0) = +1 -> 270 deg CW
+    Eigen::Matrix4f T_rport = Eigen::Matrix4f::Identity();
+    T_rport(1, 0) = 1.0f;
+    T_rport(1, 1) = 0.0f;
+    EXPECT_EQ(ArCoreTracker::ComputeGravityUprightRotationCwDeg(T_rport), 270);
+
+    // 5. Straight down: gx = gy = 0 -> uses display_rotation fallback
+    Eigen::Matrix4f T_down = Eigen::Matrix4f::Identity();
+    T_down(1, 0) = 0.0f;
+    T_down(1, 1) = 0.0f;
+    EXPECT_EQ(ArCoreTracker::ComputeGravityUprightRotationCwDeg(T_down, 0), 90);
+    EXPECT_EQ(ArCoreTracker::ComputeGravityUprightRotationCwDeg(T_down, 1), 0);
+    EXPECT_EQ(ArCoreTracker::ComputeGravityUprightRotationCwDeg(T_down, 2), 270);
+    EXPECT_EQ(ArCoreTracker::ComputeGravityUprightRotationCwDeg(T_down, 3), 180);
+}
+
 }  // namespace
 }  // namespace pocketscan

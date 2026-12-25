@@ -364,5 +364,175 @@ TEST(MetricDepthAlignerTest, FitQualityGateRejectsHighRelErrorWithoutPoisoningPr
     EXPECT_NEAR(res2.shift, 0.1f, 0.01f);
 }
 
+TEST(MetricDepthAlignerTest, NonlinearRbfAndDisparityWarpReducesNonAffineDistortionAndPreservesCleanAffine) {
+    constexpr int W = 40;
+    constexpr int H = 40;
+    const size_t N = W * H;
+
+    // Helper to evaluate MAE between recovered depth and ground truth
+    auto eval_mae = [&](const std::vector<float>& pred, const std::vector<float>& gt) -> double {
+        double sum = 0.0;
+        for (size_t i = 0; i < gt.size(); ++i) sum += std::abs(pred[i] - gt[i]);
+        return sum / static_cast<double>(gt.size());
+    };
+
+    // 1. Clean affine depth: 1/z = 0.25 * d + 0.15
+    std::vector<float> disp_clean(N), gt_clean(N);
+    std::vector<Correspondence> corrs_clean;
+    for (int v = 0; v < H; ++v) {
+        const float vn = (static_cast<float>(v) + 0.5f) / H - 0.5f;
+        for (int u = 0; u < W; ++u) {
+            const float un = (static_cast<float>(u) + 0.5f) / W - 0.5f;
+            const float d = 2.0f + 1.5f * un + 1.0f * vn;
+            const float iz = 0.25f * d + 0.15f;
+            disp_clean[v * W + u] = d;
+            gt_clean[v * W + u] = 1.0f / iz;
+            if ((u % 4 == 0) && (v % 4 == 0)) {
+                corrs_clean.push_back({d, iz, 1.0f, un, vn});
+            }
+        }
+    }
+    MetricDepthAligner clean_aligner;
+    clean_aligner.SetMaxDepthRangeM(4.5f, 5.1f);
+    const auto r_clean = clean_aligner.SolveScaleAndShift(corrs_clean);
+    ASSERT_TRUE(r_clean.valid);
+    EXPECT_FALSE(r_clean.has_nonlinear_warp);
+    std::vector<float> out_clean(N, 0.0f);
+    MetricDepthAligner::RecoverMetricDepth(
+        disp_clean.data(), W, H, r_clean.scale, r_clean.shift,
+        out_clean.data(), 5.1f, r_clean.tilt_u, r_clean.tilt_v, &r_clean);
+    EXPECT_LT(eval_mae(out_clean, gt_clean), 0.001);
+
+    // 2. Non-affine depth: 1/z = 0.25*d + 0.15 + 0.08*(d_std^2 - 1) + local Gaussian bump
+    std::vector<float> disp_nl(N), gt_nl(N);
+    std::vector<Correspondence> corrs_nl;
+    double mean_d = 0.0;
+    for (int v = 0; v < H; ++v) {
+        const float vn = (static_cast<float>(v) + 0.5f) / H - 0.5f;
+        for (int u = 0; u < W; ++u) {
+            const float un = (static_cast<float>(u) + 0.5f) / W - 0.5f;
+            const float d = 2.0f + 1.8f * un + 1.2f * vn;
+            disp_nl[v * W + u] = d;
+            mean_d += d;
+        }
+    }
+    mean_d /= static_cast<double>(N);
+    double var_d = 0.0;
+    for (float d : disp_nl) var_d += (d - mean_d) * (d - mean_d);
+    const float std_d = static_cast<float>(std::sqrt(var_d / static_cast<double>(N)));
+
+    for (int v = 0; v < H; ++v) {
+        const float vn = (static_cast<float>(v) + 0.5f) / H - 0.5f;
+        for (int u = 0; u < W; ++u) {
+            const float un = (static_cast<float>(u) + 0.5f) / W - 0.5f;
+            const float d = disp_nl[v * W + u];
+            const float ds = (d - static_cast<float>(mean_d)) / std_d;
+            const float bump = 0.18f * std::exp(-((un - 0.15f) * (un - 0.15f) + (vn + 0.15f) * (vn + 0.15f)) / (2.0f * 0.22f * 0.22f));
+            const float iz = std::max(0.25f, 0.25f * d + 0.15f + 0.08f * (ds * ds - 1.0f) + bump);
+            gt_nl[v * W + u] = 1.0f / iz;
+            if ((u % 4 == 0) && (v % 4 == 0)) {
+                corrs_nl.push_back({d, iz, 1.0f, un, vn});
+            }
+        }
+    }
+
+    MetricDepthAligner no_warp_aligner;
+    no_warp_aligner.SetMaxDepthRangeM(4.5f, 5.1f);
+    auto cfg_no = no_warp_aligner.GetConfig();
+    cfg_no.enable_nonlinear_warp = false;
+    no_warp_aligner.SetConfig(cfg_no);
+    const auto r_no = no_warp_aligner.SolveScaleAndShift(corrs_nl);
+    ASSERT_TRUE(r_no.valid);
+    std::vector<float> out_no(N, 0.0f);
+    MetricDepthAligner::RecoverMetricDepth(
+        disp_nl.data(), W, H, r_no.scale, r_no.shift,
+        out_no.data(), 5.1f, r_no.tilt_u, r_no.tilt_v, &r_no);
+
+    MetricDepthAligner warp_aligner;
+    warp_aligner.SetMaxDepthRangeM(4.5f, 5.1f);
+    const auto r_warp = warp_aligner.SolveScaleAndShift(corrs_nl);
+    ASSERT_TRUE(r_warp.valid);
+    EXPECT_TRUE(r_warp.has_nonlinear_warp);
+    std::vector<float> out_warp(N, 0.0f);
+    MetricDepthAligner::RecoverMetricDepth(
+        disp_nl.data(), W, H, r_warp.scale, r_warp.shift,
+        out_warp.data(), 5.1f, r_warp.tilt_u, r_warp.tilt_v, &r_warp);
+
+    EXPECT_LT(eval_mae(out_warp, gt_nl), eval_mae(out_no, gt_nl) * 0.5);
+}
+
+TEST(MetricDepthAlignerTest, RawDepthAspectCenterCropAligns16x9To4x3) {
+    // Disparity map at 336x252 (4:3) with a distinct vertical depth ramp:
+    // z(v) = 0.5 + 0.5 * (v / H) -> d_pred = 1 / z(v)
+    constexpr int W = 336;
+    constexpr int H = 252;
+    std::vector<float> disp(W * H);
+    for (int v = 0; v < H; ++v) {
+        const float z = 0.5f + 0.5f * (static_cast<float>(v) + 0.5f) / static_cast<float>(H);
+        for (int u = 0; u < W; ++u) {
+            disp[v * W + u] = 1.0f / z;
+        }
+    }
+
+    // Raw depth at 160x90 (16:9) representing the center 336x189 crop of the 4:3 frame
+    // (v_rgb in [31.5, 220.5]). If stretched instead of center-cropped, top/bottom rows
+    // would disagree by ~12% in depth!
+    constexpr int RW = 160;
+    constexpr int RH = 90;
+    std::vector<uint16_t> raw_mm(RW * RH);
+    std::vector<uint8_t> raw_conf(RW * RH, 240);
+    const float crop_h = static_cast<float>(W) / (static_cast<float>(RW) / static_cast<float>(RH));
+    const float crop_y0 = 0.5f * (static_cast<float>(H) - crop_h);
+    for (int r = 0; r < RH; ++r) {
+        const float v_rgb = crop_y0 + (static_cast<float>(r) + 0.5f) * crop_h / static_cast<float>(RH) - 0.5f;
+        const float z = 0.5f + 0.5f * (v_rgb + 0.5f) / static_cast<float>(H);
+        const uint16_t d_mm = static_cast<uint16_t>(std::lround(z * 1000.0f));
+        for (int c = 0; c < RW; ++c) {
+            raw_mm[r * RW + c] = d_mm;
+        }
+    }
+
+    Intrinsics K{300.0f, 300.0f, 168.0f, 126.0f, W, H};
+    const auto corrs = MetricDepthAligner::BuildCorrespondences(
+        disp.data(), W, H, K, Eigen::Matrix4f::Identity(), {},
+        raw_mm.data(), raw_conf.data(), RW, RH, 2.5f, 8);
+    ASSERT_GT(corrs.size(), 150u);
+    for (const auto& c : corrs) {
+        EXPECT_NEAR(c.d_pred, c.d_metric, 0.015f);
+    }
+}
+
+TEST(MetricDepthAlignerTest, SparseOrClusteredAnchorsSkipNonlinearWarp) {
+    // 1. Sparse (< 64) correspondences with nonlinear distortion must NOT trigger warp
+    std::vector<Correspondence> sparse;
+    for (int i = 0; i < 40; ++i) {
+        const float un = -0.4f + 0.8f * static_cast<float>(i % 8) / 7.0f;
+        const float vn = -0.4f + 0.8f * static_cast<float>(i / 8) / 4.0f;
+        const float d = 1.0f + 0.5f * un + 0.4f * vn;
+        const float iz = 0.5f * d + 0.2f + 0.15f * std::exp(-(un * un + vn * vn) / 0.1f);
+        sparse.push_back({d, iz, 1.0f, un, vn});
+    }
+    MetricDepthAligner aligner_sparse;
+    const auto r_sparse = aligner_sparse.SolveScaleAndShift(sparse);
+    ASSERT_TRUE(r_sparse.valid);
+    EXPECT_FALSE(r_sparse.has_nonlinear_warp);
+
+    // 2. Dense (>= 64) but spatially clustered (uv_std < 0.14) must NOT trigger warp
+    std::vector<Correspondence> clustered;
+    for (int r = 0; r < 9; ++r) {
+        for (int c = 0; c < 9; ++c) {
+            const float un = -0.10f + 0.20f * static_cast<float>(c) / 8.0f;
+            const float vn = -0.10f + 0.20f * static_cast<float>(r) / 8.0f;
+            const float d = 1.0f + 1.5f * un + 1.5f * vn;
+            const float iz = 0.5f * d + 0.2f + 0.15f * std::exp(-(un * un + vn * vn) / 0.01f);
+            clustered.push_back({d, iz, 1.0f, un, vn});
+        }
+    }
+    MetricDepthAligner aligner_clust;
+    const auto r_clust = aligner_clust.SolveScaleAndShift(clustered);
+    ASSERT_TRUE(r_clust.valid);
+    EXPECT_FALSE(r_clust.has_nonlinear_warp);
+}
+
 }  // namespace
 }  // namespace pocketscan

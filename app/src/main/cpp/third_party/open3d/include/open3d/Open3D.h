@@ -121,7 +121,8 @@ public:
     void Integrate(
         const geometry::RGBDImage& image,
         const camera::PinholeCameraIntrinsic& intrinsic,
-        const Eigen::Matrix4d& extrinsic);
+        const Eigen::Matrix4d& extrinsic,
+        float frame_weight = 1.0f);
 
     std::shared_ptr<geometry::TriangleMesh> ExtractTriangleMesh();
 

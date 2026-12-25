@@ -83,17 +83,17 @@ def make_summary_figure(summaries, datasets, models, out_root: Path):
             s = summaries.get((name, m_key), {})
             title = (
                 f"{name} | {m_key} (KFs {s.get('keyframes_aligned','?')}/{s.get('keyframes_accepted','?')})\n"
-                f"SfM_med={s.get('sfm_to_mesh_med_mm','?')}mm | "
+                f"SfM={s.get('sfm_to_mesh_med_mm','?')}mm | ZBuf={s.get('zbuf_med_err_mm','?')}mm | "
                 f"F@30={s.get('fscore_30mm_pct','?')}% | F@50={s.get('fscore_50mm_pct','?')}%"
             )
-            ax.set_title(title, color="#e6edf3", fontsize=9.0, pad=5)
+            ax.set_title(title, color="#e6edf3", fontsize=8.0, pad=5)
             ax.axis("off")
 
     ax_tbl = fig.add_subplot(gs[n_model_rows, :])
     ax_tbl.axis("off")
     cols = [
         "Dataset", "Model", "KFs", "Scale CV", "Depth MAE", "SfM->Mesh",
-        "Mesh->SfM", "Rec@30", "Prec@30", "F@30", "F@50", "Verts/Tris", "DoubleWall"
+        "Mesh->SfM", "ZBuf Med", "ZBuf FSV", "Rec@30", "Prec@30", "F@30", "F@50", "Verts/Tris", "DoubleWall"
     ]
     rows_data = []
     for ds in datasets:
@@ -108,6 +108,8 @@ def make_summary_figure(summaries, datasets, models, out_root: Path):
                 f"{s.get('depth_med_mae_mm','?')} mm",
                 f"{s.get('sfm_to_mesh_med_mm','?')} mm",
                 f"{s.get('mesh_to_sfm_med_mm','?')} mm",
+                f"{s.get('zbuf_med_err_mm','?')} mm",
+                f"{s.get('zbuf_fsv_50mm_pct','?')}%",
                 f"{s.get('recall_30mm_pct','?')}%",
                 f"{s.get('prec_30mm_pct','?')}%",
                 f"{s.get('fscore_30mm_pct','?')}%",

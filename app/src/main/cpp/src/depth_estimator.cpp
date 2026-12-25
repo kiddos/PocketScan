@@ -1109,6 +1109,7 @@ void DepthEstimator::Shutdown() {
     }
     model_buffer_.clear();
     active_backend_ = DepthBackendDelegate::kNone;
+    last_backend_summary_.clear();
     input_width_ = 0;
     input_height_ = 0;
     input_channels_ = 0;
@@ -1283,6 +1284,98 @@ bool DepthEstimator::ResetModel() {
     return true;
 }
 
+const char* DepthEstimator::GetBackendName(DepthBackendDelegate backend) noexcept {
+    switch (backend) {
+        case DepthBackendDelegate::kGpuDelegateV2Fp16: return "GPU_Delegate_V2_FP16";
+        case DepthBackendDelegate::kNnapi: return "NNAPI_NPU_GPU";
+        case DepthBackendDelegate::kXnnpackCpu: return "XNNPACK_CPU";
+        case DepthBackendDelegate::kDefaultCpu: return "Default_CPU";
+        default: return "None";
+    }
+}
+
+bool DepthEstimator::ValidateDelegateWithWarmup(
+    DepthBackendDelegate candidate_backend,
+    const char* delegate_name,
+    float max_steady_ms,
+    std::string& out_reason) {
+    if (interpreter_ == nullptr || input_width_ <= 0 || input_height_ <= 0 ||
+        output_width_ <= 0 || output_height_ <= 0) {
+        out_reason = "invalid_dims";
+        return false;
+    }
+
+    const size_t in_count =
+        static_cast<size_t>(input_width_) * static_cast<size_t>(input_height_) * 3u;
+    const size_t out_count =
+        static_cast<size_t>(output_width_) * static_cast<size_t>(output_height_);
+    std::vector<float> warmup_in(in_count, 0.0f);
+    const float inv_denom = 1.0f / static_cast<float>(std::max(1, input_width_ + input_height_));
+    for (int y = 0; y < input_height_; ++y) {
+        for (int x = 0; x < input_width_; ++x) {
+            const float val = static_cast<float>(x + y) * inv_denom;
+            const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(input_width_) +
+                                static_cast<size_t>(x)) * 3u;
+            warmup_in[idx + 0] = val;
+            warmup_in[idx + 1] = val;
+            warmup_in[idx + 2] = val;
+        }
+    }
+    std::vector<float> warmup_out(out_count, 0.0f);
+
+    const DepthBackendDelegate prev_backend = active_backend_;
+    active_backend_ = candidate_backend;
+
+    auto check_finite = [&]() -> bool {
+        for (float v : warmup_out) {
+            if (!std::isfinite(v)) return false;
+        }
+        return true;
+    };
+
+    const float cold_limit_ms = std::max(max_steady_ms * 4.0f, 5000.0f);
+    const bool ok1 = PredictDisparity(warmup_in.data(), warmup_out.data());
+    const float t1_ms = last_inference_ms_;
+    if (!ok1 || !check_finite()) {
+        active_backend_ = prev_backend;
+        out_reason = ok1 ? "nan_inf_warmup1" : "invoke1_fail";
+        LOGW("Warmup guard rejected %s: %s", delegate_name, out_reason.c_str());
+        return false;
+    }
+    if (t1_ms > cold_limit_ms) {
+        active_backend_ = prev_backend;
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "rejected(cold=%.0fms)", t1_ms);
+        out_reason = buf;
+        LOGW("Warmup guard rejected %s: cold=%.1fms > limit=%.1fms",
+             delegate_name, t1_ms, cold_limit_ms);
+        return false;
+    }
+
+    const bool ok2 = PredictDisparity(warmup_in.data(), warmup_out.data());
+    const float t2_ms = last_inference_ms_;
+    active_backend_ = prev_backend;
+    if (!ok2 || !check_finite()) {
+        out_reason = ok2 ? "nan_inf_warmup2" : "invoke2_fail";
+        LOGW("Warmup guard rejected %s: %s", delegate_name, out_reason.c_str());
+        return false;
+    }
+    if (t2_ms > max_steady_ms) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "rejected(steady=%.0fms)", t2_ms);
+        out_reason = buf;
+        LOGW("Warmup guard rejected %s: steady=%.1fms > limit=%.1fms (cold=%.1fms)",
+             delegate_name, t2_ms, max_steady_ms, t1_ms);
+        return false;
+    }
+
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "ok(cold=%.0fms,steady=%.0fms)", t1_ms, t2_ms);
+    out_reason = buf;
+    LOGI("Warmup guard accepted %s: cold=%.1fms, steady=%.1fms", delegate_name, t1_ms, t2_ms);
+    return true;
+}
+
 bool DepthEstimator::SetupInterpreterWithFallbackChain(
     const std::string& cache_dir,
     const DepthEstimatorOptions& options) {
@@ -1294,51 +1387,56 @@ bool DepthEstimator::SetupInterpreterWithFallbackChain(
          has_builtin_imagenet_norm_ ? "built-in ImageNet norm (feed [0, 1])"
                                     : "external ImageNet norm");
 
+    std::string gpu_status = options.enable_gpu_delegate ? "not_tried" : "disabled";
+    std::string nnapi_status = options.enable_nnapi_fallback ? "not_tried" : "disabled";
+    std::string xnnpack_status = options.enable_xnnpack_fallback ? "not_tried" : "disabled";
+
+    auto finalize_backend = [&](DepthBackendDelegate chosen) {
+        active_backend_ = chosen;
+        char summary_buf[512];
+        std::snprintf(
+            summary_buf,
+            sizeof(summary_buf),
+            "active=%s (model=%s, %dx%d, threads=%d | gpu=%s, nnapi=%s, xnnpack=%s)",
+            GetBackendName(chosen),
+            model_token_.c_str(),
+            input_width_,
+            input_height_,
+            options.num_cpu_threads,
+            gpu_status.c_str(),
+            nnapi_status.c_str(),
+            xnnpack_status.c_str());
+        last_backend_summary_ = summary_buf;
+        LOGI("DepthEstimator backend decision: %s", last_backend_summary_.c_str());
+    };
+
     // Attempt 1: GPU Delegate V2 (FP16 + kernel serialization cache)
     if (options.enable_gpu_delegate) {
-        if (ResetModel() && TryInitWithGpuDelegate(cache_dir_, options)) {
-            active_backend_ = DepthBackendDelegate::kGpuDelegateV2Fp16;
-            LOGI(
-                "DepthEstimator initialized with GPU Delegate V2 FP16 (%dx%d)",
-                input_width_,
-                input_height_);
+        if (ResetModel() && TryInitWithGpuDelegate(cache_dir_, options, &gpu_status)) {
+            finalize_backend(DepthBackendDelegate::kGpuDelegateV2Fp16);
             return true;
         }
     }
 
-    // Attempt 2: XNNPACK Multi-Threaded CPU Delegate (4 threads)
-    if (options.enable_xnnpack_fallback) {
-        if (ResetModel() && TryInitWithXnnpackDelegate(options)) {
-            active_backend_ = DepthBackendDelegate::kXnnpackCpu;
-            LOGI(
-                "DepthEstimator initialized with XNNPACK CPU fallback (%dx%d, threads=%d)",
-                input_width_,
-                input_height_,
-                options.num_cpu_threads);
-            return true;
-        }
-    }
-
-    // Attempt 3: NNAPI Hardware Accelerator (Tensor NPU / GPU)
+    // Attempt 2: NNAPI Hardware Accelerator (Tensor NPU / GPU)
     if (options.enable_nnapi_fallback) {
-        if (ResetModel() && TryInitWithNnapiDelegate(options)) {
-            active_backend_ = DepthBackendDelegate::kNnapi;
-            LOGI(
-                "DepthEstimator initialized with NNAPI hardware accelerator (%dx%d)",
-                input_width_,
-                input_height_);
+        if (ResetModel() && TryInitWithNnapiDelegate(options, &nnapi_status)) {
+            finalize_backend(DepthBackendDelegate::kNnapi);
+            return true;
+        }
+    }
+
+    // Attempt 3: XNNPACK Multi-Threaded CPU Delegate
+    if (options.enable_xnnpack_fallback) {
+        if (ResetModel() && TryInitWithXnnpackDelegate(options, &xnnpack_status)) {
+            finalize_backend(DepthBackendDelegate::kXnnpackCpu);
             return true;
         }
     }
 
     // Attempt 4: Default Multi-Threaded CPU Interpreter
     if (ResetModel() && TryInitWithDefaultCpu(options)) {
-        active_backend_ = DepthBackendDelegate::kDefaultCpu;
-        LOGI(
-            "DepthEstimator initialized with Default CPU interpreter (%dx%d, threads=%d)",
-            input_width_,
-            input_height_,
-            options.num_cpu_threads);
+        finalize_backend(DepthBackendDelegate::kDefaultCpu);
         return true;
     }
 
@@ -1348,19 +1446,21 @@ bool DepthEstimator::SetupInterpreterWithFallbackChain(
 
 bool DepthEstimator::TryInitWithGpuDelegate(
     const std::string& cache_dir,
-    const DepthEstimatorOptions& options) {
+    const DepthEstimatorOptions& options,
+    std::string* out_status) {
     if (options.simulate_gpu_delegate_failure) {
-        LOGW("Simulating GPU delegate failure; falling back to XNNPACK CPU.");
+        LOGW("Simulating GPU delegate failure; falling back.");
+        if (out_status) *out_status = "simulated_fail";
         return false;
     }
 
     // Depth Anything V2 & Distill-Any-Depth are Vision Transformers (DINOv2 backbone).
-    // TFLite GPU Delegate does not support broadcasting on token embeddings [1370, 384],
-    // so it delegates only 46 ops (7.6%) to GPU and leaves 552 ViT ops on slow reference CPU,
-    // causing an 18.2s inference delay. We bypass directly to XNNPACK CPU.
-    if (model_token_.find("depth_anything") != std::string::npos ||
-        model_token_.find("distill_any_depth") != std::string::npos) {
-        LOGI("DINOv2 ViT depth model detected: skipping GPU delegate (bypassing to XNNPACK CPU).");
+    // Optionally bypass GPU delegate when skip_vit_gpu_nnapi is enabled.
+    if (options.skip_vit_gpu_nnapi &&
+        (model_token_.find("depth_anything") != std::string::npos ||
+         model_token_.find("distill_any_depth") != std::string::npos)) {
+        LOGI("DINOv2 ViT depth model detected: skipping GPU delegate (skip_vit_gpu_nnapi=1).");
+        if (out_status) *out_status = "skipped(vit)";
         return false;
     }
 
@@ -1440,33 +1540,60 @@ bool DepthEstimator::TryInitWithGpuDelegate(
     };
 
     // Attempt 1A: GPU Delegate with kernel serialization cache (if cache_dir is specified)
+    bool gpu_ready = false;
     if (!cache_dir.empty()) {
         if (attempt_init(true)) {
-            return true;
+            gpu_ready = true;
+        } else {
+            ResetModel();
+            LOGW("GPU delegate with serialization cache failed; retrying without serialization...");
         }
-        ResetModel();
-        LOGW("GPU delegate with serialization cache failed; retrying without serialization...");
     }
 
     // Attempt 1B: GPU Delegate without serialization (works on OpenGL ES / Vulkan fallback backends)
-    if (attempt_init(false)) {
-        LOGI("GPU delegate initialized successfully without serialization.");
-        return true;
+    if (!gpu_ready && attempt_init(false)) {
+        LOGI("GPU delegate initialized without serialization.");
+        gpu_ready = true;
     }
 
-    LOGW("GPU Delegate tensor allocation failed; falling back to NNAPI / CPU.");
-    return false;
-}
-
-bool DepthEstimator::TryInitWithNnapiDelegate(const DepthEstimatorOptions& options) {
-    if (options.simulate_nnapi_delegate_failure) {
-        LOGW("Simulating NNAPI delegate failure; falling back to XNNPACK CPU.");
+    if (!gpu_ready) {
+        LOGW("GPU Delegate tensor allocation failed; falling back.");
+        if (out_status) *out_status = alloc_failed ? "fail(alloc)" : "fail(init)";
         return false;
     }
 
-    if (model_token_.find("depth_anything") != std::string::npos ||
-        model_token_.find("distill_any_depth") != std::string::npos) {
-        LOGI("DINOv2 ViT depth model detected: skipping NNAPI delegate (bypassing to XNNPACK CPU).");
+    if (options.enable_delegate_warmup_guard) {
+        std::string reason;
+        if (!ValidateDelegateWithWarmup(
+                DepthBackendDelegate::kGpuDelegateV2Fp16,
+                "GPU_Delegate_V2_FP16",
+                options.max_delegate_warmup_ms,
+                reason)) {
+            if (out_status) *out_status = reason;
+            ResetModel();
+            return false;
+        }
+        if (out_status) *out_status = reason;
+    } else {
+        if (out_status) *out_status = "ok(no_warmup)";
+    }
+    return true;
+}
+
+bool DepthEstimator::TryInitWithNnapiDelegate(
+    const DepthEstimatorOptions& options,
+    std::string* out_status) {
+    if (options.simulate_nnapi_delegate_failure) {
+        LOGW("Simulating NNAPI delegate failure; falling back.");
+        if (out_status) *out_status = "simulated_fail";
+        return false;
+    }
+
+    if (options.skip_vit_gpu_nnapi &&
+        (model_token_.find("depth_anything") != std::string::npos ||
+         model_token_.find("distill_any_depth") != std::string::npos)) {
+        LOGI("DINOv2 ViT depth model detected: skipping NNAPI delegate (skip_vit_gpu_nnapi=1).");
+        if (out_status) *out_status = "skipped(vit)";
         return false;
     }
 
@@ -1480,7 +1607,8 @@ bool DepthEstimator::TryInitWithNnapiDelegate(const DepthEstimatorOptions& optio
 
     nnapi_delegate_ = TfLiteNnapiDelegateCreate(&nnapi_opts);
     if (nnapi_delegate_ == nullptr) {
-        LOGW("TfLiteNnapiDelegateCreate returned nullptr; falling back to XNNPACK CPU.");
+        LOGW("TfLiteNnapiDelegateCreate returned nullptr; falling back.");
+        if (out_status) *out_status = "fail(create)";
         return false;
     }
 
@@ -1499,6 +1627,7 @@ bool DepthEstimator::TryInitWithNnapiDelegate(const DepthEstimatorOptions& optio
         LOGW("TfLiteInterpreterCreate returned nullptr with NNAPI delegate");
         TfLiteNnapiDelegateDelete(nnapi_delegate_);
         nnapi_delegate_ = nullptr;
+        if (out_status) *out_status = "fail(interp)";
         return false;
     }
 
@@ -1510,6 +1639,7 @@ bool DepthEstimator::TryInitWithNnapiDelegate(const DepthEstimatorOptions& optio
         interpreter_ = nullptr;
         TfLiteNnapiDelegateDelete(nnapi_delegate_);
         nnapi_delegate_ = nullptr;
+        if (out_status) *out_status = "fail(alloc)";
         return false;
     }
 
@@ -1519,26 +1649,47 @@ bool DepthEstimator::TryInitWithNnapiDelegate(const DepthEstimatorOptions& optio
         interpreter_ = nullptr;
         TfLiteNnapiDelegateDelete(nnapi_delegate_);
         nnapi_delegate_ = nullptr;
+        if (out_status) *out_status = "fail(dims)";
         return false;
+    }
+
+    if (options.enable_delegate_warmup_guard) {
+        std::string reason;
+        if (!ValidateDelegateWithWarmup(
+                DepthBackendDelegate::kNnapi,
+                "NNAPI_NPU_GPU",
+                options.max_delegate_warmup_ms,
+                reason)) {
+            if (out_status) *out_status = reason;
+            ResetModel();
+            return false;
+        }
+        if (out_status) *out_status = reason;
+    } else {
+        if (out_status) *out_status = "ok(no_warmup)";
     }
 
     LOGI("NNAPI delegate initialized successfully (%dx%d)", input_width_, input_height_);
     return true;
 }
 
-bool DepthEstimator::TryInitWithXnnpackDelegate(const DepthEstimatorOptions& options) {
+bool DepthEstimator::TryInitWithXnnpackDelegate(
+    const DepthEstimatorOptions& options,
+    std::string* out_status) {
     TfLiteXNNPackDelegateOptions xnn_opts = TfLiteXNNPackDelegateOptionsDefault();
     xnn_opts.num_threads = std::max(1, options.num_cpu_threads);
     last_xnnpack_options_ = xnn_opts;
 
     if (options.simulate_xnnpack_delegate_failure) {
         LOGW("Simulating XNNPACK delegate failure; falling back to default CPU.");
+        if (out_status) *out_status = "simulated_fail";
         return false;
     }
 
     xnnpack_delegate_ = TfLiteXNNPackDelegateCreate(&xnn_opts);
     if (xnnpack_delegate_ == nullptr) {
         LOGW("TfLiteXNNPackDelegateCreate returned nullptr; falling back to default CPU.");
+        if (out_status) *out_status = "fail(create)";
         return false;
     }
 
@@ -1561,9 +1712,11 @@ bool DepthEstimator::TryInitWithXnnpackDelegate(const DepthEstimatorOptions& opt
         }
         TfLiteXNNPackDelegateDelete(xnnpack_delegate_);
         xnnpack_delegate_ = nullptr;
+        if (out_status) *out_status = "fail(alloc)";
         return false;
     }
 
+    if (out_status) *out_status = "ok";
     return true;
 }
 
@@ -1895,14 +2048,7 @@ bool DepthEstimator::PredictDisparity(
     const float total_disparity_ms =
         std::chrono::duration<float, std::milli>(t_end_all - t_start_copy_in).count();
 
-    const char* backend_name = "Unknown";
-    switch (active_backend_) {
-        case DepthBackendDelegate::kGpuDelegateV2Fp16: backend_name = "GPU_Delegate_V2_FP16"; break;
-        case DepthBackendDelegate::kNnapi: backend_name = "NNAPI_NPU"; break;
-        case DepthBackendDelegate::kXnnpackCpu: backend_name = "XNNPACK_CPU"; break;
-        case DepthBackendDelegate::kDefaultCpu: backend_name = "Default_CPU"; break;
-        default: backend_name = "None"; break;
-    }
+    const char* backend_name = GetBackendName(active_backend_);
 
     LOGI("DepthEstimator::PredictDisparity [backend=%s] invoke=%.2f ms (copy_in=%.2f ms, copy_out=%.2f ms, total=%.2f ms, tensor=%dx%d)",
          backend_name, last_inference_ms_, copy_in_ms, copy_out_ms, total_disparity_ms, input_width_, input_height_);

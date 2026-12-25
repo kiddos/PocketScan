@@ -320,5 +320,32 @@ TEST(DepthEstimatorTest, LoadsTableSceneImagesAndOutputsDepthPredictionVisualiza
     }
 }
 
+TEST(DepthEstimatorTest, ReportsBackendNameAndProbesGpuNnapiXnnpackOrder) {
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(models_dir.empty());
+    const std::string midas_path = (models_dir / "midas_v21_small_256_fp16.tflite").string();
+
+    DepthEstimator estimator;
+    DepthEstimatorOptions opts;
+    opts.enable_gpu_delegate = true;
+    opts.enable_nnapi_fallback = true;
+    opts.enable_xnnpack_fallback = true;
+    opts.simulate_gpu_delegate_failure = true;
+    opts.num_cpu_threads = 4;
+
+    ASSERT_TRUE(estimator.InitializeFromFile(midas_path, "", opts));
+    // On host, NNAPI succeeds (stub) before XNNPACK; if NNAPI is simulated to fail, falls back to XNNPACK
+    EXPECT_EQ(estimator.GetActiveBackend(), DepthBackendDelegate::kNnapi);
+    EXPECT_STREQ(estimator.GetActiveBackendName(), "NNAPI_NPU_GPU");
+    EXPECT_NE(estimator.GetLastBackendSummary().find("gpu=simulated_fail"), std::string::npos);
+
+    DepthEstimator estimator_xnn;
+    opts.simulate_nnapi_delegate_failure = true;
+    ASSERT_TRUE(estimator_xnn.InitializeFromFile(midas_path, "", opts));
+    EXPECT_EQ(estimator_xnn.GetActiveBackend(), DepthBackendDelegate::kXnnpackCpu);
+    EXPECT_STREQ(estimator_xnn.GetActiveBackendName(), "XNNPACK_CPU");
+    EXPECT_NE(estimator_xnn.GetLastBackendSummary().find("nnapi=simulated_fail"), std::string::npos);
+}
+
 }  // namespace
 }  // namespace pocketscan

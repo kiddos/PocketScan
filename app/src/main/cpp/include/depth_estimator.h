@@ -41,6 +41,9 @@ struct DepthEstimatorOptions {
     bool simulate_gpu_delegate_failure = false;
     bool simulate_nnapi_delegate_failure = false;
     bool simulate_xnnpack_delegate_failure = false;
+    bool skip_vit_gpu_nnapi = false;
+    bool enable_delegate_warmup_guard = false;
+    float max_delegate_warmup_ms = 1200.0f;
     std::string model_token = "pocketscan_depth_v2_fp16";
 };
 
@@ -187,6 +190,9 @@ public:
     int GetOutputHeight() const noexcept { return output_height_; }
     float GetLastInferenceMs() const noexcept { return last_inference_ms_; }
     DepthBackendDelegate GetActiveBackend() const noexcept { return active_backend_; }
+    static const char* GetBackendName(DepthBackendDelegate backend) noexcept;
+    const char* GetActiveBackendName() const noexcept { return GetBackendName(active_backend_); }
+    const std::string& GetLastBackendSummary() const noexcept { return last_backend_summary_; }
     const TfLiteGpuDelegateOptionsV2& GetLastGpuDelegateOptions() const noexcept {
         return last_gpu_options_;
     }
@@ -201,15 +207,26 @@ private:
     bool ResetModel();
     bool TryInitWithGpuDelegate(
         const std::string& cache_dir,
-        const DepthEstimatorOptions& options);
-    bool TryInitWithNnapiDelegate(const DepthEstimatorOptions& options);
-    bool TryInitWithXnnpackDelegate(const DepthEstimatorOptions& options);
+        const DepthEstimatorOptions& options,
+        std::string* out_status = nullptr);
+    bool TryInitWithNnapiDelegate(
+        const DepthEstimatorOptions& options,
+        std::string* out_status = nullptr);
+    bool TryInitWithXnnpackDelegate(
+        const DepthEstimatorOptions& options,
+        std::string* out_status = nullptr);
     bool TryInitWithDefaultCpu(const DepthEstimatorOptions& options);
+    bool ValidateDelegateWithWarmup(
+        DepthBackendDelegate candidate_backend,
+        const char* delegate_name,
+        float max_steady_ms,
+        std::string& out_reason);
     bool ValidateAndCacheTensorDims();
 
     std::vector<uint8_t> model_buffer_;
     std::string cache_dir_;
     std::string model_token_ = kDefaultModelToken;
+    std::string last_backend_summary_;
 
     TfLiteModel* model_ = nullptr;
     TfLiteInterpreter* interpreter_ = nullptr;

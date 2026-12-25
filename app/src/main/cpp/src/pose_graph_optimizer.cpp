@@ -440,18 +440,42 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
                 icp.same_gate_rmse_ratio < seq_cfg.max_same_gate_rmse_ratio &&
                 icp.delta_translation_m <= seq_cfg.max_delta_translation_m &&
                 icp.delta_rotation_deg <= seq_cfg.max_delta_rotation_deg;
-            LOGI("SeqICP [%zu->%zu] %s (%s): rmse=%.2f->%.2fmm (ratio=%.3f), inl=%d, sift=%d(%.2fpx), dofs=%d, dt=%.1fmm, dr=%.2fdeg",
+#ifdef __ANDROID__
+            std::string seq_reason = "ok";
+            if (!accepted) {
+                seq_reason.clear();
+                auto append_reason = [&](const char* r) {
+                    if (!seq_reason.empty()) seq_reason += '+';
+                    seq_reason += r;
+                };
+                if (!icp.converged) append_reason("no_conv");
+                if (icp.inlier_count < seq_cfg.min_inliers) append_reason("inl");
+                if (icp.well_constrained_dofs < seq_cfg.min_well_constrained_dofs) append_reason("dofs");
+                if (icp.rmse_m >= seq_cfg.max_rmse_m) append_reason("rmse");
+                if (icp.same_gate_rmse_ratio >= seq_cfg.max_same_gate_rmse_ratio) append_reason("ratio");
+                if (icp.delta_translation_m > seq_cfg.max_delta_translation_m) append_reason("dt");
+                if (icp.delta_rotation_deg > seq_cfg.max_delta_rotation_deg) append_reason("dr");
+            }
+            LOGI("SeqICP [%zu->%zu] %s (%s): rmse=%.2f->%.2fmm (ratio=%.3f), inl=%d, sift=%d(%.2fpx), dofs=%d, dt=%.1fmm, dr=%.2fdeg, reason=%s",
                  prev_idx, curr_idx,
                  accepted ? "ACCEPTED" : (icp.converged ? "REJECTED" : "NO_CONV"),
                  seq_icp_cfg.use_plane_to_plane_gicp ? "GICP" : "P2PL",
                  icp.initial_rmse_m * 1000.0f, icp.rmse_m * 1000.0f, icp.same_gate_rmse_ratio,
                  icp.inlier_count, icp.sift_inlier_count, icp.sift_reproj_rmse_px,
-                 icp.well_constrained_dofs, icp.delta_translation_m * 1000.0f, icp.delta_rotation_deg);
+                 icp.well_constrained_dofs, icp.delta_translation_m * 1000.0f, icp.delta_rotation_deg,
+                 seq_reason.c_str());
+#endif
             if (accepted) {
                 odom_edge.T_ij = icp.T_ij;
                 odom_edge.weight = seq_cfg.edge_weight;
                 has_refined_edges_ = true;
             }
+        } else if (seq_cfg.enabled) {
+            LOGI("SeqICP [%zu->%zu] SKIPPED: cloud=(%d,%d), covis=%.2f",
+                 prev_idx, curr_idx,
+                 nodes_[prev_idx].icp_cloud.valid_count,
+                 nodes_[curr_idx].icp_cloud.valid_count,
+                 odom_edge.covisibility_ratio);
         }
         edges_.push_back(odom_edge);
     }
@@ -531,13 +555,31 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
                     clear_error_reduction &&
                     loop_icp.delta_translation_m <= std::min(max_loop_translation_m_, 0.05f) &&
                     loop_icp.delta_rotation_deg <= std::min(max_loop_angle_deg_, 8.0f);
-                LOGI("LoopICP [%zu->%zu] %s (%s): rmse=%.2f->%.2fmm (ratio=%.3f), inl=%d, sift=%d(%.2fpx), dofs=%d, dt=%.1fmm, dr=%.2fdeg",
+#ifdef __ANDROID__
+                std::string loop_reason = "ok";
+                if (!accepted) {
+                    loop_reason.clear();
+                    auto append_reason = [&](const char* r) {
+                        if (!loop_reason.empty()) loop_reason += '+';
+                        loop_reason += r;
+                    };
+                    if (!loop_icp.converged) append_reason("no_conv");
+                    if (loop_icp.inlier_count < 60) append_reason("inl");
+                    if (loop_icp.well_constrained_dofs < 2) append_reason("dofs");
+                    if (loop_icp.rmse_m > 0.015f) append_reason("rmse");
+                    if (!clear_error_reduction) append_reason("ratio");
+                    if (loop_icp.delta_translation_m > std::min(max_loop_translation_m_, 0.05f)) append_reason("dt");
+                    if (loop_icp.delta_rotation_deg > std::min(max_loop_angle_deg_, 8.0f)) append_reason("dr");
+                }
+                LOGI("LoopICP [%zu->%zu] %s (%s): rmse=%.2f->%.2fmm (ratio=%.3f), inl=%d, sift=%d(%.2fpx), dofs=%d, dt=%.1fmm, dr=%.2fdeg, reason=%s",
                      best_cand_idx, curr_idx,
                      accepted ? "ACCEPTED" : (loop_icp.converged ? "REJECTED" : "NO_CONV"),
                      loop_icp_cfg.use_plane_to_plane_gicp ? "GICP" : "P2PL",
                      loop_icp.initial_rmse_m * 1000.0f, loop_icp.rmse_m * 1000.0f, loop_icp.same_gate_rmse_ratio,
                      loop_icp.inlier_count, loop_icp.sift_inlier_count, loop_icp.sift_reproj_rmse_px,
-                     loop_icp.well_constrained_dofs, loop_icp.delta_translation_m * 1000.0f, loop_icp.delta_rotation_deg);
+                     loop_icp.well_constrained_dofs, loop_icp.delta_translation_m * 1000.0f, loop_icp.delta_rotation_deg,
+                     loop_reason.c_str());
+#endif
                 if (accepted) {
                     measured_T_ij = loop_icp.T_ij;
                     edge_weight = 0.5f;
@@ -613,6 +655,12 @@ size_t PoseGraphOptimizer::AddMetricKeyframe(
         depth_shift,
         arcore_anchor_count,
         &cloud);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (idx < nodes_.size()) {
+            nodes_[idx].alignment_confidence = std::clamp(keyframe.alignment_confidence, 0.05f, 1.0f);
+        }
+    }
 
     if (!world_pts_4d.empty() &&
         !keyframe.metric_depth_m.empty() &&
@@ -1100,7 +1148,10 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSubsetG2o(
         }
 
         if (!pair_corrs.empty()) {
-            const double pair_norm = surface_scale / static_cast<double>(pair_corrs.size());
+            const double pair_conf = std::clamp(
+                static_cast<double>(std::min(ni.alignment_confidence, nj.alignment_confidence)),
+                0.05, 1.0);
+            const double pair_norm = (surface_scale * pair_conf) / static_cast<double>(pair_corrs.size());
             Eigen::Matrix2d info = Eigen::Matrix2d::Zero();
             info(0, 0) = pair_norm * (1.0 / (0.03 * 0.03));
             info(1, 1) = pair_norm * (1.0 / (0.15 * 0.15));

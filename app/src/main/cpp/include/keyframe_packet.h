@@ -61,6 +61,9 @@ struct KeyframePacket {
     std::vector<uint16_t> dense_depth_mm;
     int dense_depth_w = 0;
     int dense_depth_h = 0;
+
+    // Clockwise rotation (0, 90, 180, 270) to orient rgb_full gravity-upright for depth inference
+    int depth_rotation_cw_deg = 0;
 };
 
 /**
@@ -78,6 +81,9 @@ struct MetricKeyframe {
 
     // Downsampled RGB888 buffer matching depth resolution (W_m x H_m x 3)
     std::vector<uint8_t> rgb_aligned;
+
+    // Per-keyframe depth alignment confidence in [0, 1] derived from fit residual
+    float alignment_confidence = 1.0f;
 
     // Metric-aligned, filtered depth map in meters (W_m x H_m)
     std::vector<float> metric_depth_m;

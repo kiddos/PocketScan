@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Eigen/Dense>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -33,6 +34,17 @@ struct ScaleShiftResult {
     size_t arcore_correspondences = 0;
     float tilt_u = 0.0f;
     float tilt_v = 0.0f;
+    float disp_mean = 0.0f;
+    float disp_std = 1.0f;
+    float disp_std_min = -2.0f;
+    float disp_std_max = 2.0f;
+    float disp_quad = 0.0f;
+    float disp_cubic = 0.0f;
+    float warp_rbf_sigma = 0.25f;
+    float max_warp_inv_depth_fraction = 0.22f;
+    std::array<float, 16> rbf_weights{};
+    bool has_nonlinear_warp = false;
+    float fit_med_rel_err = 0.0f;
 };
 
 enum class DepthRefinementMode : int {
@@ -51,6 +63,7 @@ struct MetricDepthAlignerConfig {
     float max_recovered_depth_m = 3.00f;
     float min_point_confidence = 0.2f;
     uint8_t min_raw_depth_confidence = 140;
+    int raw_depth_grid_stride = 8;
     float prev_keyframe_corr_weight = 0.35f;
 
     size_t min_correspondences = 12;
@@ -69,6 +82,16 @@ struct MetricDepthAlignerConfig {
     float min_tilt_spatial_variance = 0.015f;
     float tilt_ridge_lambda = 0.005f;
     float max_tilt_inv_depth_fraction = 0.30f;
+
+    bool enable_nonlinear_warp = true;
+    size_t min_warp_correspondences = 64;
+    float min_warp_uv_std = 0.14f;
+    float warp_rbf_ridge_lambda = 0.05f;
+    float warp_d2_ridge_lambda = 0.08f;
+    float warp_d3_ridge_lambda = 0.20f;
+    float warp_rbf_sigma = 0.25f;
+    float max_warp_inv_depth_fraction = 0.22f;
+    bool use_relative_depth_warp_weights = true;
 
     float max_silhouette_gradient_m_per_px = 0.04f;
     DepthRefinementMode refinement_mode = DepthRefinementMode::kSurfaceBend;
@@ -175,7 +198,8 @@ public:
         const uint8_t* raw_depth_conf = nullptr,
         int raw_depth_w = 0,
         int raw_depth_h = 0,
-        float max_valid_depth_m = kMaxValidDepthM);
+        float max_valid_depth_m = kMaxValidDepthM,
+        int raw_depth_grid_stride = kRawDepthGridStride);
 
     /**
      * Solves for optimal scale (s) and shift (t) from a correspondence set using
@@ -197,7 +221,8 @@ public:
         float* out_metric_depth,
         float max_recovered_depth_m = kMaxRecoveredDepthM,
         float tilt_u = 0.0f,
-        float tilt_v = 0.0f);
+        float tilt_v = 0.0f,
+        const ScaleShiftResult* warp = nullptr);
 
     /**
      * Computes 3x3 Sobel depth gradients (grad_u Z, grad_v Z) and masks pixels
@@ -276,7 +301,8 @@ public:
         int bilateral_radius = kBilateralRadius,
         float bilateral_sigma_spatial_px = kBilateralSigmaSpatialPx,
         float bilateral_sigma_color = kBilateralSigmaColor,
-        float bilateral_sigma_depth_m = kBilateralSigmaDepthM);
+        float bilateral_sigma_depth_m = kBilateralSigmaDepthM,
+        const ScaleShiftResult* warp = nullptr);
 
     /**
      * Full Step 3 pipeline matching DESIGN.md Section 3.3.4:

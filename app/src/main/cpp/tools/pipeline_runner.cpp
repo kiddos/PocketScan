@@ -261,6 +261,7 @@ int main(int argc, char** argv) {
     int roi_clipping = 1;
     int respect_cache_cap = 1;
     int enable_tilt = 1;
+    int enable_warp = 1;
     float tilt_lambda = MetricDepthAligner::kTiltRidgeLambda;
     float silhouette_grad = MetricDepthAligner::kMaxSilhouetteGradientMetersPerPx;
     float max_fit_rel_err = 0.0f;
@@ -318,6 +319,7 @@ int main(int argc, char** argv) {
         else if (arg == "--roi-clipping") roi_clipping = std::stoi(next_val());
         else if (arg == "--respect-cache-cap") respect_cache_cap = std::stoi(next_val());
         else if (arg == "--enable-tilt") enable_tilt = std::stoi(next_val());
+        else if (arg == "--enable-warp") enable_warp = std::stoi(next_val());
         else if (arg == "--tilt-lambda") tilt_lambda = std::stof(next_val());
         else if (arg == "--silhouette-grad") silhouette_grad = std::stof(next_val());
         else if (arg == "--max-fit-rel-err") max_fit_rel_err = std::stof(next_val());
@@ -635,6 +637,7 @@ int main(int argc, char** argv) {
     MetricDepthAligner aligner;
     MetricDepthAlignerConfig align_cfg = aligner.GetConfig();
     align_cfg.enable_planar_tilt = (enable_tilt != 0);
+    align_cfg.enable_nonlinear_warp = (enable_warp != 0);
     align_cfg.tilt_ridge_lambda = tilt_lambda;
     align_cfg.max_silhouette_gradient_m_per_px = silhouette_grad;
     align_cfg.max_fit_median_rel_depth_err = max_fit_rel_err;

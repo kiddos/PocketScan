@@ -322,6 +322,27 @@ float ArCoreTracker::ComputeRotationAngleRad(
     return std::acos(trace_val);
 }
 
+int ArCoreTracker::ComputeGravityUprightRotationCwDeg(
+    const Eigen::Matrix4f& T_wc_cv,
+    int fallback_display_rotation) {
+    // Gravity-down in camera CV coordinates: R_wc^T * (0, -1, 0)^T
+    const float gx = -T_wc_cv(1, 0);
+    const float gy = -T_wc_cv(1, 1);
+    if (std::hypot(gx, gy) >= 0.25f) {
+        if (std::abs(gy) >= std::abs(gx)) {
+            return (gy >= 0.0f) ? 0 : 180;
+        }
+        return (gx >= 0.0f) ? 90 : 270;
+    }
+    switch (fallback_display_rotation) {
+        case 0: return 90;
+        case 1: return 0;
+        case 2: return 270;
+        case 3: return 180;
+        default: return 0;
+    }
+}
+
 int ArCoreTracker::CountValidFeaturePoints(
     const std::vector<Eigen::Vector4f>& world_pts,
     float min_confidence) {
@@ -573,6 +594,9 @@ void ArCoreTracker::UpdateAnchorRelocalizationFromGlPose(
     ArTrackingState anchor_tracking_state,
     const Eigen::Matrix4f& T_wa_gl_current) {
     if (camera_tracking_state == AR_TRACKING_STATE_PAUSED) {
+        if (!was_tracking_paused_) {
+            LOGW("Tracking paused; waiting for anchor relocalization");
+        }
         was_tracking_paused_ = true;
         return;
     }
@@ -587,6 +611,13 @@ void ArCoreTracker::UpdateAnchorRelocalizationFromGlPose(
         } else if (was_tracking_paused_) {
             T_reloc_world_ = ComputeAnchorRelocalizationDelta(
                 initial_anchor_T_wa_, T_wa_gl_current);
+#ifdef __ANDROID__
+            const float dt_mm = T_reloc_world_.block<3, 1>(0, 3).norm() * 1000.0f;
+            const float dr_deg = ComputeRotationAngleRad(
+                Eigen::Matrix3f::Identity(),
+                T_reloc_world_.block<3, 3>(0, 0)) * (180.0f / 3.14159265f);
+            LOGW("Anchor relocalization applied: dt=%.1fmm, dr=%.2fdeg", dt_mm, dr_deg);
+#endif
             was_tracking_paused_ = false;
         }
     }
@@ -1001,6 +1032,8 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
         packet.cpu_intrinsics.cy = static_cast<float>(packet.cpu_intrinsics.height) * 0.5f;
     }
     packet.world_pts = std::move(world_pts);
+    packet.depth_rotation_cw_deg =
+        ComputeGravityUprightRotationCwDeg(T_wc_cv, display_rotation_);
 
     if (y_ptr && u_ptr && v_ptr && img_w > 0 && img_h > 0) {
         packet.rgb_full.resize(static_cast<size_t>(img_w) * static_cast<size_t>(img_h) * 3u);
@@ -1024,10 +1057,12 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
     }
 
     // 5. Optional Dense Depth 16-bit acquisition (when AUTOMATIC depth mode is active)
+    int dense_status_code = -1;
     if (automatic_depth_supported_) {
         ArImage* dense_depth_image = nullptr;
         const ArStatus dense_status =
             ArFrame_acquireDepthImage16Bits(session_, frame_, &dense_depth_image);
+        dense_status_code = static_cast<int>(dense_status);
         if (dense_status == AR_SUCCESS && dense_depth_image != nullptr) {
             CopyRawDepthPlane16Bits(
                 session_,
@@ -1040,6 +1075,8 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
     }
 
     // 6. Optional Raw Depth 16-bit & 8-bit Confidence acquisition
+    int raw_depth_status_code = -1;
+    int raw_conf_status_code = -1;
     if (raw_depth_supported_ || automatic_depth_supported_) {
         ArImage* raw_depth_image = nullptr;
         ArImage* raw_conf_image = nullptr;
@@ -1047,6 +1084,8 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
             ArFrame_acquireRawDepthImage16Bits(session_, frame_, &raw_depth_image);
         const ArStatus conf_status =
             ArFrame_acquireRawDepthConfidenceImage(session_, frame_, &raw_conf_image);
+        raw_depth_status_code = static_cast<int>(depth_status);
+        raw_conf_status_code = static_cast<int>(conf_status);
 
         if (depth_status == AR_SUCCESS && conf_status == AR_SUCCESS &&
             raw_depth_image != nullptr && raw_conf_image != nullptr) {
@@ -1072,7 +1111,37 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
         }
     }
 
-    out_queue.PushDropOldest(std::move(packet));
+#ifdef __ANDROID__
+    const uint64_t kf_id = packet.frame_id;
+    const Eigen::Vector3f cam_pos = packet.T_wc.block<3, 1>(0, 3);
+    const int pc_total = static_cast<int>(packet.world_pts.size());
+    const int pc_valid = last_valid_feature_points_;
+    const int dense_w = packet.dense_depth_w;
+    const int dense_h = packet.dense_depth_h;
+    const int raw_w = packet.raw_depth_w;
+    const int raw_h = packet.raw_depth_h;
+    const int rot_deg = packet.depth_rotation_cw_deg;
+#else
+    (void)dense_status_code;
+    (void)raw_depth_status_code;
+    (void)raw_conf_status_code;
+#endif
+
+    const bool pushed_clean = out_queue.PushDropOldest(std::move(packet));
+#ifdef __ANDROID__
+    LOGI("Captured KF #%llu: pos=(%.2f,%.2f,%.2f), rot=%d, pc=%d(valid=%d), dense=%d(%dx%d), raw=%d/%d(%dx%d), q=%zu(drop=%zu)",
+         static_cast<unsigned long long>(kf_id),
+         cam_pos.x(), cam_pos.y(), cam_pos.z(), rot_deg,
+         pc_total, pc_valid,
+         dense_status_code, dense_w, dense_h,
+         raw_depth_status_code, raw_conf_status_code, raw_w, raw_h,
+         out_queue.Size(), out_queue.DroppedCount());
+    if (!pushed_clean) {
+        LOGW("capture_to_depth_queue dropped oldest keyframe (total_drops=%zu)", out_queue.DroppedCount());
+    }
+#else
+    (void)pushed_clean;
+#endif
     return true;
 #else
     (void)camera_texture_id;

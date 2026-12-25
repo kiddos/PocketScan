@@ -138,7 +138,7 @@ if(ANDROID)
 endif()
 target_compile_definitions(pocketscan_mesh_recon PRIVATE RELEASE)
 target_compile_options(pocketscan_mesh_recon PRIVATE
-    -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable -Wno-deprecated-declarations -Wno-reorder
+    -fno-fast-math -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable -Wno-deprecated-declarations -Wno-reorder
 )
 target_link_libraries(pocketscan_mesh_recon PUBLIC Open3D)
 if(OpenMP_CXX_FOUND)

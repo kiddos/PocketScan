@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace pocketscan {
 
@@ -126,5 +127,29 @@ void ResizeRgbBilinear(
     int dst_w,
     int dst_h,
     uint8_t* out_rgb);
+
+/**
+ * @brief Rotates an RGB888 buffer clockwise by 0, 90, 180, or 270 degrees.
+ */
+void RotateRgb888Cw(
+    const uint8_t* src,
+    int src_w,
+    int src_h,
+    int rot_cw_deg,
+    std::vector<uint8_t>& dst,
+    int& dst_w,
+    int& dst_h);
+
+/**
+ * @brief Inverts a clockwise 0/90/180/270 rotation on a float32 scalar map.
+ */
+void UnrotateFloatMapCw(
+    const float* src_rot,
+    int rot_w,
+    int rot_h,
+    int rot_cw_deg,
+    std::vector<float>& dst,
+    int orig_w,
+    int orig_h);
 
 }  // namespace pocketscan

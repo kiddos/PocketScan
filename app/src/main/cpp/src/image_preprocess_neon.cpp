@@ -604,4 +604,117 @@ void ResizeRgbBilinear(
     }
 }
 
+void RotateRgb888Cw(
+    const uint8_t* src,
+    int src_w,
+    int src_h,
+    int rot_cw_deg,
+    std::vector<uint8_t>& dst,
+    int& dst_w,
+    int& dst_h) {
+    if (!src || src_w <= 0 || src_h <= 0) {
+        dst.clear();
+        dst_w = 0;
+        dst_h = 0;
+        return;
+    }
+    const int rot = ((rot_cw_deg % 360) + 360) % 360;
+    const size_t total_bytes = static_cast<size_t>(src_w) * static_cast<size_t>(src_h) * 3u;
+    if (rot == 90) {
+        dst_w = src_h;
+        dst_h = src_w;
+        dst.resize(total_bytes);
+        for (int v = 0; v < src_h; ++v) {
+            const uint8_t* src_row = src + static_cast<size_t>(v) * static_cast<size_t>(src_w) * 3u;
+            const int u_dst = src_h - 1 - v;
+            for (int u = 0; u < src_w; ++u) {
+                const size_t dst_idx = (static_cast<size_t>(u) * static_cast<size_t>(dst_w) +
+                                        static_cast<size_t>(u_dst)) * 3u;
+                dst[dst_idx + 0] = src_row[u * 3 + 0];
+                dst[dst_idx + 1] = src_row[u * 3 + 1];
+                dst[dst_idx + 2] = src_row[u * 3 + 2];
+            }
+        }
+    } else if (rot == 180) {
+        dst_w = src_w;
+        dst_h = src_h;
+        dst.resize(total_bytes);
+        for (int v = 0; v < src_h; ++v) {
+            const uint8_t* src_row = src + static_cast<size_t>(v) * static_cast<size_t>(src_w) * 3u;
+            uint8_t* dst_row = dst.data() + static_cast<size_t>(src_h - 1 - v) * static_cast<size_t>(dst_w) * 3u;
+            for (int u = 0; u < src_w; ++u) {
+                const int u_dst = src_w - 1 - u;
+                dst_row[u_dst * 3 + 0] = src_row[u * 3 + 0];
+                dst_row[u_dst * 3 + 1] = src_row[u * 3 + 1];
+                dst_row[u_dst * 3 + 2] = src_row[u * 3 + 2];
+            }
+        }
+    } else if (rot == 270) {
+        dst_w = src_h;
+        dst_h = src_w;
+        dst.resize(total_bytes);
+        for (int v = 0; v < src_h; ++v) {
+            const uint8_t* src_row = src + static_cast<size_t>(v) * static_cast<size_t>(src_w) * 3u;
+            for (int u = 0; u < src_w; ++u) {
+                const int v_dst = src_w - 1 - u;
+                const size_t dst_idx = (static_cast<size_t>(v_dst) * static_cast<size_t>(dst_w) +
+                                        static_cast<size_t>(v)) * 3u;
+                dst[dst_idx + 0] = src_row[u * 3 + 0];
+                dst[dst_idx + 1] = src_row[u * 3 + 1];
+                dst[dst_idx + 2] = src_row[u * 3 + 2];
+            }
+        }
+    } else {
+        dst_w = src_w;
+        dst_h = src_h;
+        dst.assign(src, src + total_bytes);
+    }
+}
+
+void UnrotateFloatMapCw(
+    const float* src_rot,
+    int rot_w,
+    int rot_h,
+    int rot_cw_deg,
+    std::vector<float>& dst,
+    int orig_w,
+    int orig_h) {
+    if (!src_rot || rot_w <= 0 || rot_h <= 0 || orig_w <= 0 || orig_h <= 0) {
+        dst.clear();
+        return;
+    }
+    const int rot = ((rot_cw_deg % 360) + 360) % 360;
+    const size_t n = static_cast<size_t>(orig_w) * static_cast<size_t>(orig_h);
+    dst.resize(n);
+    if (rot == 90) {
+        for (int v = 0; v < orig_h; ++v) {
+            const int u_src = rot_w - 1 - v;
+            float* dst_row = dst.data() + static_cast<size_t>(v) * static_cast<size_t>(orig_w);
+            for (int u = 0; u < orig_w; ++u) {
+                dst_row[u] = src_rot[static_cast<size_t>(u) * static_cast<size_t>(rot_w) +
+                                     static_cast<size_t>(u_src)];
+            }
+        }
+    } else if (rot == 180) {
+        for (int v = 0; v < orig_h; ++v) {
+            const float* src_row = src_rot + static_cast<size_t>(orig_h - 1 - v) * static_cast<size_t>(rot_w);
+            float* dst_row = dst.data() + static_cast<size_t>(v) * static_cast<size_t>(orig_w);
+            for (int u = 0; u < orig_w; ++u) {
+                dst_row[u] = src_row[orig_w - 1 - u];
+            }
+        }
+    } else if (rot == 270) {
+        for (int v = 0; v < orig_h; ++v) {
+            float* dst_row = dst.data() + static_cast<size_t>(v) * static_cast<size_t>(orig_w);
+            for (int u = 0; u < orig_w; ++u) {
+                const int v_src = orig_w - 1 - u;
+                dst_row[u] = src_rot[static_cast<size_t>(v_src) * static_cast<size_t>(rot_w) +
+                                     static_cast<size_t>(v)];
+            }
+        }
+    } else {
+        std::memcpy(dst.data(), src_rot, n * sizeof(float));
+    }
+}
+
 }  // namespace pocketscan

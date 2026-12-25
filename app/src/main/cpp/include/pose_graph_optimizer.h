@@ -169,6 +169,7 @@ struct PoseGraphNode {
     float depth_shift = 0.0f;
     float affine_a = 1.0f;
     float affine_b = 0.0f;
+    float alignment_confidence = 1.0f;
     size_t arcore_anchor_count = 0;
     std::vector<MetricDepthAnchor> metric_anchors;
     std::vector<Eigen::Vector3f> world_landmarks;

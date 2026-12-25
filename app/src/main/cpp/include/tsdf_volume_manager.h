@@ -87,6 +87,7 @@ public:
     static constexpr float kMinIntegrationDepthM = 0.10f;
     static constexpr float kMaxIntegrationDepthM = 2.50f;
     static constexpr size_t kDefaultConsistencyWindowSize = 2;
+    static constexpr size_t kMaxSpatialRefBankSize = 24;
     // 8%: monocular depth after per-frame scale/shift alignment routinely disagrees by
     // 5-7% across views; a 5% gate discarded large fractions of valid surface.
     static constexpr float kDefaultMaxRelativeDepthDiff = 0.08f;
@@ -170,6 +171,20 @@ public:
         size_t* out_consistency_rejected_count = nullptr,
         size_t* out_roi_accepted_count = nullptr) const;
 
+    void PrepareFilteredDepthBufferRefs(
+        const float* in_metric_depth,
+        int width,
+        int height,
+        const Intrinsics& K,
+        const Eigen::Matrix4f& T_wc,
+        const Eigen::AlignedBox3f& roi_box_world,
+        const std::vector<const MetricKeyframe*>& reference_frames,
+        bool enable_consistency_check,
+        float max_rel_depth_diff,
+        float* out_filtered_depth,
+        size_t* out_consistency_rejected_count = nullptr,
+        size_t* out_roi_accepted_count = nullptr) const;
+
     /**
      * Integrates a posed RGB-D keyframe into the ScalableTSDFVolume using an
      * explicit 3D ROI bounding box, updating the M = 2 sliding window.
@@ -181,7 +196,8 @@ public:
         int height,
         const Intrinsics& K,
         const Eigen::Matrix4f& T_wc,
-        const Eigen::AlignedBox3f& roi_box_world);
+        const Eigen::AlignedBox3f& roi_box_world,
+        float frame_weight = 1.0f);
 
     /**
      * Integrates a posed RGB-D keyframe using the currently configured roi_box_world_.
@@ -192,7 +208,8 @@ public:
         int width,
         int height,
         const Intrinsics& K,
-        const Eigen::Matrix4f& T_wc);
+        const Eigen::Matrix4f& T_wc,
+        float frame_weight = 1.0f);
 
     /**
      * Integrates a MetricKeyframe produced by Step 3 (MetricDepthAligner).
@@ -315,6 +332,7 @@ private:
     Eigen::AlignedBox3f roi_box_world_;
     bool roi_clipping_enabled_ = true;
     std::deque<MetricKeyframe> keyframe_window_;
+    std::vector<MetricKeyframe> spatial_ref_bank_;
     bool multi_view_consistency_enabled_ = true;
     size_t consistency_window_size_ = kDefaultConsistencyWindowSize;
     float max_rel_depth_diff_ = kDefaultMaxRelativeDepthDiff;
