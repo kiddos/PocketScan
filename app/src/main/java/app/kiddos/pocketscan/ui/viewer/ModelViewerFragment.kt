@@ -1,6 +1,7 @@
 package app.kiddos.pocketscan.ui.viewer
 
 import android.annotation.SuppressLint
+import android.content.ClipData
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -12,7 +13,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
-import androidx.core.app.ShareCompat
 import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
 import app.kiddos.pocketscan.MainActivity
@@ -534,11 +534,11 @@ class ModelViewerFragment : Fragment() {
         }
 
         binding.btnShareGlb.setOnClickListener {
-            shareModelFile(resolveGlbFile(), "model/gltf-binary", "Share 3D Model (.GLB)")
+            shareModelFile(resolveGlbFile(), "model/gltf-binary", "Share 3D Model (.GLB)", "model.glb")
         }
 
         binding.btnShareObj.setOnClickListener {
-            shareModelFile(resolveObjFile(), "model/obj", "Share 3D Mesh (.OBJ)")
+            shareModelFile(resolveObjFile(), "model/obj", "Share 3D Mesh (.OBJ)", "model.obj")
         }
     }
 
@@ -772,7 +772,12 @@ class ModelViewerFragment : Fragment() {
         customSkybox = null
     }
 
-    private fun shareModelFile(file: File, mimeType: String, chooserTitle: String) {
+    private fun shareModelFile(
+        file: File,
+        mimeType: String,
+        chooserTitle: String,
+        shareFileName: String
+    ) {
         if (!file.exists()) {
             Toast.makeText(
                 requireContext(),
@@ -784,24 +789,29 @@ class ModelViewerFragment : Fragment() {
 
         runCatching {
             val ctx = requireContext()
+            val fileToShare = prepareFileForShare(file, ctx.cacheDir, shareFileName)
             val uri = FileProvider.getUriForFile(
                 ctx,
                 "${ctx.packageName}.fileprovider",
-                file
+                fileToShare,
+                shareFileName
             )
-            val shareIntent = ShareCompat.IntentBuilder(ctx)
-                .setType(mimeType)
-                .setStream(uri)
-                .setSubject("PocketScan 3D Model (${file.name})")
-                .setChooserTitle(chooserTitle)
-                .createChooserIntent()
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TITLE, shareFileName)
+                putExtra(Intent.EXTRA_SUBJECT, shareFileName)
+                clipData = ClipData(shareFileName, arrayOf(mimeType), ClipData.Item(uri))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooserIntent = Intent.createChooser(sendIntent, chooserTitle)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
-            startActivity(shareIntent)
+            startActivity(chooserIntent)
         }.onFailure { err ->
             Toast.makeText(
                 requireContext(),
-                "Unable to share ${file.name}: ${err.message}",
+                "Unable to share $shareFileName: ${err.message}",
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -814,6 +824,20 @@ class ModelViewerFragment : Fragment() {
         private const val ARG_GLB_PATH = "arg_glb_path"
         private const val ARG_OBJ_PATH = "arg_obj_path"
         private const val TARGET_NORMALIZED_EXTENT = 0.95f
+
+        internal fun prepareFileForShare(
+            sourceFile: File,
+            cacheDir: File,
+            expectedFileName: String
+        ): File {
+            if (sourceFile.name == expectedFileName) {
+                return sourceFile
+            }
+            val shareDir = File(cacheDir, "share").apply { mkdirs() }
+            val stagedFile = File(shareDir, expectedFileName)
+            sourceFile.copyTo(stagedFile, overwrite = true)
+            return stagedFile
+        }
 
         fun newInstance(
             scanId: String,
