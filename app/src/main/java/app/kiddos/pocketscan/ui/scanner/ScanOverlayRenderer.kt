@@ -4,6 +4,7 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import android.util.Log
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
 import app.kiddos.pocketscan.engine.ScanProgress
 import java.nio.ByteBuffer
@@ -312,6 +313,7 @@ class ScanOverlayRenderer(
         }
 
         sparsePointsBuffer.position(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glVertexAttribPointer(0, 4, GLES30.GL_FLOAT, false, 16, sparsePointsBuffer)
         GLES30.glDrawArrays(GLES30.GL_POINTS, 0, currentSparsePointCount)
@@ -348,6 +350,7 @@ class ScanOverlayRenderer(
         }
 
         siftPointsBuffer.position(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glVertexAttribPointer(0, 4, GLES30.GL_FLOAT, false, 16, siftPointsBuffer)
         GLES30.glDrawArrays(GLES30.GL_POINTS, 0, currentSiftPointCount)
@@ -608,6 +611,13 @@ class ScanOverlayRenderer(
         GLES30.glLinkProgram(prog)
         GLES30.glDeleteShader(vs)
         GLES30.glDeleteShader(fs)
+        val linkStatus = IntArray(1)
+        GLES30.glGetProgramiv(prog, GLES30.GL_LINK_STATUS, linkStatus, 0)
+        if (linkStatus[0] == 0) {
+            Log.e("ScanOverlayRenderer", "Program link failed: ${GLES30.glGetProgramInfoLog(prog)}")
+            GLES30.glDeleteProgram(prog)
+            return 0
+        }
         return prog
     }
 
@@ -618,6 +628,7 @@ class ScanOverlayRenderer(
         val status = IntArray(1)
         GLES30.glGetShaderiv(shader, GLES30.GL_COMPILE_STATUS, status, 0)
         if (status[0] == 0) {
+            Log.e("ScanOverlayRenderer", "Shader compile failed (type=$type): ${GLES30.glGetShaderInfoLog(shader)}")
             GLES30.glDeleteShader(shader)
             return 0
         }
@@ -678,7 +689,7 @@ class ScanOverlayRenderer(
         private const val POINT_VERTEX_SHADER = """#version 300 es
             layout(location = 0) in vec4 aPointConf;
             uniform mat4 uMvp;
-            uniform int uPointStyle;
+            uniform highp int uPointStyle;
             out float vConf;
             void main() {
                 gl_Position = uMvp * vec4(aPointConf.xyz, 1.0);
@@ -692,7 +703,7 @@ class ScanOverlayRenderer(
         private const val POINT_FRAGMENT_SHADER = """#version 300 es
             precision mediump float;
             in float vConf;
-            uniform int uPointStyle;
+            uniform highp int uPointStyle;
             out vec4 fragColor;
             void main() {
                 vec2 c = gl_PointCoord - vec2(0.5);
