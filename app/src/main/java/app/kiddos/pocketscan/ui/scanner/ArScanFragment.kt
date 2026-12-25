@@ -106,6 +106,7 @@ class ArScanFragment : Fragment() {
         setupGlSurfaceView()
         setupSpinners()
         setupMaxDepthSlider()
+        setupScannerHints()
         setupActionButtons()
         updateScanningUi()
     }
@@ -318,6 +319,28 @@ class ArScanFragment : Fragment() {
             "Max Depth: %.1f m",
             maxDepthMeters
         )
+    }
+
+    private fun setupScannerHints() {
+        val ctx = context ?: return
+        bindHintButtons(
+            ctx,
+            listOf(
+                binding.btnHintQualityPreset to ParameterHints.voxelQualityPreset,
+                binding.btnHintDepthModel to ParameterHints.depthModel,
+                binding.btnHintMaxDepth to ParameterHints.maxIntegrationDepth,
+                binding.btnHintMeshPreview to ParameterHints.showMeshPreview,
+                binding.btnHintDepthPip to ParameterHints.showDepthPip
+            )
+        )
+    }
+
+    private fun bindHintButtons(ctx: android.content.Context, pairs: List<Pair<View, ParameterHint>>) {
+        for ((button, hint) in pairs) {
+            button.setOnClickListener {
+                ParameterHints.showDialog(ctx, hint)
+            }
+        }
     }
 
     private fun setupActionButtons() {
@@ -633,6 +656,34 @@ class ArScanFragment : Fragment() {
             readAndApplyFromUi()
             dialog.dismiss()
         }
+
+        bindHintButtons(
+            ctx,
+            listOf(
+                sheet.btnHintBaEnabled to ParameterHints.baEnabled,
+                sheet.btnHintEnableGlobalBa to ParameterHints.enableGlobalBa,
+                sheet.btnHintLockDepthShift to ParameterHints.lockDepthShift,
+                sheet.btnHintMaxScaleDev to ParameterHints.maxScaleDeviation,
+                sheet.btnHintSurfaceWeight to ParameterHints.surfaceWeightScale,
+                sheet.btnHintVioPrior to ParameterHints.vioPriorScale,
+                sheet.btnHintSlidingInterval to ParameterHints.slidingWindowInterval,
+                sheet.btnHintSlidingSize to ParameterHints.slidingWindowSize,
+                sheet.btnHintGlobalIters to ParameterHints.globalIterations,
+                sheet.btnHintSeqIcpEnabled to ParameterHints.seqIcpEnabled,
+                sheet.btnHintSeqIcpUseGicp to ParameterHints.seqIcpUseGicp,
+                sheet.btnHintSeqIcpRelScale to ParameterHints.seqIcpRelScale,
+                sheet.btnHintSeqIcpSiftRansac to ParameterHints.seqIcpSiftRansac,
+                sheet.btnHintSeqIcpSiftWeight to ParameterHints.seqIcpSiftWeight,
+                sheet.btnHintSeqIcpMaxDist to ParameterHints.seqIcpMaxDist,
+                sheet.btnHintSeqIcpMaxRmse to ParameterHints.seqIcpMaxRmse,
+                sheet.btnHintSeqIcpErrorRatio to ParameterHints.seqIcpErrorRatio,
+                sheet.btnHintSeqIcpMinInliers to ParameterHints.seqIcpMinInliers,
+                sheet.btnHintSeqIcpMinDofs to ParameterHints.seqIcpMinDofs,
+                sheet.btnHintSeqIcpMaxDeltaT to ParameterHints.seqIcpMaxDeltaT,
+                sheet.btnHintSeqIcpMaxDeltaR to ParameterHints.seqIcpMaxDeltaR,
+                sheet.btnHintSeqIcpWeight to ParameterHints.seqIcpWeight
+            )
+        )
 
         dialog.show()
     }

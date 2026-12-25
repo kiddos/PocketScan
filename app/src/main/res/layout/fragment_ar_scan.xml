@@ -198,58 +198,132 @@
             android:orientation="horizontal"
             android:weightSum="2">
 
-            <Spinner
-                android:id="@+id/spinnerQualityPreset"
-                android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_weight="1"
-                android:backgroundTint="#60A5FA" />
-
-            <Spinner
-                android:id="@+id/spinnerDepthModel"
-                android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:backgroundTint="#60A5FA" />
-        </LinearLayout>
-
-        <!-- Max Depth Label + 3D Preview / Depth PiP Toggles -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/tvMaxDepth"
+            <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Max Depth: 3.5 m"
-                android:textColor="#E5E7EB"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <Spinner
+                    android:id="@+id/spinnerQualityPreset"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#60A5FA" />
+
+                <ImageView
+                    android:id="@+id/btnHintQualityPreset"
+                    android:layout_width="26dp"
+                    android:layout_height="26dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Voxel Quality Preset hint"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_help_outline" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <Spinner
+                    android:id="@+id/spinnerDepthModel"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#60A5FA" />
+
+                <ImageView
+                    android:id="@+id/btnHintDepthModel"
+                    android:layout_width="26dp"
+                    android:layout_height="26dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Depth Model hint"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_help_outline" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 3D Preview / Depth PiP Toggles Row -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
             <CheckBox
                 android:id="@+id/cbShowMeshPreview"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
                 android:checked="true"
+                android:minHeight="0dp"
+                android:paddingVertical="4dp"
                 android:text="3D Preview"
                 android:textColor="#D1D5DB"
                 android:textSize="12sp" />
+
+            <ImageView
+                android:id="@+id/btnHintMeshPreview"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginEnd="10dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="3D Preview hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
 
             <CheckBox
                 android:id="@+id/cbShowDepthPip"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:checked="true"
+                android:minHeight="0dp"
+                android:paddingVertical="4dp"
                 android:text="Depth PiP"
                 android:textColor="#D1D5DB"
                 android:textSize="12sp" />
+
+            <ImageView
+                android:id="@+id/btnHintDepthPip"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Depth PiP hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+        </LinearLayout>
+
+        <!-- Max Depth Label -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvMaxDepth"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Max Depth: 3.5 m"
+                android:textColor="#E5E7EB"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/btnHintMaxDepth"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Max Integration Depth hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
         </LinearLayout>
 
         <!-- Max Integration Depth Slider (1.0m - 4.5m) -->

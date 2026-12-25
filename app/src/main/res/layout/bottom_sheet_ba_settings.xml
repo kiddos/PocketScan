@@ -40,35 +40,89 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/switchBaEnabled"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:checked="true"
-            android:text="Enable g2o Bundle Adjustment"
-            android:textColor="#F3F4F6"
-            android:textSize="14sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/switchEnableGlobalBa"
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switchBaEnabled"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="true"
+                android:text="Enable g2o Bundle Adjustment"
+                android:textColor="#F3F4F6"
+                android:textSize="14sp" />
+
+            <ImageView
+                android:id="@+id/btnHintBaEnabled"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="6dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Enable g2o Bundle Adjustment hint"
+                android:padding="5dp"
+                android:src="@drawable/ic_help_outline" />
+        </LinearLayout>
+
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:checked="true"
-            android:text="Run Global BA at Export"
-            android:textColor="#F3F4F6"
-            android:textSize="13sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/switchLockDepthShift"
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switchEnableGlobalBa"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="true"
+                android:text="Run Global BA at Export"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintEnableGlobalBa"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="6dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Run Global BA at Export hint"
+                android:padding="5dp"
+                android:src="@drawable/ic_help_outline" />
+        </LinearLayout>
+
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:checked="true"
-            android:text="Lock Depth Shift (Scale-Only, Prevents Flattening)"
-            android:textColor="#F3F4F6"
-            android:textSize="13sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switchLockDepthShift"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="true"
+                android:text="Lock Depth Shift (Scale-Only, Prevents Flattening)"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintLockDepthShift"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="6dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Lock Depth Shift hint"
+                android:padding="5dp"
+                android:src="@drawable/ic_help_outline" />
+        </LinearLayout>
 
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/switchCovisLocalBa"
@@ -85,15 +139,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Depth Scale Bound"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintMaxScaleDev"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Depth Scale Bound hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvMaxScaleDevValue"
@@ -118,15 +187,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Surface Consistency Weight"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSurfaceWeight"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Surface Consistency Weight hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSurfaceWeightValue"
@@ -151,15 +235,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="ARCore VIO Prior Strength"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintVioPrior"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="ARCore VIO Prior Strength hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvVioPriorValue"
@@ -184,15 +283,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Sliding-Window BA Interval"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSlidingInterval"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Sliding-Window BA Interval hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSlidingIntervalValue"
@@ -217,15 +331,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Sliding-Window Size"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSlidingSize"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Sliding-Window Size hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSlidingSizeValue"
@@ -250,15 +379,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Global BA Iterations"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintGlobalIters"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Global BA Iterations hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvGlobalItersValue"
@@ -293,45 +437,117 @@
             android:textSize="15sp"
             android:textStyle="bold" />
 
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/switchSeqIcpEnabled"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:checked="true"
-            android:text="Enable Sequential Projective ICP"
-            android:textColor="#F3F4F6"
-            android:textSize="13sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <CheckBox
-            android:id="@+id/checkSeqIcpUseGicp"
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switchSeqIcpEnabled"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="true"
+                android:text="Enable Sequential Projective ICP"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpEnabled"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="6dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Enable Sequential Projective ICP hint"
+                android:padding="5dp"
+                android:src="@drawable/ic_help_outline" />
+        </LinearLayout>
+
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:checked="true"
-            android:text="Use Plane-to-Plane GICP"
-            android:textColor="#F3F4F6"
-            android:textSize="13sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <CheckBox
-            android:id="@+id/checkSeqIcpRelScale"
+            <CheckBox
+                android:id="@+id/checkSeqIcpUseGicp"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="true"
+                android:text="Use Plane-to-Plane GICP"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpUseGicp"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="6dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Use Plane-to-Plane GICP hint"
+                android:padding="5dp"
+                android:src="@drawable/ic_help_outline" />
+        </LinearLayout>
+
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:checked="true"
-            android:text="Enable 7-DOF Relative Depth Scale"
-            android:textColor="#F3F4F6"
-            android:textSize="13sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <CheckBox
-            android:id="@+id/checkSeqIcpSiftRansac"
+            <CheckBox
+                android:id="@+id/checkSeqIcpRelScale"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="true"
+                android:text="Enable 7-DOF Relative Depth Scale"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpRelScale"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="6dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Enable 7-DOF Relative Depth Scale hint"
+                android:padding="5dp"
+                android:src="@drawable/ic_help_outline" />
+        </LinearLayout>
+
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:checked="false"
-            android:text="Enable SeqICP SIFT RANSAC (Large Drift)"
-            android:textColor="#F3F4F6"
-            android:textSize="13sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <CheckBox
+                android:id="@+id/checkSeqIcpSiftRansac"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="false"
+                android:text="Enable SeqICP SIFT RANSAC (Large Drift)"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpSiftRansac"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="6dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Enable SIFT RANSAC hint"
+                android:padding="5dp"
+                android:src="@drawable/ic_help_outline" />
+        </LinearLayout>
 
         <CheckBox
             android:id="@+id/checkSeqIcpLoopSiftRansac"
@@ -358,15 +574,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="SIFT Reprojection Weight"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpSiftWeight"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="SIFT Reprojection Weight hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSeqIcpSiftWeightValue"
@@ -391,15 +622,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Max Correspondence Gate"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpMaxDist"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Max Correspondence Gate hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSeqIcpMaxDistValue"
@@ -424,15 +670,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Max Accepted RMSE"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpMaxRmse"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Max Accepted RMSE hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSeqIcpMaxRmseValue"
@@ -457,15 +718,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Max Same-Gate Error Ratio"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpErrorRatio"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Max Same-Gate Error Ratio hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSeqIcpErrorRatioValue"
@@ -490,15 +766,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Min Inliers"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpMinInliers"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Min Inliers hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSeqIcpMinInliersValue"
@@ -523,15 +814,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Min Well-Constrained DOFs"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpMinDofs"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Min Well-Constrained DOFs hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSeqIcpMinDofsValue"
@@ -556,15 +862,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Max Translation Delta"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpMaxDeltaT"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Max Translation Delta hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSeqIcpMaxDeltaTValue"
@@ -589,15 +910,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Max Rotation Delta"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpMaxDeltaR"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Max Rotation Delta hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSeqIcpMaxDeltaRValue"
@@ -622,15 +958,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Refined Edge Weight"
                 android:textColor="#D1D5DB"
                 android:textSize="13sp" />
+
+            <ImageView
+                android:id="@+id/btnHintSeqIcpWeight"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Refined Edge Weight hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvSeqIcpWeightValue"
