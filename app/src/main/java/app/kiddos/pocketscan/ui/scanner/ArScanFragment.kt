@@ -280,6 +280,7 @@ class ArScanFragment : Fragment() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
+                    engine.setCaptureEnabled(isScanning && !isReconstructing)
                     overlayRenderer?.setHardwareArActive(isHardwareArSessionActive)
                 }
             } else {

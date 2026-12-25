@@ -323,8 +323,7 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
     }
     ClearPreviewMesh();
 
-    // 5. Unpause workers
-    capture_enabled_.store(true, std::memory_order_release);
+    // 5. Unpause workers while preserving the caller's capture_enabled_ state
     pausing_workers_.store(false, std::memory_order_seq_cst);
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();

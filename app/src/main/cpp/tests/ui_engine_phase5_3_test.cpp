@@ -914,6 +914,27 @@ TEST(Phase5_3UiAndEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
     ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
     EXPECT_GE(pipeline->GetKeyframeCount(), 1);
 
+    // 4. Reconfiguring while capture is disabled must NOT auto-start scanning
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetCaptureEnabled(
+        env, nullptr, handle, JNI_FALSE);
+    ASSERT_FALSE(pipeline->IsCaptureEnabled());
+
+    const jboolean reconfig3_ok =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReconfigure(
+            env,
+            nullptr,
+            handle,
+            nullptr,
+            j_cache_dir,
+            j_midas_path,
+            ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kBalanced),
+            ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kBalanced));
+    EXPECT_EQ(reconfig3_ok, JNI_TRUE);
+    EXPECT_FALSE(pipeline->IsCaptureEnabled());
+    EXPECT_FALSE(FeedMockTestKeyframe(pipeline, 5));
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
+    EXPECT_EQ(pipeline->GetKeyframeCount(), 0);
+
     // Clean teardown
     Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
         env, nullptr, handle);
