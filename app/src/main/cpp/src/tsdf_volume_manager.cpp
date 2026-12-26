@@ -806,76 +806,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
         return mesh;
     }
 
-    if (export_opts.mode == MeshExportMode::kScreenedPoisson) {
-        double input_y_min = std::numeric_limits<double>::max();
-        double input_y_max = std::numeric_limits<double>::lowest();
-        for (const auto& v : mesh->vertices_) {
-            input_y_min = std::min(input_y_min, v.y());
-            input_y_max = std::max(input_y_max, v.y());
-        }
-        const double cut_ratio = std::clamp(static_cast<double>(export_opts.plane_cut_height_ratio), 0.0, 0.80);
-        const double input_y_cut = input_y_min + cut_ratio * (input_y_max - input_y_min);
-
-        mesh->ComputeVertexNormals(true);
-        auto poisson_mesh = ReconstructScreenedPoisson(*mesh, export_opts);
-        if (poisson_mesh && !poisson_mesh->vertices_.empty() && !poisson_mesh->triangles_.empty()) {
-            mesh = std::move(poisson_mesh);
-            if (config.max_mesh_triangles > 0 && mesh->triangles_.size() > config.max_mesh_triangles) {
-                mesh = mesh->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
-            }
-            RepairNonManifoldEdges(*mesh);
-            if (export_opts.poisson_flat_base_cut) {
-                ApplyHorizontalPlaneCutAndCap(*mesh, export_opts.plane_cut_height_ratio, input_y_cut);
-            }
-            RepairNonManifoldEdges(*mesh);
-            const int hole_limit = export_opts.force_watertight ? 100000 : export_opts.max_hole_boundary_edges;
-            for (int pass = 0; pass < 2; ++pass) {
-                if (InspectMeshTopology(*mesh).boundary_edge_count == 0) {
-                    break;
-                }
-                FillMeshHoles(
-                    *mesh,
-                    hole_limit,
-                    export_opts.force_watertight,
-                    pass == 0 ? export_opts.hole_fairing_iterations : 2);
-                RepairNonManifoldEdges(*mesh);
-            }
-            EnsureOutwardWinding(*mesh);
-            mesh->ComputeVertexNormals(true);
-            LOGI("PostProcessMesh done (Poisson) in %.1fms: (%zu verts, %zu tris)",
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
-                 mesh->vertices_.size(), mesh->triangles_.size());
-            return mesh;
-        }
-        LOGW("PostProcessMesh: ScreenedPoisson failed or returned empty; falling back to PlaneCutCapFill");
-        // Fallback to Plane Cut + Cap + Fill if Poisson fails on degenerate input
-        mesh = run_smoothing_and_decimation(std::move(mesh));
-        ApplyHorizontalPlaneCutAndCap(*mesh, export_opts.plane_cut_height_ratio);
-        FillMeshHoles(
-            *mesh,
-            export_opts.max_hole_boundary_edges,
-            export_opts.force_watertight,
-            export_opts.hole_fairing_iterations);
-        RepairNonManifoldEdges(*mesh);
-        EnsureOutwardWinding(*mesh);
-        mesh->ComputeVertexNormals(true);
-        LOGI("PostProcessMesh done (Poisson fallback) in %.1fms: (%zu verts, %zu tris)",
-             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
-             mesh->vertices_.size(), mesh->triangles_.size());
-        return mesh;
-    }
-
     mesh = run_smoothing_and_decimation(std::move(mesh));
-    if (export_opts.mode == MeshExportMode::kPlaneCutCapFill) {
-        ApplyHorizontalPlaneCutAndCap(*mesh, export_opts.plane_cut_height_ratio);
-        FillMeshHoles(
-            *mesh,
-            export_opts.max_hole_boundary_edges,
-            export_opts.force_watertight,
-            export_opts.hole_fairing_iterations);
-        RepairNonManifoldEdges(*mesh);
-        EnsureOutwardWinding(*mesh);
-    }
     mesh->ComputeVertexNormals(true);
     LOGI("PostProcessMesh done in %.1fms: (%zu verts, %zu tris)",
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),

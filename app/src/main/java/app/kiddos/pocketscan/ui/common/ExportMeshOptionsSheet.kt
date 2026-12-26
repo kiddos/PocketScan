@@ -17,8 +17,9 @@ import kotlin.math.roundToInt
 /**
  * Reusable modal bottom sheet allowing the user to pick between:
  *  - Standard TSDF
- *  - Plane Cut + Flat Base Cap + Small-Hole Filling
- *  - Screened Poisson Surface Reconstruction
+ *  - Tabletop Solid (3D Print)
+ *  - Solidified Shell (Partial Scans)
+ *  - Cutaway Solid (Room/Desk Diorama)
  */
 object ExportMeshOptionsSheet {
 
@@ -62,8 +63,6 @@ object ExportMeshOptionsSheet {
 
         when (initialOptions.mode) {
             MeshExportMode.STANDARD_TSDF -> sheet.rgExportMode.check(R.id.rbModeStandard)
-            MeshExportMode.PLANE_CUT_CAP_FILL -> sheet.rgExportMode.check(R.id.rbModePlaneCut)
-            MeshExportMode.SCREENED_POISSON -> sheet.rgExportMode.check(R.id.rbModePoisson)
             MeshExportMode.TABLETOP_SOLID -> sheet.rgExportMode.check(R.id.rbModeTabletopSolid)
             MeshExportMode.SOLIDIFIED_SHELL -> sheet.rgExportMode.check(R.id.rbModeSolidifiedShell)
             MeshExportMode.CUTAWAY_SOLID -> sheet.rgExportMode.check(R.id.rbModeCutawaySolid)
@@ -72,14 +71,8 @@ object ExportMeshOptionsSheet {
         val initialCutPct = (initialOptions.planeCutHeightRatio * 100f).roundToInt().coerceIn(0, 40)
         sheet.seekCutHeight.progress = initialCutPct
         sheet.tvCutHeightValue.text = "${initialCutPct}%"
+        sheet.tvCutHeightLabel.text = "Base Trim Height"
 
-        sheet.switchForceWatertight.isChecked = initialOptions.forceWatertight
-        val initialHoleProgress = (initialOptions.maxHoleBoundaryEdges - 50).coerceIn(0, 950)
-        sheet.seekMaxHoleEdges.progress = initialHoleProgress
-        sheet.tvMaxHoleEdgesValue.text = "${50 + initialHoleProgress} edges"
-        sheet.seekMaxHoleEdges.isEnabled = !initialOptions.forceWatertight
-
-        sheet.switchPoissonFlatBase.isChecked = initialOptions.poissonFlatBaseCut
         sheet.switchAutoRemoveTabletop.isChecked = initialOptions.autoRemoveTabletop
 
         val initialShellThick = initialOptions.shellThicknessMm.roundToInt().coerceIn(4, 30)
@@ -96,8 +89,6 @@ object ExportMeshOptionsSheet {
         sheet.switchCutawaySealPinholes.isChecked = initialOptions.cutawaySealPinholes
 
         fun selectedMode(): MeshExportMode = when (sheet.rgExportMode.checkedRadioButtonId) {
-            R.id.rbModePlaneCut -> MeshExportMode.PLANE_CUT_CAP_FILL
-            R.id.rbModePoisson -> MeshExportMode.SCREENED_POISSON
             R.id.rbModeTabletopSolid -> MeshExportMode.TABLETOP_SOLID
             R.id.rbModeSolidifiedShell -> MeshExportMode.SOLIDIFIED_SHELL
             R.id.rbModeCutawaySolid -> MeshExportMode.CUTAWAY_SOLID
@@ -106,42 +97,23 @@ object ExportMeshOptionsSheet {
 
         fun syncVisibility() {
             val mode = selectedMode()
-            val showPlaneCut = (mode == MeshExportMode.PLANE_CUT_CAP_FILL)
-            val showPoisson = (mode == MeshExportMode.SCREENED_POISSON)
             val showTabletop = (mode == MeshExportMode.TABLETOP_SOLID)
             val showShell = (mode == MeshExportMode.SOLIDIFIED_SHELL)
             val showCutaway = (mode == MeshExportMode.CUTAWAY_SOLID)
-            val showCutHeight = showPlaneCut || showTabletop || (showPoisson && sheet.switchPoissonFlatBase.isChecked)
 
-            sheet.layoutPlaneCutOptions.visibility = if (showPlaneCut) View.VISIBLE else View.GONE
-            sheet.layoutPoissonOptions.visibility = if (showPoisson || showTabletop) View.VISIBLE else View.GONE
+            sheet.layoutPoissonOptions.visibility = if (showTabletop) View.VISIBLE else View.GONE
+            sheet.layoutCutHeightSection.visibility = if (showTabletop) View.VISIBLE else View.GONE
             sheet.layoutSolidifiedShellOptions.visibility = if (showShell) View.VISIBLE else View.GONE
             sheet.layoutCutawaySolidOptions.visibility = if (showCutaway) View.VISIBLE else View.GONE
-            sheet.switchPoissonFlatBase.visibility = if (showPoisson) View.VISIBLE else View.GONE
-            sheet.switchAutoRemoveTabletop.visibility = if (showTabletop) View.VISIBLE else View.GONE
-            sheet.tvCutHeightLabel.text = if (showTabletop) "Base Trim Height" else "Base Cut Height"
-            sheet.layoutCutHeightSection.visibility = if (showCutHeight) View.VISIBLE else View.GONE
         }
 
         syncVisibility()
 
         sheet.rgExportMode.setOnCheckedChangeListener { _, _ -> syncVisibility() }
-        sheet.switchPoissonFlatBase.setOnCheckedChangeListener { _, _ -> syncVisibility() }
-        sheet.switchForceWatertight.setOnCheckedChangeListener { _, isChecked ->
-            sheet.seekMaxHoleEdges.isEnabled = !isChecked
-        }
 
         sheet.seekCutHeight.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 sheet.tvCutHeightValue.text = "${progress}%"
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-
-        sheet.seekMaxHoleEdges.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                sheet.tvMaxHoleEdgesValue.text = "${50 + progress} edges"
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
@@ -174,13 +146,10 @@ object ExportMeshOptionsSheet {
         sheet.btnCancelExport.setOnClickListener { dialog.dismiss() }
 
         sheet.btnConfirmExport.setOnClickListener {
-            val opts = MeshExportOptions(
+            val opts = initialOptions.copy(
                 mode = selectedMode(),
                 planeCutHeightRatio = sheet.seekCutHeight.progress / 100f,
-                maxHoleBoundaryEdges = 50 + sheet.seekMaxHoleEdges.progress,
-                forceWatertight = sheet.switchForceWatertight.isChecked,
                 poissonQuality = PoissonQualityPreset.fromOrdinal(sheet.spinnerPoissonDepth.selectedItemPosition),
-                poissonFlatBaseCut = sheet.switchPoissonFlatBase.isChecked,
                 extractionMethod = if (showExtractionMethod) {
                     MeshExtractionMethod.fromOrdinal(sheet.spinnerExtractionMethod.selectedItemPosition)
                 } else {

@@ -997,7 +997,7 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOpti
         return;
     }
     pocketscan::MeshExportOptions opts = pipeline->GetExportOptions();
-    opts.mode = static_cast<pocketscan::MeshExportMode>(std::clamp(static_cast<int>(export_mode), 0, 5));
+    opts.mode = static_cast<pocketscan::MeshExportMode>(std::clamp(static_cast<int>(export_mode), 0, 3));
     opts.plane_cut_height_ratio = std::clamp(static_cast<float>(plane_cut_ratio), 0.0f, 0.80f);
     opts.max_hole_boundary_edges = std::clamp(static_cast<int>(max_hole_edges), 3, 100000);
     opts.force_watertight = (force_watertight == JNI_TRUE);
@@ -1077,7 +1077,7 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     cfg.smoothing_mode = static_cast<pocketscan::MeshSmoothingMode>(
         std::clamp(static_cast<int>(smoothing_mode), 0, 2));
     cfg.export_options.mode = static_cast<pocketscan::MeshExportMode>(
-        std::clamp(static_cast<int>(export_mode), 0, 5));
+        std::clamp(static_cast<int>(export_mode), 0, 3));
     cfg.export_options.plane_cut_height_ratio = std::clamp(static_cast<float>(plane_cut_ratio), 0.0f, 0.80f);
     cfg.export_options.max_hole_boundary_edges = std::clamp(static_cast<int>(max_hole_edges), 3, 100000);
     cfg.export_options.force_watertight = (force_watertight == JNI_TRUE);

@@ -703,8 +703,6 @@ class ArScanFragment : Fragment() {
             MeshExportMode.CUTAWAY_SOLID -> "Building Cutaway Solid Mesh..."
             MeshExportMode.SOLIDIFIED_SHELL -> "Building Solidified Shell Mesh..."
             MeshExportMode.TABLETOP_SOLID -> "Building Tabletop Solid Mesh..."
-            MeshExportMode.SCREENED_POISSON -> "Reconstructing Screened Poisson Mesh..."
-            MeshExportMode.PLANE_CUT_CAP_FILL -> "Cutting Base & Filling Holes..."
             MeshExportMode.STANDARD_TSDF -> "Stopping Capture & Reconstructing 3D Mesh..."
         }
         binding.btnFinishReconstruct.isEnabled = false

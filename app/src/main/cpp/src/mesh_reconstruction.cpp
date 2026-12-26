@@ -2153,12 +2153,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
 
     std::shared_ptr<open3d::geometry::TriangleMesh> built_env;
     const open3d::geometry::TriangleMesh* env_ptr = cached_envelope;
-    if (env_ptr == nullptr) {
-        static const std::vector<MetricKeyframe> kEmptyKfs;
-        const std::vector<MetricKeyframe>& kf_ref =
-            (keyframes != nullptr) ? *keyframes : kEmptyKfs;
+    if (env_ptr == nullptr && keyframes != nullptr && !keyframes->empty()) {
         built_env = BuildVisibilityEnvelopeMesh(
-            *raw_mesh, kf_ref, plane.found ? &plane : nullptr, /*max_grid_dim=*/64);
+            *raw_mesh, *keyframes, plane.found ? &plane : nullptr, /*max_grid_dim=*/64);
         if (built_env) {
             env_ptr = built_env.get();
             if (out_built_envelope != nullptr) {

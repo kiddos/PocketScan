@@ -156,7 +156,12 @@ class ModelViewerFragment : Fragment() {
                 forceWatertight = args.getBoolean(ARG_FORCE_WATERTIGHT, false),
                 poissonQuality = PoissonQualityPreset.fromDepth(args.getInt(ARG_POISSON_DEPTH, 9)),
                 poissonFlatBaseCut = args.getBoolean(ARG_POISSON_FLAT_BASE, true),
-                extractionMethod = MeshExtractionMethod.fromOrdinal(args.getInt(ARG_EXTRACTION_METHOD, 0))
+                extractionMethod = MeshExtractionMethod.fromOrdinal(args.getInt(ARG_EXTRACTION_METHOD, 0)),
+                autoRemoveTabletop = args.getBoolean(ARG_AUTO_REMOVE_TABLETOP, true),
+                shellThicknessMm = args.getFloat(ARG_SHELL_THICKNESS_MM, 12f),
+                shellClosingRadiusMm = args.getFloat(ARG_SHELL_CLOSING_MM, 6f),
+                cutawayPaddingMm = args.getFloat(ARG_CUTAWAY_PADDING_MM, 20f),
+                cutawaySealPinholes = args.getBoolean(ARG_CUTAWAY_SEAL_PINHOLES, true)
             )
         }
     }
@@ -643,8 +648,6 @@ class ModelViewerFragment : Fragment() {
             MeshExportMode.CUTAWAY_SOLID -> "Building Cutaway Solid Mesh..."
             MeshExportMode.SOLIDIFIED_SHELL -> "Building Solidified Shell Mesh..."
             MeshExportMode.TABLETOP_SOLID -> "Building Tabletop Solid Mesh..."
-            MeshExportMode.SCREENED_POISSON -> "Rebuilding Screened Poisson Mesh..."
-            MeshExportMode.PLANE_CUT_CAP_FILL -> "Cutting Base & Filling Holes..."
             MeshExportMode.STANDARD_TSDF -> "Rebuilding Standard TSDF Mesh..."
         }
         binding.btnMeshMode.isEnabled = false
@@ -1021,6 +1024,11 @@ class ModelViewerFragment : Fragment() {
         private const val ARG_POISSON_DEPTH = "arg_poisson_depth"
         private const val ARG_POISSON_FLAT_BASE = "arg_poisson_flat_base"
         private const val ARG_EXTRACTION_METHOD = "arg_extraction_method"
+        private const val ARG_AUTO_REMOVE_TABLETOP = "arg_auto_remove_tabletop"
+        private const val ARG_SHELL_THICKNESS_MM = "arg_shell_thickness_mm"
+        private const val ARG_SHELL_CLOSING_MM = "arg_shell_closing_mm"
+        private const val ARG_CUTAWAY_PADDING_MM = "arg_cutaway_padding_mm"
+        private const val ARG_CUTAWAY_SEAL_PINHOLES = "arg_cutaway_seal_pinholes"
         private const val ARG_SMOOTHING_MODE = "arg_smoothing_mode"
         private const val ARG_IS_WATERTIGHT = "arg_is_watertight"
         private const val ARG_BOUNDARY_EDGE_COUNT = "arg_boundary_edge_count"
@@ -1067,6 +1075,11 @@ class ModelViewerFragment : Fragment() {
                     putInt(ARG_POISSON_DEPTH, exportOptions.poissonQuality.depth)
                     putBoolean(ARG_POISSON_FLAT_BASE, exportOptions.poissonFlatBaseCut)
                     putInt(ARG_EXTRACTION_METHOD, exportOptions.extractionMethod.ordinal)
+                    putBoolean(ARG_AUTO_REMOVE_TABLETOP, exportOptions.autoRemoveTabletop)
+                    putFloat(ARG_SHELL_THICKNESS_MM, exportOptions.shellThicknessMm)
+                    putFloat(ARG_SHELL_CLOSING_MM, exportOptions.shellClosingRadiusMm)
+                    putFloat(ARG_CUTAWAY_PADDING_MM, exportOptions.cutawayPaddingMm)
+                    putBoolean(ARG_CUTAWAY_SEAL_PINHOLES, exportOptions.cutawaySealPinholes)
                     putInt(ARG_SMOOTHING_MODE, smoothingMode.ordinal)
                     putBoolean(ARG_IS_WATERTIGHT, isWatertight)
                     putInt(ARG_BOUNDARY_EDGE_COUNT, boundaryEdgeCount)

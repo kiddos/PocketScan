@@ -44,28 +44,6 @@
                 android:textSize="13sp" />
 
             <RadioButton
-                android:id="@+id/rbModePlaneCut"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:buttonTint="#34D399"
-                android:paddingVertical="6dp"
-                android:text="Plane Cut + Base Cap + Hole Fill (3D Print)\nFlat horizontal base cut, cap &amp; hole filling"
-                android:textColor="#F3F4F6"
-                android:textSize="13sp" />
-
-            <RadioButton
-                android:id="@+id/rbModePoisson"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:buttonTint="#A78BFA"
-                android:paddingVertical="6dp"
-                android:text="Screened Poisson Surface (3D Print)\nSmooth watertight implicit reconstruction"
-                android:textColor="#F3F4F6"
-                android:textSize="13sp" />
-
-            <RadioButton
                 android:id="@+id/rbModeTabletopSolid"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -165,58 +143,7 @@
                 android:progress="3" />
         </LinearLayout>
 
-        <!-- Plane Cut + Hole Filling Options -->
-        <LinearLayout
-            android:id="@+id/layoutPlaneCutOptions"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <androidx.appcompat.widget.SwitchCompat
-                android:id="@+id/switchForceWatertight"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:checked="false"
-                android:text="Force Watertight (Fill All Holes)"
-                android:textColor="#F3F4F6"
-                android:textSize="13sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Max Hole Boundary Size"
-                    android:textColor="#D1D5DB"
-                    android:textSize="13sp" />
-
-                <TextView
-                    android:id="@+id/tvMaxHoleEdgesValue"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:text="500 edges"
-                    android:textColor="#60A5FA"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <SeekBar
-                android:id="@+id/seekMaxHoleEdges"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:max="950"
-                android:progress="450" />
-        </LinearLayout>
-
-        <!-- Screened Poisson Options -->
+        <!-- Tabletop Solid Options -->
         <LinearLayout
             android:id="@+id/layoutPoissonOptions"
             android:layout_width="match_parent"
@@ -241,16 +168,6 @@
                 android:paddingHorizontal="8dp" />
 
             <androidx.appcompat.widget.SwitchCompat
-                android:id="@+id/switchPoissonFlatBase"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:checked="true"
-                android:text="Flat Base Cut &amp; Cap (Build Plate Ready)"
-                android:textColor="#F3F4F6"
-                android:textSize="13sp" />
-
-            <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/switchAutoRemoveTabletop"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -258,8 +175,7 @@
                 android:checked="true"
                 android:text="Auto-Remove Tabletop Plane"
                 android:textColor="#F3F4F6"
-                android:textSize="13sp"
-                android:visibility="gone" />
+                android:textSize="13sp" />
         </LinearLayout>
 
         <!-- Solidified Shell Options -->

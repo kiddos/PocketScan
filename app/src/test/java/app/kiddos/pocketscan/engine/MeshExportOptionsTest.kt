@@ -10,11 +10,9 @@ class MeshExportOptionsTest {
     @Test
     fun `enum ordinals and defaults match native C++ expectations`() {
         assertEquals(0, MeshExportMode.STANDARD_TSDF.ordinal)
-        assertEquals(1, MeshExportMode.PLANE_CUT_CAP_FILL.ordinal)
-        assertEquals(2, MeshExportMode.SCREENED_POISSON.ordinal)
-        assertEquals(3, MeshExportMode.TABLETOP_SOLID.ordinal)
-        assertEquals(4, MeshExportMode.SOLIDIFIED_SHELL.ordinal)
-        assertEquals(5, MeshExportMode.CUTAWAY_SOLID.ordinal)
+        assertEquals(1, MeshExportMode.TABLETOP_SOLID.ordinal)
+        assertEquals(2, MeshExportMode.SOLIDIFIED_SHELL.ordinal)
+        assertEquals(3, MeshExportMode.CUTAWAY_SOLID.ordinal)
 
         assertEquals(8, PoissonQualityPreset.FAST.depth)
         assertEquals(9, PoissonQualityPreset.BALANCED.depth)

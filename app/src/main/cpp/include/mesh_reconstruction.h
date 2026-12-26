@@ -15,8 +15,6 @@ namespace pocketscan {
  * Mesh export reconstruction mode.
  *
  * - kStandardTsdf: Default open-surface TSDF smoothing + decimation.
- * - kPlaneCutCapFill: Horizontal base plane cut, flat base cap, and hole filling.
- * - kScreenedPoisson: In-memory Screened Poisson surface reconstruction (+ optional flat base cut).
  * - kTabletopSolid: 5-stage 3D-print solid pipeline (tabletop RANSAC removal, visibility-envelope
  *   Screened Poisson, flat base cut & cap, and manifold-safe decimation).
  * - kSolidifiedShell: Sparse narrow-band UDF morphological close + shell offset (thickened closed
@@ -26,11 +24,9 @@ namespace pocketscan {
  */
 enum class MeshExportMode : int {
     kStandardTsdf = 0,
-    kPlaneCutCapFill = 1,
-    kScreenedPoisson = 2,
-    kTabletopSolid = 3,
-    kSolidifiedShell = 4,
-    kCutawaySolid = 5
+    kTabletopSolid = 1,
+    kSolidifiedShell = 2,
+    kCutawaySolid = 3
 };
 
 /**

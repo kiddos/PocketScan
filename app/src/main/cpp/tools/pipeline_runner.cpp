@@ -436,11 +436,7 @@ int main(int argc, char** argv) {
         } else {
             pp_cfg.smoothing_mode = MeshSmoothingMode::kSdNormalFilter;
         }
-        if (export_mode_str == "plane_cut") {
-            pp_cfg.export_options.mode = MeshExportMode::kPlaneCutCapFill;
-        } else if (export_mode_str == "poisson") {
-            pp_cfg.export_options.mode = MeshExportMode::kScreenedPoisson;
-        } else if (export_mode_str == "tabletop_solid") {
+        if (export_mode_str == "tabletop_solid") {
             pp_cfg.export_options.mode = MeshExportMode::kTabletopSolid;
         } else if (export_mode_str == "solidified_shell") {
             pp_cfg.export_options.mode = MeshExportMode::kSolidifiedShell;
@@ -732,11 +728,7 @@ int main(int argc, char** argv) {
     } else {
         pp_cfg.smoothing_mode = MeshSmoothingMode::kSdNormalFilter;
     }
-    if (export_mode_str == "plane_cut") {
-        pp_cfg.export_options.mode = MeshExportMode::kPlaneCutCapFill;
-    } else if (export_mode_str == "poisson") {
-        pp_cfg.export_options.mode = MeshExportMode::kScreenedPoisson;
-    } else if (export_mode_str == "tabletop_solid") {
+    if (export_mode_str == "tabletop_solid") {
         pp_cfg.export_options.mode = MeshExportMode::kTabletopSolid;
     } else if (export_mode_str == "solidified_shell") {
         pp_cfg.export_options.mode = MeshExportMode::kSolidifiedShell;

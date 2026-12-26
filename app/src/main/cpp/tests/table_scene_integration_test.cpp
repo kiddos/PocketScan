@@ -640,19 +640,30 @@ TEST(TableSceneIntegrationTest, MeshPostProcessingAndReconstructionModesOnTableS
     sd_cfg.export_options.mode = MeshExportMode::kStandardTsdf;
     run_export("sd_std", sd_cfg);
 
-    TsdfPostProcessConfig cap_cfg;
-    cap_cfg.smoothing_mode = MeshSmoothingMode::kBiLaplacian;
-    cap_cfg.export_options.mode = MeshExportMode::kPlaneCutCapFill;
-    cap_cfg.export_options.force_watertight = true;
-    const MeshExportResult cap_res = run_export("plane_cut_cap", cap_cfg);
-    EXPECT_LT(cap_res.boundary_edge_count, std_res.boundary_edge_count);
+    TsdfPostProcessConfig tabletop_cfg;
+    tabletop_cfg.export_options.mode = MeshExportMode::kTabletopSolid;
+    tabletop_cfg.export_options.poisson_depth = 7;
+    tabletop_cfg.export_options.auto_remove_tabletop = true;
+    const MeshExportResult tabletop_res = run_export("tabletop_solid", tabletop_cfg);
+    EXPECT_TRUE(tabletop_res.is_watertight);
+    EXPECT_EQ(tabletop_res.boundary_edge_count, 0);
 
-    TsdfPostProcessConfig poisson_cfg;
-    poisson_cfg.export_options.mode = MeshExportMode::kScreenedPoisson;
-    poisson_cfg.export_options.poisson_depth = 7;
-    poisson_cfg.export_options.poisson_flat_base_cut = true;
-    const MeshExportResult poisson_res = run_export("screened_poisson", poisson_cfg);
-    EXPECT_LT(poisson_res.boundary_edge_count, std_res.boundary_edge_count);
+    TsdfPostProcessConfig shell_cfg;
+    shell_cfg.export_options.mode = MeshExportMode::kSolidifiedShell;
+    shell_cfg.export_options.shell_thickness_mm = 12.0f;
+    shell_cfg.export_options.shell_closing_radius_mm = 6.0f;
+    const MeshExportResult shell_res = run_export("solidified_shell", shell_cfg);
+    EXPECT_TRUE(shell_res.is_watertight);
+    EXPECT_EQ(shell_res.boundary_edge_count, 0);
+
+    TsdfPostProcessConfig cutaway_cfg;
+    cutaway_cfg.export_options.mode = MeshExportMode::kCutawaySolid;
+    cutaway_cfg.export_options.cutaway_padding_mm = 20.0f;
+    cutaway_cfg.export_options.cutaway_seal_pinholes = true;
+    const MeshExportResult cutaway_res = run_export("cutaway_solid", cutaway_cfg);
+    EXPECT_TRUE(cutaway_res.is_watertight);
+    EXPECT_EQ(cutaway_res.boundary_edge_count, 0);
+    (void)std_res;
 }
 
 }  // namespace

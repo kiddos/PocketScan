@@ -214,7 +214,7 @@ TEST(MeshReconstructionTest, ScreenedPoissonSphereAndFlatBaseAndReentrancy) {
     auto sphere = MakeUvSphereMesh(20, 32, 0.4, /*open_bottom_ring=*/true);
 
     MeshExportOptions opts_a;
-    opts_a.mode = MeshExportMode::kScreenedPoisson;
+    opts_a.mode = MeshExportMode::kTabletopSolid;
     opts_a.poisson_depth = 7;
     opts_a.poisson_flat_base_cut = false;
 
@@ -241,7 +241,8 @@ TEST(MeshReconstructionTest, ScreenedPoissonSphereAndFlatBaseAndReentrancy) {
 
     // Second call in same process (re-entrancy) with depth 8 + flat base cut via PostProcessMesh
     TsdfPostProcessConfig pp_cfg;
-    pp_cfg.export_options.mode = MeshExportMode::kScreenedPoisson;
+    pp_cfg.export_options.mode = MeshExportMode::kTabletopSolid;
+    pp_cfg.export_options.auto_remove_tabletop = false;
     pp_cfg.export_options.poisson_depth = 8;
     pp_cfg.export_options.poisson_flat_base_cut = true;
     pp_cfg.export_options.plane_cut_height_ratio = 0.10f;
@@ -272,11 +273,11 @@ TEST(MeshReconstructionTest, RawMeshBinaryRoundTripAndReprocess) {
     EXPECT_EQ(loaded->triangles_.size(), dome->triangles_.size());
     EXPECT_EQ(loaded->vertex_colors_.size(), dome->vertex_colors_.size());
 
-    // Reprocess in Plane Cut mode
+    // Reprocess in Solidified Shell mode
     TsdfPostProcessConfig cfg;
-    cfg.export_options.mode = MeshExportMode::kPlaneCutCapFill;
-    cfg.export_options.plane_cut_height_ratio = 0.10f;
-    cfg.export_options.force_watertight = true;
+    cfg.export_options.mode = MeshExportMode::kSolidifiedShell;
+    cfg.export_options.shell_thickness_mm = 12.0f;
+    cfg.export_options.shell_closing_radius_mm = 4.0f;
     const MeshExportResult res = TsdfVolumeManager::ReprocessRawMeshAndExport(
         raw_path.string(), glb_path.string(), obj_path.string(), cfg);
     EXPECT_TRUE(res.success);

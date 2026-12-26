@@ -160,14 +160,6 @@ enum class MeshExportMode(val displayName: String, val subtitle: String) {
         displayName = "Standard TSDF",
         subtitle = "Fast open surface mesh with smoothing & decimation"
     ),
-    PLANE_CUT_CAP_FILL(
-        displayName = "Plane Cut + Base Cap + Hole Fill",
-        subtitle = "3D-print ready: flat horizontal base cut, cap & hole filling"
-    ),
-    SCREENED_POISSON(
-        displayName = "Screened Poisson Surface",
-        subtitle = "3D-print ready: smooth watertight implicit reconstruction"
-    ),
     TABLETOP_SOLID(
         displayName = "Tabletop Solid (3D Print)",
         subtitle = "Auto-removes table, visibility-constrained watertight solid with flat base"
