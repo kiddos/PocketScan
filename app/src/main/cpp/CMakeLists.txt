@@ -18,9 +18,15 @@ endif()
 
 # Fetch Eigen 3.4.0 header-only library via CMake FetchContent
 include(FetchContent)
+set(POCKETSCAN_FETCH_TIMESTAMP_ARGS "")
+if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
+    set(POCKETSCAN_FETCH_TIMESTAMP_ARGS DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+endif()
+
 FetchContent_Declare(
     eigen3
     URL https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz
+    ${POCKETSCAN_FETCH_TIMESTAMP_ARGS}
 )
 FetchContent_GetProperties(eigen3)
 if(NOT eigen3_POPULATED)
@@ -29,7 +35,7 @@ endif()
 
 get_filename_component(POCKETSCAN_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 
-# Provide Eigen3Config.cmake so reference/g2o's find_package(Eigen3 REQUIRED NO_MODULE)
+# Provide Eigen3Config.cmake so g2o's find_package(Eigen3 3.3 REQUIRED)
 # resolves to PocketScan's FetchContent Eigen 3.4.0 on both Android NDK and host builds.
 set(POCKETSCAN_EIGEN3_CMAKE_DIR "${CMAKE_CURRENT_BINARY_DIR}/eigen3_cmake")
 file(MAKE_DIRECTORY "${POCKETSCAN_EIGEN3_CMAKE_DIR}")
@@ -48,6 +54,7 @@ file(WRITE "${POCKETSCAN_EIGEN3_CMAKE_DIR}/Eigen3ConfigVersion.cmake"
     "set(PACKAGE_VERSION_EXACT TRUE)\n"
 )
 set(Eigen3_DIR "${POCKETSCAN_EIGEN3_CMAKE_DIR}" CACHE PATH "" FORCE)
+set(EIGEN3_INCLUDE_DIR "${eigen3_SOURCE_DIR}" CACHE PATH "" FORCE)
 list(APPEND CMAKE_FIND_ROOT_PATH "${POCKETSCAN_EIGEN3_CMAKE_DIR}")
 
 # Configure BSD-only static g2o targets
@@ -75,10 +82,43 @@ set(DISABLE_SSE4_1 ON CACHE BOOL "" FORCE)
 set(DISABLE_SSE4_2 ON CACHE BOOL "" FORCE)
 set(DISABLE_SSE4_A ON CACHE BOOL "" FORCE)
 
-add_subdirectory("${POCKETSCAN_ROOT_DIR}/reference/g2o" "${CMAKE_CURRENT_BINARY_DIR}/g2o" EXCLUDE_FROM_ALL)
+FetchContent_Declare(
+    g2o
+    URL https://github.com/RainerKuemmerle/g2o/archive/refs/tags/20241228_git.tar.gz
+    URL_HASH SHA256=d691ead69184ebbb8256c9cd9f4121d1a880b169370efc0554dd31a64802a452
+    ${POCKETSCAN_FETCH_TIMESTAMP_ARGS}
+)
+FetchContent_GetProperties(g2o)
+if(NOT g2o_POPULATED)
+    FetchContent_Populate(g2o)
+    add_subdirectory("${g2o_SOURCE_DIR}" "${g2o_BINARY_DIR}" EXCLUDE_FROM_ALL)
+endif()
+foreach(_g2o_tgt core stuff solver_eigen types_slam3d types_sba types_icp types_sim3)
+    if(TARGET ${_g2o_tgt} AND NOT TARGET g2o::${_g2o_tgt})
+        add_library(g2o::${_g2o_tgt} ALIAS ${_g2o_tgt})
+    endif()
+endforeach()
 
 # Minimal BSD-2-Clause VLFeat SIFT static library (pure C, portable across host & Android NDK)
-set(POCKETSCAN_VLFEAT_DIR "${POCKETSCAN_ROOT_DIR}/reference/colmap/src/thirdparty/VLFeat")
+FetchContent_Declare(
+    vlfeat
+    URL https://github.com/vlfeat/vlfeat/archive/refs/tags/v0.9.21.tar.gz
+    URL_HASH SHA256=221d7fb5103f004cc90201307fd1acb080c0caf5c2c26435ba1d5307c07e8cce
+    ${POCKETSCAN_FETCH_TIMESTAMP_ARGS}
+)
+FetchContent_GetProperties(vlfeat)
+if(NOT vlfeat_POPULATED)
+    FetchContent_Populate(vlfeat)
+endif()
+set(POCKETSCAN_VLFEAT_DIR "${vlfeat_SOURCE_DIR}/vl")
+# Upstream VLFeat v0.9.21 emits .symver memcpy@GLIBC_2.2.5 whenever __linux__ is defined,
+# which breaks Android NDK (Bionic) linking. Guard it with !defined(__ANDROID__).
+file(READ "${POCKETSCAN_VLFEAT_DIR}/host.h" _vlfeat_host_h)
+string(REPLACE
+    "#if defined(VL_COMPILER_GNUC) & defined(VL_OS_LINUX) & ! defined(__DOXYGEN__)"
+    "#if defined(VL_COMPILER_GNUC) & defined(VL_OS_LINUX) & !defined(__ANDROID__) & ! defined(__DOXYGEN__)"
+    _vlfeat_host_h "${_vlfeat_host_h}")
+file(WRITE "${POCKETSCAN_VLFEAT_DIR}/host.h" "${_vlfeat_host_h}")
 add_library(vlfeat_sift STATIC
     "${POCKETSCAN_VLFEAT_DIR}/generic.c"
     "${POCKETSCAN_VLFEAT_DIR}/host.c"
@@ -133,7 +173,7 @@ if(OpenMP_CXX_FOUND)
 endif()
 
 # Mesh reconstruction (plane cut + flat base cap, hole filling, Screened Poisson)
-set(POCKETSCAN_POISSON_DIR "${POCKETSCAN_ROOT_DIR}/reference/colmap/src/thirdparty/PoissonRecon")
+set(POCKETSCAN_POISSON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/poisson_recon")
 add_library(pocketscan_mesh_recon STATIC
     src/mesh_reconstruction.cpp
 )

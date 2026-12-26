@@ -83,7 +83,7 @@ cmake -S app/src/main/cpp -B build-host
 cmake --build build-host -j
 ctest --test-dir build-host --output-on-failure
 ```
-Builds all 9 GoogleTest binaries (`113` tests) **and** `build-host/pocketscan_pipeline_runner` (`POCKETSCAN_BUILD_TOOLS=ON`, linking `vlfeat_sift` from `reference/colmap/src/thirdparty/VLFeat/`).
+Builds all 9 GoogleTest binaries (`113` tests) **and** `build-host/pocketscan_pipeline_runner` (`POCKETSCAN_BUILD_TOOLS=ON`, fetching `g2o`/`vlfeat_sift` via `FetchContent` and using vendored `third_party/poisson_recon/`).
 
 ### Python Benchmark Environment
 ```bash
