@@ -14,6 +14,7 @@
 #include "image_preprocess_neon.h"
 #include "metric_depth_aligner.h"
 #include "pose_graph_optimizer.h"
+#include "projective_icp.h"
 #include "reconstruction_pipeline.h"
 #include "test_helpers.h"
 #include "tsdf_volume_manager.h"
@@ -541,9 +542,9 @@ TEST(ReconstructionQualityTest, DegeneracyAwareIcpPreventsPlanarSlidingOnNoisyTa
         return kf;
     };
 
-    const auto cloud_a = PoseGraphOptimizer::BuildOrganizedSurfaceCloud(make_plane_kf(1, 0.0f));
-    const auto cloud_b = PoseGraphOptimizer::BuildOrganizedSurfaceCloud(make_plane_kf(2, 1.2f));
-    const IcpRefinementResult icp = PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
+    const auto cloud_a = BuildOrganizedSurfaceCloud(make_plane_kf(1, 0.0f));
+    const auto cloud_b = BuildOrganizedSurfaceCloud(make_plane_kf(2, 1.2f));
+    const IcpRefinementResult icp = RefineRelativePoseProjectiveIcp(
         cloud_a, cloud_b, Eigen::Matrix4f::Identity(), 0.20f, 0.015f, 0.015f, 10);
 
     // Degenerate planar-sliding axes (X, Y) must remain tightly anchored to the VIO prior (< 3 mm)

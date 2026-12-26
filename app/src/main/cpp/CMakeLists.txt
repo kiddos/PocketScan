@@ -94,6 +94,14 @@ target_compile_options(vlfeat_sift PRIVATE -Wno-unused-parameter -Wno-sign-compa
 find_package(Threads REQUIRED)
 target_link_libraries(vlfeat_sift PUBLIC Threads::Threads)
 
+set(POCKETSCAN_POSE_GRAPH_SOURCES
+    src/se3_math.cpp
+    src/sift_features.cpp
+    src/ac_ransac.cpp
+    src/projective_icp.cpp
+    src/pose_graph_optimizer.cpp
+)
+
 set(POCKETSCAN_G2O_LIBS
     g2o::core
     g2o::stuff
@@ -169,7 +177,7 @@ if(ANDROID)
         src/depth_estimator.cpp
         src/metric_depth_aligner.cpp
         src/tsdf_volume_manager.cpp
-        src/pose_graph_optimizer.cpp
+        ${POCKETSCAN_POSE_GRAPH_SOURCES}
     )
 
     target_link_options(${CMAKE_PROJECT_NAME} PRIVATE -static-openmp)
@@ -326,7 +334,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/pose_graph_optimizer_test.cpp
         tests/table_scene_phase4_test.cpp
         src/tsdf_volume_manager.cpp
-        src/pose_graph_optimizer.cpp
+        ${POCKETSCAN_POSE_GRAPH_SOURCES}
         src/depth_estimator.cpp
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
@@ -366,7 +374,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/mesh_post_processing_phase5_1_test.cpp
         tests/mesh_reconstruction_test.cpp
         src/tsdf_volume_manager.cpp
-        src/pose_graph_optimizer.cpp
+        ${POCKETSCAN_POSE_GRAPH_SOURCES}
         src/depth_estimator.cpp
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
@@ -407,7 +415,7 @@ if(POCKETSCAN_BUILD_TESTS)
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
         src/tsdf_volume_manager.cpp
-        src/pose_graph_optimizer.cpp
+        ${POCKETSCAN_POSE_GRAPH_SOURCES}
         src/depth_estimator.cpp
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
@@ -448,7 +456,7 @@ if(POCKETSCAN_BUILD_TESTS)
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
         src/tsdf_volume_manager.cpp
-        src/pose_graph_optimizer.cpp
+        ${POCKETSCAN_POSE_GRAPH_SOURCES}
         src/depth_estimator.cpp
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
@@ -488,7 +496,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/reconstruction_quality_test.cpp
         src/reconstruction_pipeline.cpp
         src/tsdf_volume_manager.cpp
-        src/pose_graph_optimizer.cpp
+        ${POCKETSCAN_POSE_GRAPH_SOURCES}
         src/depth_estimator.cpp
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
@@ -531,7 +539,7 @@ if(POCKETSCAN_BUILD_TOOLS)
         src/depth_estimator.cpp
         src/image_preprocess_neon.cpp
         src/metric_depth_aligner.cpp
-        src/pose_graph_optimizer.cpp
+        ${POCKETSCAN_POSE_GRAPH_SOURCES}
         src/tsdf_volume_manager.cpp
     )
     target_include_directories(pocketscan_pipeline_runner PRIVATE

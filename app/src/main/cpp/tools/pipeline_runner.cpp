@@ -26,6 +26,7 @@
 #include "lock_free_ring_buffer.h"
 #include "metric_depth_aligner.h"
 #include "pose_graph_optimizer.h"
+#include "projective_icp.h"
 #include "reconstruction_pipeline.h"
 #include "tsdf_volume_manager.h"
 
@@ -836,7 +837,7 @@ int main(int argc, char** argv) {
         std::vector<OrganizedSurfaceCloud> clouds;
         clouds.reserve(cached_kfs.size());
         for (const auto& kf : cached_kfs) {
-            clouds.push_back(PoseGraphOptimizer::BuildOrganizedSurfaceCloud(kf));
+            clouds.push_back(BuildOrganizedSurfaceCloud(kf));
         }
 
         const SequentialIcpConfig seq_cfg = pose_graph.GetSequentialIcpConfig();
@@ -926,7 +927,7 @@ int main(int argc, char** argv) {
                 cfg.enable_sift_visual_term = reg.enable_sift;
                 cfg.enable_sift_ransac = seq_cfg.enable_sift_ransac;
 
-                const IcpRefinementResult res = PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(
+                const IcpRefinementResult res = RefineRelativePoseProjectiveIcp(
                     clouds[k - 1], clouds[k], T_prior, cfg);
 
                 float et0 = 0.0f, er0 = 0.0f, et1 = 0.0f, er1 = 0.0f;

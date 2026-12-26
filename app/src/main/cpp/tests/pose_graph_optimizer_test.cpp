@@ -14,7 +14,11 @@
 #include "g2o/types/sba/edge_se3_expmap.h"
 #include "g2o/types/sba/vertex_se3_expmap.h"
 #include "keyframe_packet.h"
+#include "ac_ransac.h"
 #include "pose_graph_optimizer.h"
+#include "projective_icp.h"
+#include "se3_math.h"
+#include "sift_features.h"
 #include "test_helpers.h"
 
 namespace pocketscan {
@@ -24,12 +28,12 @@ TEST(PoseGraphOptimizerTest, Se3ExpAndLogRoundTrip) {
     Eigen::Matrix<double, 6, 1> xi;
     xi << 0.12, -0.08, 0.25, 0.15, -0.22, 0.09;
 
-    const Eigen::Matrix4d T = PoseGraphOptimizer::ExpSe3(xi);
+    const Eigen::Matrix4d T = ExpSe3(xi);
     const Eigen::Matrix3d R = T.block<3, 3>(0, 0);
     EXPECT_NEAR(R.determinant(), 1.0, 1e-12);
     EXPECT_NEAR((R.transpose() * R - Eigen::Matrix3d::Identity()).norm(), 0.0, 1e-12);
 
-    const Eigen::Matrix<double, 6, 1> recovered = PoseGraphOptimizer::LogSe3(T);
+    const Eigen::Matrix<double, 6, 1> recovered = LogSe3(T);
     EXPECT_NEAR((recovered - xi).norm(), 0.0, 1e-9);
 }
 
@@ -425,7 +429,7 @@ TEST(PoseGraphOptimizerTest, RefineRelativePoseProjectiveIcpGicpConvergesAndMatc
         cfg.max_iterations = 10;
 
         const IcpRefinementResult res =
-            PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(target_i, source_j, T_prior, cfg);
+            RefineRelativePoseProjectiveIcp(target_i, source_j, T_prior, cfg);
         EXPECT_TRUE(res.converged);
         EXPECT_GE(res.well_constrained_dofs, 4);
         EXPECT_LT(res.rmse_m, res.initial_rmse_m);
@@ -522,7 +526,7 @@ TEST(PoseGraphOptimizerTest, RefineRelativePoseProjectiveIcpRelativeScaleAbsorbs
         cfg.max_iterations = 10;
 
         const IcpRefinementResult res =
-            PoseGraphOptimizer::RefineRelativePoseProjectiveIcp(target_i, source_j, T_gt_ij, cfg);
+            RefineRelativePoseProjectiveIcp(target_i, source_j, T_gt_ij, cfg);
         EXPECT_TRUE(res.converged);
         const Eigen::Matrix4f err_T = res.T_ij * T_gt_ij.inverse();
         return err_T.block<3, 1>(0, 3).norm();
@@ -543,8 +547,8 @@ TEST(PoseGraphOptimizerTest, AcRansacNfaAcceptsInliersRejectsOutliersAndLowerBou
     std::vector<double> tight_res;
     for (int i = 0; i < 30; ++i) tight_res.push_back(0.4 + 0.06 * i);  // [0.4 .. 2.14]
     for (int i = 0; i < 15; ++i) tight_res.push_back(25.0 + i);
-    const auto tight_nfa = PoseGraphOptimizer::EvaluateAcRansac2D(tight_res, kSample, kArea, kMaxThresh);
-    const double tight_lb = PoseGraphOptimizer::ComputeAcRansacLowerBound2D(tight_res, kSample, kArea, kMaxThresh);
+    const auto tight_nfa = EvaluateAcRansac2D(tight_res, kSample, kArea, kMaxThresh);
+    const double tight_lb = ComputeAcRansacLowerBound2D(tight_res, kSample, kArea, kMaxThresh);
     EXPECT_LT(tight_nfa.log_nfa, -5.0);
     EXPECT_EQ(tight_nfa.inlier_count, 30u);
     EXPECT_LE(tight_nfa.threshold_px, 2.5);
@@ -554,8 +558,8 @@ TEST(PoseGraphOptimizerTest, AcRansacNfaAcceptsInliersRejectsOutliersAndLowerBou
     std::vector<double> noisy_res;
     for (int i = 0; i < 30; ++i) noisy_res.push_back(6.5 + 0.1 * i);  // [6.5 .. 9.4]
     for (int i = 0; i < 10; ++i) noisy_res.push_back(30.0 + i);
-    const auto noisy_nfa = PoseGraphOptimizer::EvaluateAcRansac2D(noisy_res, kSample, kArea, kMaxThresh);
-    const double noisy_lb = PoseGraphOptimizer::ComputeAcRansacLowerBound2D(noisy_res, kSample, kArea, kMaxThresh);
+    const auto noisy_nfa = EvaluateAcRansac2D(noisy_res, kSample, kArea, kMaxThresh);
+    const double noisy_lb = ComputeAcRansacLowerBound2D(noisy_res, kSample, kArea, kMaxThresh);
     EXPECT_LT(noisy_nfa.log_nfa, -2.0);
     EXPECT_EQ(noisy_nfa.inlier_count, 30u);
     EXPECT_GE(noisy_nfa.threshold_px, 9.0);
@@ -564,7 +568,7 @@ TEST(PoseGraphOptimizerTest, AcRansacNfaAcceptsInliersRejectsOutliersAndLowerBou
     // 3. Pure uniform random outliers across 640x480 -> rejected (log_nfa >= 0)
     std::vector<double> random_res;
     for (int i = 0; i < 40; ++i) random_res.push_back(20.0 + 5.0 * i);
-    const auto rand_nfa = PoseGraphOptimizer::EvaluateAcRansac2D(random_res, kSample, kArea, kMaxThresh);
+    const auto rand_nfa = EvaluateAcRansac2D(random_res, kSample, kArea, kMaxThresh);
     EXPECT_GE(rand_nfa.log_nfa, 0.0);
     EXPECT_EQ(rand_nfa.inlier_count, 0u);
 }
@@ -719,7 +723,7 @@ TEST(PoseGraphOptimizerTest, EstimateSiftMetricAnchorsTriangulatesFromBootstrapA
     const auto rgb1 = render_plane_view(T1);
 
     std::vector<SiftKeypoint> kps0;
-    PoseGraphOptimizer::ExtractSiftKeypoints2D(rgb0.data(), kW, kH, kps0);
+    ExtractSiftKeypoints2D(rgb0.data(), kW, kH, kps0);
     ASSERT_GE(kps0.size(), 20u);
     opt.AddBootstrapSiftFrame(0, T0, K, kps0);
 
