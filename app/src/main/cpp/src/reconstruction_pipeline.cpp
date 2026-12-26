@@ -532,21 +532,6 @@ ScanProgress ReconstructionPipeline::OnDrawFrame(uint32_t camera_texture_id) {
     return GetScanProgress();
 }
 
-ScanProgress ReconstructionPipeline::ProcessMockFrame(const MockArFrameInput& mock_frame) {
-    const bool captured = arcore_tracker_.ProcessMockFrame(
-        mock_frame,
-        capture_to_depth_queue_,
-        nullptr,
-        capture_enabled_.load(std::memory_order_acquire));
-    tracking_state_.store(
-        static_cast<int>(arcore_tracker_.GetTrackingState()),
-        std::memory_order_relaxed);
-    if (captured) {
-        depth_cv_.notify_one();
-    }
-    return GetScanProgress();
-}
-
 bool ReconstructionPipeline::EnqueueKeyframePacket(KeyframePacket&& packet) {
     const bool inserted_without_drop =
         capture_to_depth_queue_.PushDropOldest(std::move(packet));

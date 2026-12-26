@@ -510,9 +510,20 @@ bool FeedMockTestKeyframe(ReconstructionPipeline* pipeline, int step) {
         }
     }
 
-    const size_t before_count = pipeline->GetArCoreTracker().GetAcceptedKeyframeCount();
-    pipeline->ProcessMockFrame(frame);
-    return pipeline->GetArCoreTracker().GetAcceptedKeyframeCount() > before_count;
+    if (!pipeline->IsCaptureEnabled()) {
+        return false;
+    }
+    BenchmarkArCoreTracker tracker;
+    tracker.SetGatekeeperConfig(pipeline->GetArCoreTracker().GetGatekeeperConfig());
+    LockFreeRingBuffer<KeyframePacket, 4> tmp_queue;
+    KeyframePacket captured;
+    const bool ok = tracker.ProcessMockFrame(frame, tmp_queue, &captured, /*capture_enabled=*/true);
+    pipeline->GetArCoreTracker().CopyTelemetryFrom(tracker);
+    if (!ok) {
+        return false;
+    }
+    pipeline->EnqueueKeyframePacket(std::move(captured));
+    return true;
 }
 
 // ============================================================================

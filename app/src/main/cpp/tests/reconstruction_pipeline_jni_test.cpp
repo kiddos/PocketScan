@@ -340,7 +340,7 @@ TEST(ReconstructionPipelineJniTest, WorkerThreadsSpawnOnInitAndJoinCleanlyOnShut
     const std::string model_path =
         (models_dir / "depth_anything_v2_small_fp16.tflite").string();
 
-    ReconstructionPipeline pipeline;
+    BenchmarkReconstructionPipeline pipeline;
     EXPECT_FALSE(pipeline.IsRunning());
 
     // 1. Failing Init with invalid model path must leave pipeline stopped
@@ -394,7 +394,7 @@ TEST(ReconstructionPipelineJniTest, EndToEndAsyncWorkerQueuesAndLockFreeAtomicTe
     cfg.target_depth_width = 64;
     cfg.target_depth_height = 64;
 
-    ReconstructionPipeline pipeline;
+    BenchmarkReconstructionPipeline pipeline;
     ASSERT_TRUE(pipeline.Init(cfg));
     pipeline.SetRoiBoundingBox(-1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.5f);
 
@@ -451,7 +451,7 @@ TEST(ReconstructionPipelineJniTest, ResetVolumeClearsQueuesStateAndTelemetryCoun
     cfg.target_depth_width = 64;
     cfg.target_depth_height = 64;
 
-    ReconstructionPipeline pipeline;
+    BenchmarkReconstructionPipeline pipeline;
     ASSERT_TRUE(pipeline.Init(cfg));
     pipeline.SetRoiBoundingBox(-1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.5f);
 
@@ -546,17 +546,29 @@ TEST(ReconstructionPipelineJniTest, JniBridgeLifecycleClassCachingAndMethodContr
     std::vector<uint8_t> u_plane(static_cast<size_t>((kW / 2) * (kH / 2)), 120);
     std::vector<uint8_t> v_plane(static_cast<size_t>((kW / 2) * (kH / 2)), 135);
 
+    BenchmarkArCoreTracker mock_tracker;
+    mock_tracker.SetGatekeeperConfig(pipeline->GetArCoreTracker().GetGatekeeperConfig());
     for (int i = 0; i < 4; ++i) {
-        pipeline->ProcessMockFrame(BuildSyntheticMockArFrame(
-            static_cast<uint64_t>(i),
-            1'000'000'000LL + static_cast<int64_t>(i) * 100'000'000LL,
-            0.06f * static_cast<float>(i),
-            y_plane,
-            u_plane,
-            v_plane,
-            kW,
-            kH));
+        KeyframePacket captured;
+        LockFreeRingBuffer<KeyframePacket, 4> tmp_queue;
+        const bool ok = mock_tracker.ProcessMockFrame(
+            BuildSyntheticMockArFrame(
+                static_cast<uint64_t>(i),
+                1'000'000'000LL + static_cast<int64_t>(i) * 100'000'000LL,
+                0.06f * static_cast<float>(i),
+                y_plane,
+                u_plane,
+                v_plane,
+                kW,
+                kH),
+            tmp_queue,
+            &captured,
+            pipeline->IsCaptureEnabled());
+        if (ok) {
+            pipeline->EnqueueKeyframePacket(std::move(captured));
+        }
     }
+    pipeline->GetArCoreTracker().CopyTelemetryFrom(mock_tracker);
     ASSERT_TRUE(pipeline->FlushInFlightQueues(10000));
 
     jobject progress_obj_1 =
@@ -765,7 +777,7 @@ TEST(ReconstructionPipelineJniTest, ZeroArCoreScanBootstrapsAndReconstructsUsing
     const std::string model_path =
         (models_dir / "depth_anything_v2_small_fp16.tflite").string();
 
-    ReconstructionPipeline pipeline;
+    BenchmarkReconstructionPipeline pipeline;
     PipelineConfig cfg;
     cfg.model_asset_path = model_path;
     cfg.cache_dir = "/tmp/pocketscan_cache";

@@ -20,6 +20,8 @@
 #include <stb_image_write.h>
 
 #include "arcore_tracker.h"
+#include "benchmark_arcore_tracker.h"
+#include "benchmark_reconstruction_pipeline.h"
 #include "depth_estimator.h"
 #include "image_preprocess_neon.h"
 #include "keyframe_packet.h"
@@ -533,7 +535,7 @@ int main(int argc, char** argv) {
               << " roi_clip=" << roi_clipping
               << " ROI=[" << roi_box.min().transpose() << "]..[" << roi_box.max().transpose() << "]\n";
 
-    ArCoreTracker tracker;
+    BenchmarkArCoreTracker tracker;
     KeyframeGatekeeperConfig gk_cfg = tracker.GetGatekeeperConfig();
     gk_cfg.min_translation_delta_m = min_trans_delta;
     gk_cfg.min_rotation_delta_rad = min_rot_deg * kPiF / 180.0f;
@@ -644,7 +646,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    MetricDepthAligner aligner;
+    BenchmarkReconstructionPipeline pipeline;
+    auto& aligner = pipeline.GetMetricDepthAligner();
     MetricDepthAlignerConfig align_cfg = aligner.GetConfig();
     align_cfg.enable_planar_tilt = (enable_tilt != 0);
     align_cfg.enable_nonlinear_warp = (enable_warp != 0);
@@ -660,7 +663,7 @@ int main(int argc, char** argv) {
     }
     aligner.SetConfig(align_cfg);
 
-    PoseGraphOptimizer pose_graph;
+    auto& pose_graph = pipeline.GetPoseGraphOptimizer();
     BaConfig ba_cfg = pose_graph.GetBaConfig();
     ba_cfg.enabled = (ba_enabled != 0);
     ba_cfg.use_covisibility_local_ba = (covis_local_ba != 0);
@@ -680,7 +683,8 @@ int main(int argc, char** argv) {
     }
     pose_graph.SetSequentialIcpConfig(seq_icp_cfg);
 
-    TsdfVolumeManager tsdf(voxel_size, sdf_trunc, 16, 4);
+    auto& tsdf = pipeline.GetTsdfVolumeManager();
+    tsdf.ConfigureVolume(voxel_size, sdf_trunc, 16, 4);
     TsdfPostProcessConfig pp_cfg = tsdf.GetPostProcessConfig();
     if (mesh_smoothing == "taubin") {
         pp_cfg.smoothing_mode = MeshSmoothingMode::kTaubin;
@@ -730,8 +734,6 @@ int main(int argc, char** argv) {
         << "raw_valid_pct,eval_mae_mm,eval_rmse_mm,eval_med_mm,eval_cov,"
         << "roi_accepted,consist_rejected,consist_rej_pct,alloc_blocks\n";
 
-    std::vector<MetricKeyframe> cached_kfs;
-    size_t uncached_kfs = 0;
     const size_t total_px = static_cast<size_t>(target_w) * target_h;
 
     for (size_t k = 0; k < accepted_packets.size(); ++k) {
@@ -762,9 +764,16 @@ int main(int argc, char** argv) {
             pkt.rgb_full.data(), pkt.cpu_intrinsics.width, pkt.cpu_intrinsics.height,
             target_w, target_h, resized_rgb.data());
 
-        MetricKeyframe mkf;
-        const ScaleShiftResult align_res = aligner.AlignKeyframePacket(
-            pkt, pred_disparity.data(), resized_rgb.data(), target_w, target_h, mkf);
+        const auto kf_res = pipeline.ProcessMockFrameWithDisparity(
+            pkt,
+            pred_disparity.data(),
+            resized_rgb.data(),
+            target_w,
+            target_h,
+            /*integrate=*/(mode != "eval_icp"),
+            /*respect_cache_cap=*/respect_cache_cap);
+        const ScaleShiftResult& align_res = kf_res.align_result;
+        const MetricKeyframe& mkf = kf_res.metric_keyframe;
 
         size_t valid_px = 0;
         for (float z : mkf.metric_depth_m) {
@@ -777,39 +786,10 @@ int main(int argc, char** argv) {
             eval_m = EvaluateDepthAgainstPoints(
                 mkf.metric_depth_m.data(), target_w, target_h,
                 mkf.depth_intrinsics, accepted_meta[k].T_wc_cv, heldout_eval_pts[k], max_valid_depth);
-
-            if (mode != "eval_icp") {
-                pose_graph.AddMetricKeyframe(
-                    mkf, pkt.world_pts, align_res.scale, align_res.shift, align_res.arcore_correspondences);
-                tsdf.IntegrateKeyframe(mkf);
-            }
-            if (!respect_cache_cap || cached_kfs.size() < ReconstructionPipeline::kMaxCachedKeyframesForReintegration) {
-                cached_kfs.push_back(mkf);
-            } else {
-                ++uncached_kfs;
-            }
-
-            const int integrated_count = tsdf.GetIntegratedKeyframeCount();
-            if (mode != "eval_icp" &&
-                ba_cfg.enabled &&
-                ba_cfg.sliding_window_interval > 0 &&
-                integrated_count >= ba_cfg.sliding_window_interval &&
-                (integrated_count % ba_cfg.sliding_window_interval == 0)) {
-                const PoseGraphOptimizationResult sw_opt =
-                    pose_graph.OptimizeSlidingWindow(
-                        static_cast<size_t>(std::max(4, ba_cfg.sliding_window_size)), 8);
-                if (sw_opt.converged) {
-                    Eigen::Matrix4f latest_T_wc = Eigen::Matrix4f::Identity();
-                    float latest_a = 1.0f, latest_b = 0.0f;
-                    if (pose_graph.GetLatestNodeState(latest_T_wc, latest_a, latest_b)) {
-                        aligner.UpdateReferenceKeyframePose(latest_T_wc, latest_a, latest_b);
-                    }
-                }
-            }
         }
 
-        const size_t roi_acc = align_res.valid ? tsdf.GetLastRoiAcceptedPixels() : 0;
-        const size_t cons_rej = align_res.valid ? tsdf.GetLastConsistencyRejectedPixels() : 0;
+        const size_t roi_acc = align_res.valid ? kf_res.roi_accepted_pixels : 0;
+        const size_t cons_rej = align_res.valid ? kf_res.consistency_rejected_pixels : 0;
         const float cons_rej_pct = (roi_acc + cons_rej > 0)
             ? (100.0f * static_cast<float>(cons_rej) / static_cast<float>(roi_acc + cons_rej))
             : 0.0f;
@@ -837,6 +817,8 @@ int main(int argc, char** argv) {
             << tsdf.GetAllocatedBlockCount() << "\n";
     }
 
+    const auto& cached_kfs = pipeline.GetCachedMetricKeyframes();
+    const size_t uncached_kfs = pipeline.GetUncachedKeyframeCount();
     std::cout << "Integrated " << tsdf.GetIntegratedKeyframeCount() << " keyframes. "
               << "PoseGraph nodes=" << pose_graph.GetNodeCount()
               << " edges=" << pose_graph.GetEdgeCount()
@@ -1019,23 +1001,16 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    if (ba_cfg.enabled && ba_cfg.enable_global_ba && pose_graph.GetNodeCount() >= 2) {
-        const auto opt = pose_graph.OptimizePoseGraph(ba_cfg.global_iterations);
-        std::cout << "PoseGraph opt: converged=" << opt.converged
-                  << " loops=" << opt.num_loop_closures
-                  << " max_corr=" << (opt.max_pose_correction_m * 1000.0f) << " mm"
-                  << " max_scale_corr=" << opt.max_scale_correction_pct << "%\n";
-        if (uncached_kfs == 0 && opt.converged &&
-            (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 1.0f) &&
-            !cached_kfs.empty()) {
-            pose_graph.ApplyOptimizedPosesToKeyframes(cached_kfs);
-            tsdf.Reset();
-            for (const auto& kf : cached_kfs) {
-                tsdf.IntegrateKeyframe(kf);
-            }
-            std::cout << "Re-integrated " << cached_kfs.size() << " keyframes with optimized poses.\n";
-        } else if (uncached_kfs > 0) {
-            std::cout << "Skipped re-integration because uncached_kfs=" << uncached_kfs << " (> 0)\n";
+    const auto global_opt = pipeline.RunGlobalOptimizationAndReintegrate(respect_cache_cap);
+    if (global_opt.ran) {
+        std::cout << "PoseGraph opt: converged=" << global_opt.converged
+                  << " loops=" << global_opt.num_loop_closures
+                  << " max_corr=" << (global_opt.max_pose_correction_m * 1000.0f) << " mm"
+                  << " max_scale_corr=" << global_opt.max_scale_correction_pct << "%\n";
+        if (global_opt.reintegrated) {
+            std::cout << "Re-integrated " << global_opt.cached_keyframes << " keyframes with optimized poses.\n";
+        } else if (respect_cache_cap && global_opt.uncached_keyframes > 0) {
+            std::cout << "Skipped re-integration because uncached_kfs=" << global_opt.uncached_keyframes << " (> 0)\n";
         }
     }
 

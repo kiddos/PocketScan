@@ -213,7 +213,7 @@ TEST(CapturePreprocessIntegrationTest, ArCoreTrackerKeyframeCaptureAndGatekeeper
     const auto manifest = LoadTableSceneRgbManifest(scene_dir, 12);
     ASSERT_EQ(manifest.size(), 12u);
 
-    ArCoreTracker tracker;
+    BenchmarkArCoreTracker tracker;
     LockFreeRingBuffer<KeyframePacket, 4> queue;
 
     Eigen::Matrix4f T_wa_initial = Eigen::Matrix4f::Identity();
@@ -333,7 +333,7 @@ TEST(CapturePreprocessIntegrationTest, ConcurrentCaptureAndPreprocessPipelineOnR
     calib.width = yuv_frames[0].width;
     calib.height = yuv_frames[0].height;
 
-    ArCoreTracker tracker;
+    BenchmarkArCoreTracker tracker;
     LockFreeRingBuffer<KeyframePacket, 4> capture_to_depth_queue;
     std::atomic<bool> producer_finished{false};
 

@@ -190,7 +190,7 @@ TEST(TsdfPoseGraphIntegrationTest, EndToEndMultiThreadCaptureToDepthToPoseGraphA
     calib.width = yuv_frames[0].width;
     calib.height = yuv_frames[0].height;
 
-    ArCoreTracker tracker;
+    BenchmarkArCoreTracker tracker;
     DepthEstimator depth_estimator;
     ASSERT_TRUE(depth_estimator.InitializeFromFile(
         (models_dir / "depth_anything_v2_small_fp16.tflite").string()));

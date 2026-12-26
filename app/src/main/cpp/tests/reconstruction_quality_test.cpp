@@ -554,7 +554,7 @@ TEST(ReconstructionQualityTest, DegeneracyAwareIcpPreventsPlanarSlidingOnNoisyTa
 }
 
 TEST(ReconstructionQualityTest, AdaptiveSharpnessGateRejectsMotionBlurDuringFastSweep) {
-    ArCoreTracker tracker;
+    BenchmarkArCoreTracker tracker;
     LockFreeRingBuffer<KeyframePacket, 4> queue;
     constexpr int kW = 128;
     constexpr int kH = 96;
@@ -798,7 +798,7 @@ TEST(ReconstructionQualityTest, SlopeAwareConsistencyPreservesSlantedPianoLidSur
 }
 
 TEST(ReconstructionQualityTest, SharpnessGateAdaptsFromHighContrastToSmoothTextureWithoutStalling) {
-    ArCoreTracker tracker;
+    BenchmarkArCoreTracker tracker;
     LockFreeRingBuffer<KeyframePacket, 4> queue;
     constexpr int kW = 128;
     constexpr int kH = 96;
@@ -1000,7 +1000,7 @@ TEST(ReconstructionQualityTest, ParameterizedConfigsOverrideDefaultsCleanly) {
 
     // 2. KeyframeGatekeeperConfig: override min_translation_delta_m
     {
-        ArCoreTracker tracker;
+        BenchmarkArCoreTracker tracker;
         KeyframeGatekeeperConfig gk = tracker.GetGatekeeperConfig();
         gk.min_translation_delta_m = 0.20f;
         tracker.SetGatekeeperConfig(gk);

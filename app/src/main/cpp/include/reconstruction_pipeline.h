@@ -113,7 +113,7 @@ public:
     static constexpr int64_t kPreviewMeshMinIntervalMs = 500;
 
     ReconstructionPipeline();
-    ~ReconstructionPipeline();
+    virtual ~ReconstructionPipeline();
 
     ReconstructionPipeline(const ReconstructionPipeline&) = delete;
     ReconstructionPipeline& operator=(const ReconstructionPipeline&) = delete;
@@ -228,12 +228,6 @@ public:
     ScanProgress OnDrawFrame(uint32_t camera_texture_id);
 
     /**
-     * Feeds a `MockArFrameInput` through `ArCoreTracker` into `capture_to_depth_queue_`
-     * for deterministic unit and integration testing, returning current `ScanProgress`.
-     */
-    ScanProgress ProcessMockFrame(const MockArFrameInput& mock_frame);
-
-    /**
      * Directly enqueues a captured `KeyframePacket` into `capture_to_depth_queue_`
      * and wakes `depth_worker_`.
      */
@@ -343,16 +337,9 @@ public:
     PoseGraphOptimizer& GetPoseGraphOptimizer() noexcept { return pose_graph_optimizer_; }
     const PoseGraphOptimizer& GetPoseGraphOptimizer() const noexcept { return pose_graph_optimizer_; }
 
-private:
-    void DepthWorkerLoop();
-    void TsdfWorkerLoop();
-    void ProcessKeyframeOnDepthWorker(KeyframePacket&& packet);
-    void ProcessHardwareDepthKeyframe(KeyframePacket&& packet);
+protected:
     void ProcessMetricKeyframeOnTsdfWorker(const MetricKeyframe& metric_kf);
-    bool AreQueuesAndWorkersIdle() const noexcept;
     void ClearCachedKeyframes();
-    void ClearPreviewMesh();
-    void MaybeUpdatePreviewMesh(int integrated_keyframes);
 
     // Owned pipeline components
     ArCoreTracker arcore_tracker_;
@@ -365,13 +352,36 @@ private:
     LockFreeRingBuffer<KeyframePacket, kQueueCapacity> capture_to_depth_queue_;
     LockFreeRingBuffer<MetricKeyframe, kQueueCapacity> depth_to_tsdf_queue_;
 
+    std::atomic<bool> capture_enabled_{true};
+    std::atomic<int> keyframe_count_{0};
+    std::atomic<float> last_scale_factor_{1.0f};
+    std::atomic<int> matched_sparse_points_{0};
+    std::atomic<int> tracking_state_{static_cast<int>(AR_TRACKING_STATE_PAUSED)};
+
+    std::condition_variable depth_cv_;
+
+    mutable std::mutex integrated_keyframes_mutex_;
+    std::vector<MetricKeyframe> integrated_keyframes_;
+    // Keyframes integrated into the TSDF but not cached (cache full). When non-zero,
+    // post-optimization re-integration is skipped: resetting the volume and replaying
+    // only the cached subset would silently delete the uncached surface observations.
+    size_t uncached_integrated_keyframes_ = 0;
+
+private:
+    void DepthWorkerLoop();
+    void TsdfWorkerLoop();
+    void ProcessKeyframeOnDepthWorker(KeyframePacket&& packet);
+    void ProcessHardwareDepthKeyframe(KeyframePacket&& packet);
+    bool AreQueuesAndWorkersIdle() const noexcept;
+    void ClearPreviewMesh();
+    void MaybeUpdatePreviewMesh(int integrated_keyframes);
+
     // Dedicated background worker threads
     std::thread depth_worker_;
     std::thread tsdf_worker_;
 
     std::atomic<bool> running_{false};
     std::atomic<bool> pausing_workers_{false};
-    std::atomic<bool> capture_enabled_{true};
     std::atomic<bool> depth_in_flight_{false};
     std::atomic<bool> tsdf_in_flight_{false};
 
@@ -380,16 +390,11 @@ private:
     std::atomic<int> target_depth_height_{0};
 
     // Lock-free atomic telemetry read by OnDrawFrame() with zero lock contention
-    alignas(64) std::atomic<int> keyframe_count_{0};
-    std::atomic<float> last_inference_ms_{0.0f};
-    std::atomic<float> last_scale_factor_{1.0f};
-    std::atomic<int> matched_sparse_points_{0};
-    std::atomic<int> tracking_state_{static_cast<int>(AR_TRACKING_STATE_PAUSED)};
+    alignas(64) std::atomic<float> last_inference_ms_{0.0f};
 
     // Condition variables for low-power background worker wakeup and queue draining
     mutable std::mutex worker_mutex_;
     mutable std::mutex depth_estimator_mutex_;
-    std::condition_variable depth_cv_;
     std::condition_variable tsdf_cv_;
     std::condition_variable idle_cv_;
 
@@ -399,14 +404,6 @@ private:
     std::vector<float> latest_metric_depth_;
     int latest_depth_w_ = 0;
     int latest_depth_h_ = 0;
-
-    // Cached keyframes for globally consistent TSDF re-integration after PoseGraph optimization
-    mutable std::mutex integrated_keyframes_mutex_;
-    std::vector<MetricKeyframe> integrated_keyframes_;
-    // Keyframes integrated into the TSDF but not cached (cache full). When non-zero,
-    // post-optimization re-integration is skipped: resetting the volume and replaying
-    // only the cached subset would silently delete the uncached surface observations.
-    size_t uncached_integrated_keyframes_ = 0;
 
     // Live 3D preview mesh state (produced by tsdf_worker_, consumed by GL thread via JNI)
     std::atomic<bool> mesh_preview_enabled_{true};

@@ -31,7 +31,7 @@ TEST(ArCoreTrackerTest, GlToCvPoseConversionPreservesProperRotationDeterminant) 
 }
 
 TEST(ArCoreTrackerTest, KeyframeGatekeeperEnforcesAllThreeGates) {
-    ArCoreTracker tracker;
+    BenchmarkArCoreTracker tracker;
     const auto valid_pts = CreateMockPointCloud(30, 0.85f);
     const auto sparse_pts = CreateMockPointCloud(18, 0.85f);  // < 25 points
 
@@ -90,7 +90,7 @@ TEST(ArCoreTrackerTest, KeyframeGatekeeperEnforcesAllThreeGates) {
 }
 
 TEST(ArCoreTrackerTest, AnchorRelocalizationCompensatesForWorldOriginJump) {
-    ArCoreTracker tracker;
+    BenchmarkArCoreTracker tracker;
     LockFreeRingBuffer<KeyframePacket, 4> queue;
     MockYuvImage yuv;
     yuv.AllocateI420(64, 48);
@@ -157,7 +157,7 @@ TEST(ArCoreTrackerTest, AnchorRelocalizationCompensatesForWorldOriginJump) {
 }
 
 TEST(ArCoreTrackerTest, EndToEndMockScanTrajectoryPopulatesRingBuffer) {
-    ArCoreTracker tracker;
+    BenchmarkArCoreTracker tracker;
     LockFreeRingBuffer<KeyframePacket, 4> queue;
     MockYuvImage yuv;
     yuv.AllocateI420(64, 48);
@@ -292,7 +292,7 @@ TEST(ArCoreTrackerTest, TieredGatekeeperHandlesSiftOverlapBootstrapAndClusteredC
 
     // 1. Blank frame with 0 ARCore + 0 SIFT -> rejected
     {
-        ArCoreTracker tracker;
+        BenchmarkArCoreTracker tracker;
         LockFreeRingBuffer<KeyframePacket, 4> queue;
         MockArFrameInput f;
         f.frame_id = 0;
@@ -309,7 +309,7 @@ TEST(ArCoreTrackerTest, TieredGatekeeperHandlesSiftOverlapBootstrapAndClusteredC
 
     // 2. Tier 3 bootstrap: 0 ARCore + 0 3D SIFT + spread textured 2D SIFT -> accepted
     {
-        ArCoreTracker tracker;
+        BenchmarkArCoreTracker tracker;
         LockFreeRingBuffer<KeyframePacket, 4> queue;
         MockArFrameInput f;
         f.frame_id = 0;
@@ -327,7 +327,7 @@ TEST(ArCoreTrackerTest, TieredGatekeeperHandlesSiftOverlapBootstrapAndClusteredC
 
     // 3. Clustered 2D SIFT in a single 4x4 cell -> rejected even if keypoint count is high
     {
-        ArCoreTracker tracker;
+        BenchmarkArCoreTracker tracker;
         const std::vector<Eigen::Vector4f> empty_ar;
         const Eigen::Matrix4f pose0 = Eigen::Matrix4f::Identity();
         EXPECT_FALSE(tracker.EvaluateKeyframeGates(
@@ -354,7 +354,7 @@ TEST(ArCoreTrackerTest, TieredGatekeeperHandlesSiftOverlapBootstrapAndClusteredC
 
     // 4. Auxiliary 3D SIFT frustum visibility ignores behind-camera points
     {
-        ArCoreTracker tracker;
+        BenchmarkArCoreTracker tracker;
         std::vector<Eigen::Vector4f> aux_pts;
         for (int i = 0; i < 30; ++i) {
             // In CV space at identity pose, +Z is forward and -Z is behind camera

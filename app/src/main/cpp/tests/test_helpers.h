@@ -7,7 +7,10 @@
 #include <string>
 #include <vector>
 
+#include "benchmark_arcore_tracker.h"
+#include "benchmark_reconstruction_pipeline.h"
 #include "keyframe_packet.h"
+#include "mock_ar_frame_input.h"
 
 namespace pocketscan {
 

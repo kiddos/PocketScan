@@ -115,7 +115,7 @@ TEST(TableSceneIntegrationTest, FullLoopRealTrajectoryBaLoopClosureAndTsdfAccura
     align_cfg.enable_planar_tilt = true;
     aligner.SetConfig(align_cfg);
 
-    ArCoreTracker tracker;
+    BenchmarkArCoreTracker tracker;
     LockFreeRingBuffer<KeyframePacket, 4> capture_queue;
     PoseGraphOptimizer pose_graph;
     TsdfVolumeManager tsdf(/*voxel_length=*/0.005f, /*sdf_trunc=*/0.020f);

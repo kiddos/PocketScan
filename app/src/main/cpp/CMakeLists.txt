@@ -247,6 +247,7 @@ option(POCKETSCAN_BUILD_TESTS "Build PocketScan GoogleTest native unit tests" ${
 option(POCKETSCAN_BUILD_TOOLS "Build PocketScan host benchmark/evaluation tools" ${POCKETSCAN_DEFAULT_BUILD_TESTS})
 
 if(POCKETSCAN_BUILD_TESTS OR POCKETSCAN_BUILD_TOOLS)
+    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/tests)
     FetchContent_Declare(
         stb
         URL https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
@@ -267,6 +268,7 @@ if(POCKETSCAN_BUILD_TESTS)
 
     add_executable(pocketscan_capture_preprocess_tests
         tests/test_helpers.cpp
+        tests/benchmark_arcore_tracker.cpp
         tests/intrinsics_test.cpp
         tests/lock_free_ring_buffer_test.cpp
         tests/image_preprocess_test.cpp
@@ -298,6 +300,7 @@ if(POCKETSCAN_BUILD_TESTS)
 
     add_executable(pocketscan_depth_alignment_tests
         tests/test_helpers.cpp
+        tests/benchmark_arcore_tracker.cpp
         tests/depth_estimator_test.cpp
         tests/metric_depth_aligner_test.cpp
         tests/depth_alignment_integration_test.cpp
@@ -335,6 +338,7 @@ if(POCKETSCAN_BUILD_TESTS)
 
     add_executable(pocketscan_depth_benchmark_tests
         tests/test_helpers.cpp
+        tests/benchmark_arcore_tracker.cpp
         tests/depth_estimator_benchmark_test.cpp
         src/depth_estimator.cpp
         src/metric_depth_aligner.cpp
@@ -370,6 +374,7 @@ if(POCKETSCAN_BUILD_TESTS)
 
     add_executable(pocketscan_tsdf_pose_graph_tests
         tests/test_helpers.cpp
+        tests/benchmark_arcore_tracker.cpp
         tests/tsdf_volume_manager_test.cpp
         tests/pose_graph_optimizer_test.cpp
         tests/tsdf_pose_graph_integration_test.cpp
@@ -411,6 +416,7 @@ if(POCKETSCAN_BUILD_TESTS)
 
     add_executable(pocketscan_mesh_post_processing_tests
         tests/test_helpers.cpp
+        tests/benchmark_arcore_tracker.cpp
         tests/mesh_post_processing_test.cpp
         tests/mesh_reconstruction_test.cpp
         src/tsdf_volume_manager.cpp
@@ -451,6 +457,8 @@ if(POCKETSCAN_BUILD_TESTS)
 
     add_executable(pocketscan_pipeline_jni_tests
         tests/test_helpers.cpp
+        tests/benchmark_arcore_tracker.cpp
+        tests/benchmark_reconstruction_pipeline.cpp
         tests/reconstruction_pipeline_jni_test.cpp
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
@@ -492,6 +500,8 @@ if(POCKETSCAN_BUILD_TESTS)
 
     add_executable(pocketscan_scan_config_engine_tests
         tests/test_helpers.cpp
+        tests/benchmark_arcore_tracker.cpp
+        tests/benchmark_reconstruction_pipeline.cpp
         tests/scan_config_engine_test.cpp
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
@@ -533,6 +543,8 @@ if(POCKETSCAN_BUILD_TESTS)
 
     add_executable(pocketscan_quality_tests
         tests/test_helpers.cpp
+        tests/benchmark_arcore_tracker.cpp
+        tests/benchmark_reconstruction_pipeline.cpp
         tests/reconstruction_quality_test.cpp
         src/reconstruction_pipeline.cpp
         src/tsdf_volume_manager.cpp
@@ -573,6 +585,7 @@ if(POCKETSCAN_BUILD_TESTS)
 
     add_executable(pocketscan_table_scene_integration_tests
         tests/test_helpers.cpp
+        tests/benchmark_arcore_tracker.cpp
         tests/table_scene_integration_test.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
@@ -615,6 +628,9 @@ endif()
 if(POCKETSCAN_BUILD_TOOLS)
     add_executable(pocketscan_pipeline_runner
         tools/pipeline_runner.cpp
+        tests/benchmark_arcore_tracker.cpp
+        tests/benchmark_reconstruction_pipeline.cpp
+        src/reconstruction_pipeline.cpp
         src/arcore_tracker.cpp
         src/depth_estimator.cpp
         src/image_preprocess_neon.cpp

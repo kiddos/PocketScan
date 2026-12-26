@@ -12,49 +12,6 @@
 
 namespace pocketscan {
 
-/**
- * Mock ARCore frame input structure for deterministic unit testing and
- * offline simulation of Step 1 (ARCore C API Capture & Keyframe Gatekeeper).
- */
-struct MockArFrameInput {
-    uint64_t frame_id = 0;
-    int64_t timestamp_ns = 0;
-    ArTrackingState tracking_state = AR_TRACKING_STATE_TRACKING;
-
-    // Camera-to-World pose in ARCore OpenGL convention (+X right, +Y up, -Z forward)
-    Eigen::Matrix4f T_wc_gl = Eigen::Matrix4f::Identity();
-
-    // CPU image intrinsics
-    Intrinsics cpu_intrinsics{500.0f, 500.0f, 320.0f, 240.0f, 640, 480};
-
-    // YUV_420_888 planes and strides
-    const uint8_t* y_ptr = nullptr;
-    const uint8_t* u_ptr = nullptr;
-    const uint8_t* v_ptr = nullptr;
-    int y_row_stride = 0;
-    int uv_row_stride = 0;
-    int uv_pixel_stride = 1;
-
-    // Sparse 3D feature points in ARCore world space [x, y, z, confidence]^T
-    std::vector<Eigen::Vector4f> world_pts;
-
-    // Optional Raw Depth 16-bit (mm) and 8-bit confidence buffers
-    std::vector<uint16_t> raw_depth_mm;
-    std::vector<uint8_t> raw_depth_conf;
-    int raw_depth_w = 0;
-    int raw_depth_h = 0;
-
-    // Optional Dense Hardware Depth 16-bit (mm) buffer
-    std::vector<uint16_t> dense_depth_mm;
-    int dense_depth_w = 0;
-    int dense_depth_h = 0;
-
-    // Optional updated ROI anchor pose in OpenGL world space (for relocalization tests)
-    bool has_anchor_pose = false;
-    ArTrackingState anchor_tracking_state = AR_TRACKING_STATE_TRACKING;
-    Eigen::Matrix4f T_wa_gl = Eigen::Matrix4f::Identity();
-};
-
 struct LiveSift2dStats {
     int keypoint_count = 0;
     int occupied_grid_cells = 0;
@@ -117,7 +74,7 @@ public:
     static constexpr float kMotionBlurAngularVelocityThresholdRadPs = 0.35f;
 
     ArCoreTracker() = default;
-    ~ArCoreTracker();
+    virtual ~ArCoreTracker();
 
     ArCoreTracker(const ArCoreTracker&) = delete;
     ArCoreTracker& operator=(const ArCoreTracker&) = delete;
@@ -167,19 +124,6 @@ public:
     bool UpdateAndCaptureKeyframe(
         uint32_t camera_texture_id,
         LockFreeRingBuffer<KeyframePacket, 4>& out_queue,
-        bool capture_enabled = true);
-
-    /**
-     * Processes a mock ARCore frame through the exact same coordinate conversion,
-     * anchor relocalization, 3-stage keyframe gatekeeper, NEON YUV->RGB888 conversion,
-     * and lock-free queue insertion pipeline.
-     *
-     * @return true if the mock frame passed all gates and was enqueued.
-     */
-    bool ProcessMockFrame(
-        const MockArFrameInput& mock_frame,
-        LockFreeRingBuffer<KeyframePacket, 4>& out_queue,
-        KeyframePacket* out_captured_packet = nullptr,
         bool capture_enabled = true);
 
     /**
@@ -319,6 +263,8 @@ public:
         return gatekeeper_config_;
     }
 
+    void CopyTelemetryFrom(const ArCoreTracker& other);
+
     ArTrackingState GetTrackingState() const noexcept { return last_tracking_state_; }
     uint64_t GetAcceptedKeyframeCount() const noexcept { return accepted_keyframe_count_; }
     int GetLastValidFeaturePoints() const noexcept { return last_valid_feature_points_; }
@@ -336,15 +282,36 @@ public:
     const Eigen::Matrix4f& GetLastKeyframePoseCv() const noexcept { return last_keyframe_T_wc_; }
     const Eigen::Matrix4f& GetRelocalizationTransform() const noexcept { return T_reloc_world_; }
 
-private:
-    bool EvaluateAndUpdateSharpnessGate(float frame_sharpness);
-
-    void UpdateAnchorRelocalizationFromSession();
+protected:
     void UpdateAnchorRelocalizationFromGlPose(
         ArTrackingState camera_tracking_state,
         bool has_anchor_pose,
         ArTrackingState anchor_tracking_state,
         const Eigen::Matrix4f& T_wa_gl_current);
+
+    Eigen::Matrix4f T_reloc_world_ = Eigen::Matrix4f::Identity();
+    KeyframeGatekeeperConfig gatekeeper_config_{};
+    bool has_previous_keyframe_ = false;
+    Eigen::Matrix4f last_keyframe_T_wc_ = Eigen::Matrix4f::Identity();
+
+    mutable std::mutex telemetry_mutex_;
+    Eigen::Vector3f current_camera_pos_{0.0f, 0.0f, 0.0f};
+    Eigen::Vector3f current_pos_transition_{0.0f, 0.0f, 0.0f};
+    float current_trans_distance_ = 0.0f;
+    bool has_initial_pos_ = false;
+    Eigen::Vector3f initial_camera_pos_{0.0f, 0.0f, 0.0f};
+
+    std::vector<Eigen::Vector4f> latest_point_cloud_;
+    int last_valid_feature_points_ = 0;
+    int last_visible_sift_3d_points_ = 0;
+    int last_detected_sift_2d_points_ = 0;
+    int64_t last_detected_sift_2d_ts_ns_ = 0;
+    int64_t last_frame_ts_ns_ = 0;
+
+private:
+    bool EvaluateAndUpdateSharpnessGate(float frame_sharpness);
+
+    void UpdateAnchorRelocalizationFromSession();
 
     ArSession* session_ = nullptr;
     ArFrame* frame_ = nullptr;
@@ -366,7 +333,6 @@ private:
     bool has_initial_anchor_pose_ = false;
     bool was_tracking_paused_ = false;
     Eigen::Matrix4f initial_anchor_T_wa_ = Eigen::Matrix4f::Identity();
-    Eigen::Matrix4f T_reloc_world_ = Eigen::Matrix4f::Identity();
 
     // Frame-to-frame angular/linear velocity & adaptive sharpness state (Gate 2)
     bool has_previous_frame_ = false;
@@ -378,31 +344,14 @@ private:
     float running_sharpness_baseline_ = 0.0f;
 
     // Keyframe baseline state (Gate 3)
-    KeyframeGatekeeperConfig gatekeeper_config_{};
-    bool has_previous_keyframe_ = false;
-    Eigen::Matrix4f last_keyframe_T_wc_ = Eigen::Matrix4f::Identity();
     uint64_t accepted_keyframe_count_ = 0;
 
-    // Live telemetry & camera state
-    mutable std::mutex telemetry_mutex_;
-    Eigen::Vector3f current_camera_pos_{0.0f, 0.0f, 0.0f};
-    Eigen::Vector3f current_pos_transition_{0.0f, 0.0f, 0.0f};
-    float current_trans_distance_ = 0.0f;
-    bool has_initial_pos_ = false;
-    Eigen::Vector3f initial_camera_pos_{0.0f, 0.0f, 0.0f};
-
-    std::vector<Eigen::Vector4f> latest_point_cloud_;
     std::vector<Eigen::Vector4f> auxiliary_world_pts_;
     bool has_camera_vp_matrix_ = false;
     Eigen::Matrix4f camera_vp_matrix_ = Eigen::Matrix4f::Identity();
 
     ArTrackingState last_tracking_state_ = AR_TRACKING_STATE_PAUSED;
-    int last_valid_feature_points_ = 0;
-    int last_visible_sift_3d_points_ = 0;
-    int last_detected_sift_2d_points_ = 0;
-    int64_t last_detected_sift_2d_ts_ns_ = 0;
     int64_t last_sift_probe_ts_ns_ = 0;
-    int64_t last_frame_ts_ns_ = 0;
     int last_point_cloud_point_count_ = 0;
 
     // Display-transformed camera texture UV coordinates [u0,v0, u1,v1, u2,v2, u3,v3]
