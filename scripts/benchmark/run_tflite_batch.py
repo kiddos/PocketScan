@@ -65,7 +65,11 @@ def main() -> None:
     parser.add_argument("--model", required=True)
     parser.add_argument("--cache-dir", required=True)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--direct-depth", action="store_true", help="Invert direct-depth output (1/z) to disparity.")
     args = parser.parse_args()
+
+    model_lower = Path(args.model).name.lower()
+    is_direct_depth = args.direct_depth or ("da3" in model_lower) or ("depth_anything_3" in model_lower)
 
     cache_dir = Path(args.cache_dir)
     manifest_path = cache_dir / "manifest.txt"
@@ -96,7 +100,10 @@ def main() -> None:
         interp.invoke()
         if len(out_details) == 1:
             raw = np.squeeze(interp.get_tensor(out_details[0]["index"])).astype(np.float32)
-            raw = np.where(np.isfinite(raw) & (raw >= 0.0), raw, 0.0)
+            if is_direct_depth:
+                raw = np.where(np.isfinite(raw) & (raw > 1e-3), 1.0 / raw, 0.0)
+            else:
+                raw = np.where(np.isfinite(raw) & (raw >= 0.0), raw, 0.0)
         else:
             raw = decode_moge_disparity(interp, out_details)
         dt = (time.perf_counter() - t0) * 1000.0

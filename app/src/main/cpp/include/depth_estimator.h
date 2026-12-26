@@ -171,6 +171,7 @@ struct DepthEstimatorOptions {
     bool skip_vit_gpu_nnapi = false;
     bool enable_delegate_warmup_guard = false;
     float max_delegate_warmup_ms = 1200.0f;
+    bool output_is_direct_depth = false;
     std::string model_token = "pocketscan_depth_v2_fp16";
 };
 
@@ -178,8 +179,8 @@ struct DepthEstimatorOptions {
  * Step 2: On-Device Monocular Depth Estimation Engine via LiteRT (TFLite C API).
  *
  * Supports Depth Anything V2 Small (518px), Distill-Any-Depth Small (518px),
- * and MoGe-2 ViT-S (448px) .tflite models with an automatic hardware delegate
- * fallback chain:
+ * MoGe-2 ViT-S (448px), and Depth Pro 2 Small (512px) .tflite models with an
+ * automatic hardware delegate fallback chain:
  *   1. LiteRT GPU Delegate V2 (FP16, MIN_LATENCY, kernel serialization cache)
  *   2. XNNPACK Multi-Threaded CPU Delegate (4 threads)
  *   3. Multi-Threaded Default CPU Interpreter (4 threads)
@@ -315,6 +316,7 @@ public:
     bool HasBuiltinImageNetNormalization() const noexcept { return has_builtin_imagenet_norm_; }
     bool IsInputNchw() const noexcept { return input_is_nchw_; }
     bool IsMogeMultiOutput() const noexcept { return is_moge_multi_output_; }
+    bool IsDirectDepthOutput() const noexcept { return is_direct_depth_output_; }
     int GetInputWidth() const noexcept { return input_width_; }
     int GetInputHeight() const noexcept { return input_height_; }
     int GetInputChannels() const noexcept { return input_channels_; }
@@ -405,6 +407,7 @@ private:
     int output_height_ = 0;
     bool input_is_nchw_ = false;
     bool is_moge_multi_output_ = false;
+    bool is_direct_depth_output_ = false;
     int moge_points_output_index_ = -1;
     int moge_alt_vec3_output_index_ = -1;
     int moge_mask_output_index_ = -1;

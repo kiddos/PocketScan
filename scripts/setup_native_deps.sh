@@ -43,4 +43,13 @@ if [ ! -f "${ASSETS_MODELS_DIR}/distill_any_depth_small_fp16.tflite" ]; then
         --output-dir "${ASSETS_MODELS_DIR}"
 fi
 
+if [ ! -f "${ASSETS_MODELS_DIR}/depth_pro_2_small_512.tflite" ]; then
+    echo "==> Exporting Apple Depth Pro 2 Small (512px, apple-amlr research license) TFLite model..."
+    uv run --with "depth_pro_2 @ git+https://github.com/apple-aiml-research/ml-depth-pro-2.git" \
+        --with litert-torch --with torch --with timm --with ai-edge-litert --with safetensors \
+        python3 "${ROOT_DIR}/scripts/export_depth_pro_2.py" \
+        --size 512 \
+        --output "${ASSETS_MODELS_DIR}/depth_pro_2_small_512.tflite"
+fi
+
 echo "==> Native dependencies and ML models setup complete."

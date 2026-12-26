@@ -39,9 +39,9 @@ object ParameterHints {
 
     val depthModel = ParameterHint(
         title = "Depth Estimation Model",
-        defaultAndRange = "Default: Depth Anything V2 Small (518px) • 4 backends available",
-        significance = "Selects the monocular neural depth model (or ARCore hardware depth) run on every keyframe. Full-resolution neural models (DA2 518px, Distill-Any-Depth 518px, MoGe-2 448px) provide high geometric detail; ARCore Native Depth runs at ~0 ms CPU cost on supported devices.",
-        howToChange = "Tap the right dropdown in the bottom panel and select a model. Use Depth Anything V2 (518px) as the default, Distill-Any-Depth (518px) for sharp edges, MoGe-2 ViT-S (448px) for metric geometry, or ARCore Native Depth when hardware depth is supported."
+        defaultAndRange = "Default: Depth Anything V2 Small (518px) • 5 backends available",
+        significance = "Selects the monocular neural depth model (or ARCore hardware depth) run on every keyframe. Full-resolution neural models (DA2 518px, Distill-Any-Depth 518px, MoGe-2 448px, Depth Pro 2 Small 512px) provide high geometric detail; ARCore Native Depth runs at ~0 ms CPU cost on supported devices.",
+        howToChange = "Tap the right dropdown in the bottom panel and select a model. Use Depth Anything V2 (518px) as the default, Distill-Any-Depth (518px) for sharp edges, MoGe-2 ViT-S (448px) for metric geometry, Depth Pro 2 Small (512px) for fast DINOv3 depth, or ARCore Native Depth when hardware depth is supported."
     )
 
     val maxIntegrationDepth = ParameterHint(

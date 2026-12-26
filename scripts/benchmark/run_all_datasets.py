@@ -50,6 +50,7 @@ DATASETS = [
 MODELS = [
     ("da2_518", "app/src/main/assets/models/depth_anything_v2_small_fp16.tflite"),
     ("moge_2_vits", "app/src/main/assets/models/moge_2_vits_normal.tflite"),
+    ("depth_pro_2_s", "app/src/main/assets/models/depth_pro_2_small_512.tflite"),
 ]
 
 

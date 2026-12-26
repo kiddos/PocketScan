@@ -1125,6 +1125,7 @@ void DepthEstimator::Shutdown() {
     output_height_ = 0;
     input_is_nchw_ = false;
     is_moge_multi_output_ = false;
+    is_direct_depth_output_ = false;
     moge_points_output_index_ = -1;
     moge_alt_vec3_output_index_ = -1;
     moge_mask_output_index_ = -1;
@@ -1215,6 +1216,16 @@ std::vector<uint8_t> DepthEstimator::LoadAssetIntoBuffer(
     return LoadFileIntoBuffer(model_asset_path);
 }
 
+bool DetectDirectDepthModelPath(const std::string& path) {
+    std::string lower;
+    lower.reserve(path.size());
+    for (char ch : path) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return lower.find("da3") != std::string::npos ||
+           lower.find("depth_anything_3") != std::string::npos;
+}
+
 bool DepthEstimator::Initialize(
     AAssetManager* asset_mgr,
     const std::string& model_asset_path,
@@ -1228,6 +1239,8 @@ bool DepthEstimator::Initialize(
         return false;
     }
 
+    is_direct_depth_output_ =
+        options.output_is_direct_depth || DetectDirectDepthModelPath(model_asset_path);
     return SetupInterpreterWithFallbackChain(cache_dir, options);
 }
 
@@ -1243,6 +1256,8 @@ bool DepthEstimator::InitializeFromFile(
         return false;
     }
 
+    is_direct_depth_output_ =
+        options.output_is_direct_depth || DetectDirectDepthModelPath(model_file_path);
     return SetupInterpreterWithFallbackChain(cache_dir, options);
 }
 
@@ -1257,6 +1272,7 @@ bool DepthEstimator::InitializeFromBuffer(
         return false;
     }
     model_buffer_.assign(model_bytes, model_bytes + model_size);
+    is_direct_depth_output_ = options.output_is_direct_depth;
     return SetupInterpreterWithFallbackChain(cache_dir, options);
 }
 
@@ -1520,6 +1536,7 @@ bool DepthEstimator::ValidateAndAllocateLiteRtBuffers() {
     }
 
     is_moge_multi_output_ = false;
+    is_direct_depth_output_ = false;
     moge_points_output_index_ = -1;
     moge_alt_vec3_output_index_ = -1;
     moge_mask_output_index_ = -1;
@@ -2402,6 +2419,7 @@ bool DepthEstimator::ValidateAndCacheTensorDims() {
     }
 
     is_moge_multi_output_ = false;
+    is_direct_depth_output_ = false;
     moge_points_output_index_ = -1;
     moge_alt_vec3_output_index_ = -1;
     moge_mask_output_index_ = -1;
@@ -2589,8 +2607,11 @@ bool DepthEstimator::PredictDisparity(
             return false;
         }
         for (size_t i = 0; i < output_pixels; ++i) {
-            if (!std::isfinite(out_disparity[i]) || out_disparity[i] < 0.0f) {
+            const float val = out_disparity[i];
+            if (!std::isfinite(val) || val < 0.0f) {
                 out_disparity[i] = 0.0f;
+            } else if (is_direct_depth_output_) {
+                out_disparity[i] = (val > 1e-3f) ? (1.0f / val) : 0.0f;
             }
         }
     } else {
@@ -2723,8 +2744,11 @@ bool DepthEstimator::PredictDisparity(
             return false;
         }
         for (size_t i = 0; i < output_pixels; ++i) {
-            if (!std::isfinite(out_disparity[i]) || out_disparity[i] < 0.0f) {
+            const float val = out_disparity[i];
+            if (!std::isfinite(val) || val < 0.0f) {
                 out_disparity[i] = 0.0f;
+            } else if (is_direct_depth_output_) {
+                out_disparity[i] = (val > 1e-3f) ? (1.0f / val) : 0.0f;
             }
         }
     } else {

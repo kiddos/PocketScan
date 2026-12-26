@@ -111,6 +111,31 @@ TEST(DepthEstimatorTest, LoadsDepthModelsWithGpuDelegateOptions) {
             EXPECT_GT(d, 0.0f);
         }
     }
+
+    // 4. Test Depth Pro 2 Small (512x512 NHWC)
+    {
+        DepthEstimator estimator;
+        const std::string dp2_path =
+            (models_dir / "depth_pro_2_small_512.tflite").string();
+        ASSERT_TRUE(estimator.InitializeFromFile(dp2_path, "/tmp/pocketscan_shader_cache"));
+        EXPECT_TRUE(estimator.IsInitialized());
+        EXPECT_FALSE(estimator.IsInputNchw());
+        EXPECT_FALSE(estimator.IsMogeMultiOutput());
+        EXPECT_TRUE(estimator.HasBuiltinImageNetNormalization());
+        EXPECT_EQ(estimator.GetInputWidth(), 512);
+        EXPECT_EQ(estimator.GetInputHeight(), 512);
+        EXPECT_EQ(estimator.GetInputChannels(), 3);
+        EXPECT_EQ(estimator.GetOutputWidth(), 512);
+        EXPECT_EQ(estimator.GetOutputHeight(), 512);
+
+        std::vector<float> input_512(512u * 512u * 3u, 0.25f);
+        std::vector<float> out_512(512u * 512u, 0.0f);
+        ASSERT_TRUE(estimator.PredictDisparity(input_512.data(), out_512.data()));
+        for (float d : out_512) {
+            ASSERT_TRUE(std::isfinite(d));
+            EXPECT_GT(d, 0.0f);
+        }
+    }
 }
 
 TEST(DepthEstimatorTest, HardwareDelegateFallbackChainGpuToXnnpackToCpu) {

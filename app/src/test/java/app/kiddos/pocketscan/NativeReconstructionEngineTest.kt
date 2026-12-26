@@ -27,6 +27,10 @@ class NativeReconstructionEngineTest {
         assertEquals("models/moge_2_vits_normal.tflite", mogeConfig.modelAssetPath)
         assertEquals(448, mogeConfig.depthModel.inputResolution)
 
+        val dp2Config = defaultConfig.copy(depthModel = DepthModelType.DEPTH_PRO_2_SMALL)
+        assertEquals("models/depth_pro_2_small_512.tflite", dp2Config.modelAssetPath)
+        assertEquals(512, dp2Config.depthModel.inputResolution)
+
         val arcoreConfig = defaultConfig.copy(depthModel = DepthModelType.ARCORE_HARDWARE_DEPTH)
         assertEquals("arcore_hardware_depth", arcoreConfig.modelAssetPath)
         assertEquals(256, arcoreConfig.depthModel.inputResolution)
@@ -41,7 +45,8 @@ class NativeReconstructionEngineTest {
         assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL, DepthModelType.fromOrdinal(0))
         assertEquals(DepthModelType.DISTILL_ANY_DEPTH_SMALL, DepthModelType.fromOrdinal(1))
         assertEquals(DepthModelType.MOGE_2_VITS, DepthModelType.fromOrdinal(2))
-        assertEquals(DepthModelType.ARCORE_HARDWARE_DEPTH, DepthModelType.fromOrdinal(3))
+        assertEquals(DepthModelType.DEPTH_PRO_2_SMALL, DepthModelType.fromOrdinal(3))
+        assertEquals(DepthModelType.ARCORE_HARDWARE_DEPTH, DepthModelType.fromOrdinal(4))
         assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL, DepthModelType.fromOrdinal(999))
     }
 

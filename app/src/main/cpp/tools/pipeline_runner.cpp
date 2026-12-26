@@ -471,8 +471,15 @@ int main(int argc, char** argv) {
         std::cerr << "Failed to initialize DepthEstimator on " << model_path << "\n";
         return 1;
     }
-    if (model_dim <= 0) {
-        model_dim = depth_estimator.GetInputWidth();
+    int model_w = depth_estimator.GetInputWidth();
+    int model_h = depth_estimator.GetInputHeight();
+    int model_out_w = depth_estimator.GetOutputWidth();
+    int model_out_h = depth_estimator.GetOutputHeight();
+    if (model_dim > 0) {
+        model_w = model_dim;
+        model_h = model_dim;
+        model_out_w = model_dim;
+        model_out_h = model_dim;
     }
     const bool has_builtin_norm = depth_estimator.HasBuiltinImageNetNormalization();
 
@@ -519,7 +526,9 @@ int main(int argc, char** argv) {
     std::cout << "Loaded " << poses.size() << " poses. Mode=" << mode
               << " model=" << model_path
               << " builtin_norm=" << (has_builtin_norm ? 1 : 0)
-              << " model_dim=" << model_dim << " target=" << target_w << "x" << target_h
+              << " model_in=" << model_w << "x" << model_h
+              << " model_out=" << model_out_w << "x" << model_out_h
+              << " target=" << target_w << "x" << target_h
               << " voxel=" << voxel_size << " trunc=" << sdf_trunc
               << " roi_clip=" << roi_clipping
               << " ROI=[" << roi_box.min().transpose() << "]..[" << roi_box.max().transpose() << "]\n";
@@ -593,16 +602,16 @@ int main(int argc, char** argv) {
 
     if (mode == "dump") {
         std::ofstream manifest(fs::path(cache_dir) / "manifest.txt");
-        std::vector<float> input_nhwc(static_cast<size_t>(model_dim) * model_dim * 3u);
+        std::vector<float> input_nhwc(static_cast<size_t>(model_w) * model_h * 3u);
         for (size_t k = 0; k < accepted_packets.size(); ++k) {
             const auto& pkt = accepted_packets[k];
-            float ax = 0, ay = 0, aw = static_cast<float>(model_dim), ah = static_cast<float>(model_dim);
+            float ax = 0, ay = 0, aw = static_cast<float>(model_w), ah = static_cast<float>(model_h);
             ResizeRgbLetterboxFloatNeon(
                 pkt.rgb_full.data(),
                 pkt.cpu_intrinsics.width,
                 pkt.cpu_intrinsics.height,
-                model_dim,
-                model_dim,
+                model_w,
+                model_h,
                 /*apply_imagenet_norm=*/!has_builtin_norm,
                 input_nhwc.data(),
                 &ax, &ay, &aw, &ah);
@@ -732,7 +741,7 @@ int main(int argc, char** argv) {
         char out_fname[64];
         std::snprintf(out_fname, sizeof(out_fname), "kf_%04zu_out.bin", k);
         std::vector<float> raw_model_out;
-        if (!ReadFloatBin(fs::path(cache_dir) / out_fname, raw_model_out, static_cast<size_t>(model_dim) * model_dim)) {
+        if (!ReadFloatBin(fs::path(cache_dir) / out_fname, raw_model_out, static_cast<size_t>(model_out_w) * model_out_h)) {
             std::cerr << "Missing TFLite output " << out_fname << "\n";
             return 1;
         }
@@ -740,10 +749,12 @@ int main(int argc, char** argv) {
             if (!std::isfinite(d) || d < 0.0f) d = 0.0f;
         }
 
+        const float out_scale_w = static_cast<float>(model_out_w) / static_cast<float>(model_w);
+        const float out_scale_h = static_cast<float>(model_out_h) / static_cast<float>(model_h);
         std::vector<float> pred_disparity(total_px, 0.0f);
         UnletterboxDisparity(
-            raw_model_out.data(), model_dim, model_dim,
-            r.ax, r.ay, r.aw, r.ah,
+            raw_model_out.data(), model_out_w, model_out_h,
+            r.ax * out_scale_w, r.ay * out_scale_h, r.aw * out_scale_w, r.ah * out_scale_h,
             pred_disparity.data(), target_w, target_h);
 
         std::vector<uint8_t> resized_rgb(total_px * 3u, 0);
