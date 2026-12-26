@@ -6,7 +6,7 @@ import kotlin.math.min
 /**
  * Voxel resolution presets for Open3D `ScalableTSDFVolume` integration (Phase 5.3.1).
  *
- * - [HIGH_DETAIL]: 1.5 mm voxel size, 6.0 mm truncation distance
+ * - [HIGH_DETAIL]: 4.0 mm voxel size, 20.0 mm truncation distance
  * - [BALANCED]: 6.0 mm voxel size, 30.0 mm truncation distance
  * - [FAST]: 10.0 mm voxel size, 50.0 mm truncation distance
  */
@@ -16,9 +16,9 @@ enum class VoxelQualityPreset(
     val sdfTruncMeters: Float
 ) {
     HIGH_DETAIL(
-        displayName = "High Detail (1.5 mm)",
-        voxelSizeMeters = 0.0015f,
-        sdfTruncMeters = 0.0060f
+        displayName = "High Detail (4.0 mm)",
+        voxelSizeMeters = 0.0040f,
+        sdfTruncMeters = 0.0200f
     ),
     BALANCED(
         displayName = "Balanced (6.0 mm)",

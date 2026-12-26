@@ -36,8 +36,8 @@ class NativeReconstructionEngineTest {
         assertEquals(256, arcoreConfig.depthModel.inputResolution)
 
         val highDetailConfig = defaultConfig.copy(qualityPreset = VoxelQualityPreset.HIGH_DETAIL)
-        assertEquals(0.0015f, highDetailConfig.voxelSizeMeters, 1e-6f)
-        assertEquals(0.0060f, highDetailConfig.sdfTruncMeters, 1e-6f)
+        assertEquals(0.0040f, highDetailConfig.voxelSizeMeters, 1e-6f)
+        assertEquals(0.0200f, highDetailConfig.sdfTruncMeters, 1e-6f)
     }
 
     @Test

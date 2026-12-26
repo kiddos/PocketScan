@@ -32,7 +32,7 @@ object ParameterHints {
 
     val voxelQualityPreset = ParameterHint(
         title = "Voxel Quality Preset",
-        defaultAndRange = "Default: Balanced (6.0 mm) • Options: High Detail (1.5 mm), Balanced (6.0 mm), Fast (10.0 mm)",
+        defaultAndRange = "Default: Balanced (6.0 mm) • Options: High Detail (4.0 mm), Balanced (6.0 mm), Fast (10.0 mm)",
         significance = "Sets the Open3D ScalableTSDFVolume voxel size and signed-distance truncation band. Smaller voxels preserve sharper edges and fine details at higher memory/CPU cost; larger voxels integrate faster and smooth over depth noise.",
         howToChange = "Tap the left dropdown in the bottom panel and pick a preset. Use High Detail for small, close-range objects; Balanced for general scenes; Fast for large rooms or slower devices. Changing it reconfigures the native engine."
     )

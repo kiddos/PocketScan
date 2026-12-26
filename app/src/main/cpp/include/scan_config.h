@@ -12,9 +12,9 @@ namespace pocketscan {
 
 /**
  * Phase 5.3: Voxel quality presets matching Kotlin's `VoxelQualityPreset` in `ScanConfig.kt`.
- *   - High Detail: 1.5 mm voxel size, 6.0 mm SDF truncation
- *   - Balanced:    2.5 mm voxel size, 10.0 mm SDF truncation
- *   - Fast:        4.0 mm voxel size, 16.0 mm SDF truncation
+ *   - High Detail: 4.0 mm voxel size, 20.0 mm SDF truncation
+ *   - Balanced:    6.0 mm voxel size, 30.0 mm SDF truncation
+ *   - Fast:        10.0 mm voxel size, 50.0 mm SDF truncation
  */
 enum class VoxelQualityPreset : int {
     kHighDetail = 0,
@@ -37,26 +37,26 @@ struct ScanConfigSpec {
     static constexpr float GetVoxelSizeMeters(VoxelQualityPreset preset) noexcept {
         switch (preset) {
             case VoxelQualityPreset::kHighDetail:
-                return 0.0015f;
-            case VoxelQualityPreset::kBalanced:
-                return 0.0025f;
-            case VoxelQualityPreset::kFast:
                 return 0.0040f;
+            case VoxelQualityPreset::kBalanced:
+                return 0.0060f;
+            case VoxelQualityPreset::kFast:
+                return 0.0100f;
             default:
-                return 0.0025f;
+                return 0.0060f;
         }
     }
 
     static constexpr float GetSdfTruncMeters(VoxelQualityPreset preset) noexcept {
         switch (preset) {
             case VoxelQualityPreset::kHighDetail:
-                return 0.0060f;
+                return 0.0200f;
             case VoxelQualityPreset::kBalanced:
-                return 0.0100f;
+                return 0.0300f;
             case VoxelQualityPreset::kFast:
-                return 0.0160f;
+                return 0.0500f;
             default:
-                return 0.0100f;
+                return 0.0300f;
         }
     }
 

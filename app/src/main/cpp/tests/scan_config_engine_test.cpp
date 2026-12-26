@@ -298,28 +298,28 @@ struct ScopedMockJniEnv {
 JNIEnv* ScopedMockJniEnv::s_active_env = nullptr;
 
 // ============================================================================
-// TC-P5.3-01: ScanConfig Voxel Presets (1.5mm / 2.5mm / 4.0mm) & Model Selector
+// TC-P5.3-01: ScanConfig Voxel Presets (4.0mm / 6.0mm / 10.0mm) & Model Selector
 // ============================================================================
 TEST(ScanConfigEngineTest, ScanConfigPresetsAndModelSelectionContract) {
     ScopedMockJniEnv mock_jni;
     JNIEnv* env = &mock_jni.env;
     ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
 
-    // 1. Verify ScanConfigSpec preset values match IMPLEMENTATION.md Phase 5.3.1
+    // 1. Verify ScanConfigSpec preset values match ScanConfig.kt VoxelQualityPreset
     EXPECT_FLOAT_EQ(
-        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kHighDetail), 0.0015f);
+        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kHighDetail), 0.0040f);
     EXPECT_FLOAT_EQ(
-        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kHighDetail), 0.0060f);
+        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kHighDetail), 0.0200f);
 
     EXPECT_FLOAT_EQ(
-        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kBalanced), 0.0025f);
+        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kBalanced), 0.0060f);
     EXPECT_FLOAT_EQ(
-        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kBalanced), 0.0100f);
+        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kBalanced), 0.0300f);
 
     EXPECT_FLOAT_EQ(
-        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kFast), 0.0040f);
+        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kFast), 0.0100f);
     EXPECT_FLOAT_EQ(
-        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kFast), 0.0160f);
+        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kFast), 0.0500f);
 
     EXPECT_STREQ(
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small),
