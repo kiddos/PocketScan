@@ -19,7 +19,7 @@
 namespace pocketscan {
 namespace {
 
-TEST(TableScenePhase3Test, DepthInferenceAndMetricAlignmentOnRealTableSceneFrames) {
+TEST(DepthAlignmentIntegrationTest, DepthInferenceAndMetricAlignmentOnRealTableSceneFrames) {
     const auto scene_dir = GetTableSceneDir();
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(scene_dir.empty());
@@ -124,7 +124,7 @@ TEST(TableScenePhase3Test, DepthInferenceAndMetricAlignmentOnRealTableSceneFrame
     }
 }
 
-TEST(TableScenePhase3Test, EndToEndMultiThreadCaptureToDepthToTsdfQueuePipeline) {
+TEST(DepthAlignmentIntegrationTest, EndToEndMultiThreadCaptureToDepthToTsdfQueuePipeline) {
     const auto scene_dir = GetTableSceneDir();
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(scene_dir.empty());

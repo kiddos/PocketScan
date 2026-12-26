@@ -18,7 +18,7 @@
 namespace pocketscan {
 namespace {
 
-TEST(TableSceneDatasetTest, LoadsCalibrationAndRgbManifestFromTableScene) {
+TEST(CapturePreprocessIntegrationTest, LoadsCalibrationAndRgbManifestFromTableScene) {
     const auto scene_dir = GetTableSceneDir();
     ASSERT_FALSE(scene_dir.empty()) << "data/table_scene directory not found";
 
@@ -69,7 +69,7 @@ TEST(TableSceneDatasetTest, LoadsCalibrationAndRgbManifestFromTableScene) {
     EXPECT_NEAR(k_256.fy / 256.0f, calib.fy / 458.0f, 1e-6f);
 }
 
-TEST(TableSceneDatasetTest, Yuv420ToRgb888NeonMatchesScalarOnReal739x458Frames) {
+TEST(CapturePreprocessIntegrationTest, Yuv420ToRgb888NeonMatchesScalarOnReal739x458Frames) {
     const auto scene_dir = GetTableSceneDir();
     ASSERT_FALSE(scene_dir.empty());
     const auto manifest = LoadTableSceneRgbManifest(scene_dir, 60);
@@ -151,7 +151,7 @@ TEST(TableSceneDatasetTest, Yuv420ToRgb888NeonMatchesScalarOnReal739x458Frames) 
     }
 }
 
-TEST(TableSceneDatasetTest, ResizeAndNormalizeRgbNeonOnRealTableSceneFrames) {
+TEST(CapturePreprocessIntegrationTest, ResizeAndNormalizeRgbNeonOnRealTableSceneFrames) {
     const auto scene_dir = GetTableSceneDir();
     ASSERT_FALSE(scene_dir.empty());
     const auto manifest = LoadTableSceneRgbManifest(scene_dir, 10);
@@ -204,7 +204,7 @@ TEST(TableSceneDatasetTest, ResizeAndNormalizeRgbNeonOnRealTableSceneFrames) {
     }
 }
 
-TEST(TableSceneDatasetTest, ArCoreTrackerKeyframeCaptureAndGatekeeperWithRealSequence) {
+TEST(CapturePreprocessIntegrationTest, ArCoreTrackerKeyframeCaptureAndGatekeeperWithRealSequence) {
     const auto scene_dir = GetTableSceneDir();
     ASSERT_FALSE(scene_dir.empty());
 
@@ -310,7 +310,7 @@ TEST(TableSceneDatasetTest, ArCoreTrackerKeyframeCaptureAndGatekeeperWithRealSeq
     EXPECT_EQ(queue.Size(), 4u);
 }
 
-TEST(TableSceneDatasetTest, ConcurrentCaptureAndPreprocessPipelineOnRealFrames) {
+TEST(CapturePreprocessIntegrationTest, ConcurrentCaptureAndPreprocessPipelineOnRealFrames) {
     const auto scene_dir = GetTableSceneDir();
     ASSERT_FALSE(scene_dir.empty());
 

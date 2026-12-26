@@ -300,7 +300,7 @@ JNIEnv* ScopedMockJniEnv::s_active_env = nullptr;
 // ============================================================================
 // TC-P5.3-01: ScanConfig Voxel Presets (1.5mm / 2.5mm / 4.0mm) & Model Selector
 // ============================================================================
-TEST(Phase5_3UiAndEngineTest, ScanConfigPresetsAndModelSelectionContract) {
+TEST(ScanConfigEngineTest, ScanConfigPresetsAndModelSelectionContract) {
     ScopedMockJniEnv mock_jni;
     JNIEnv* env = &mock_jni.env;
     ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
@@ -397,7 +397,7 @@ TEST(Phase5_3UiAndEngineTest, ScanConfigPresetsAndModelSelectionContract) {
 // ============================================================================
 // TC-P5.3-02: ScanOverlayRenderer ROI Wireframe & PiP Metric Depth Heatmap
 // ============================================================================
-TEST(Phase5_3UiAndEngineTest, ScanOverlayRoiWireframeAndMetricDepthHeatmapGeneration) {
+TEST(ScanConfigEngineTest, ScanOverlayRoiWireframeAndMetricDepthHeatmapGeneration) {
     // 1. Verify 3D ROI bounding box wireframe has 12 edges (24 vertices = 72 floats)
     const Eigen::AlignedBox3f roi_box(
         Eigen::Vector3f(-0.35f, -0.40f, -0.80f),
@@ -523,7 +523,7 @@ bool FeedMockTestKeyframe(ReconstructionPipeline* pipeline, int step) {
 // ============================================================================
 // TC-P5.3-03: ArScanFragment Lifecycle, ROI Slider Resize, Reset & ModelViewer GLB
 // ============================================================================
-TEST(Phase5_3UiAndEngineTest, ArScanFragmentLifecycleRoiResizeResetAndModelViewerExport) {
+TEST(ScanConfigEngineTest, ArScanFragmentLifecycleRoiResizeResetAndModelViewerExport) {
     ScopedMockJniEnv mock_jni;
     JNIEnv* env = &mock_jni.env;
     ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
@@ -694,7 +694,7 @@ TEST(Phase5_3UiAndEngineTest, ArScanFragmentLifecycleRoiResizeResetAndModelViewe
 // ============================================================================
 // TC-P5.3-04: Real `data/table_scene` End-to-End Scanner Overlay & Viewer Export
 // ============================================================================
-TEST(Phase5_3UiAndEngineTest, TableScenePhase5_3EndToEndScanAndViewerAssetExport) {
+TEST(ScanConfigEngineTest, TableSceneEndToEndScanAndViewerAssetExport) {
     ScopedMockJniEnv mock_jni;
     JNIEnv* env = &mock_jni.env;
     ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
@@ -817,7 +817,7 @@ TEST(Phase5_3UiAndEngineTest, TableScenePhase5_3EndToEndScanAndViewerAssetExport
 // ============================================================================
 // TC-P5.3-05: Reconfigure Depth Estimation Model & Preset While Running
 // ============================================================================
-TEST(Phase5_3UiAndEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
+TEST(ScanConfigEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
     ScopedMockJniEnv mock_jni;
     JNIEnv* env = &mock_jni.env;
     ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
@@ -943,7 +943,7 @@ TEST(Phase5_3UiAndEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
 // ============================================================================
 // TC-P5.3-08: Stopping Keyframe Capture on Finish & Reconstruct
 // ============================================================================
-TEST(Phase5_3UiAndEngineTest, StopCaptureOnFinishReconstructsExistingKeyframes) {
+TEST(ScanConfigEngineTest, StopCaptureOnFinishReconstructsExistingKeyframes) {
     ScopedMockJniEnv mock_jni;
     JNIEnv* env = &mock_jni.env;
     ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
@@ -1030,7 +1030,7 @@ TEST(Phase5_3UiAndEngineTest, StopCaptureOnFinishReconstructsExistingKeyframes) 
 // ============================================================================
 // TC-P5.3-09: Disabling ROI Clipping & Configuring Max Integration Depth
 // ============================================================================
-TEST(Phase5_3UiAndEngineTest, DisableRoiClippingAndSetMaxDepthMeters) {
+TEST(ScanConfigEngineTest, DisableRoiClippingAndSetMaxDepthMeters) {
     ScopedMockJniEnv mock_jni;
     JNIEnv* env = &mock_jni.env;
     ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);

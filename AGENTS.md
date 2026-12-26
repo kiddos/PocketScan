@@ -41,17 +41,18 @@ The native pipeline (`ReconstructionPipeline`) runs across three threads connect
     - `jni_bridge.{h,cpp}` — JNI bindings to `NativeReconstructionEngine.kt`.
   - `third_party/open3d/` — Mobile Open3D `ScalableTSDFVolume` & Marching Cubes (`open3d_mobile.cpp`).
   - `tools/pipeline_runner.cpp` — Unified parameterized host runner (`pocketscan_pipeline_runner`).
-  - `tests/` — GoogleTest native test suite (85 tests across 8 test executables).
+  - `tests/` — GoogleTest native test suite (113 tests across 9 test executables; see [TESTING.md](TESTING.md)).
 - `app/src/main/java/app/kiddos/pocketscan/` — Android UI & engine bridge:
   - `engine/NativeReconstructionEngine.kt`, `engine/ScanConfig.kt` — JNI wrapper, `VoxelQualityPreset`, `DepthModelType`, `BaSettings`, `SequentialIcpSettings`.
   - `ui/scanner/ArScanFragment.kt`, `ui/scanner/ScanOverlayRenderer.kt` — Live AR capture UI, Max Depth & BA/Sequential ICP Settings bottom sheet, live preview mesh overlay.
   - `ui/viewer/ModelViewerFragment.kt`, `ui/viewer/GlbGeometryExtractor.kt` — Post-scan 3D GLB viewer.
 - `app/src/main/assets/models/` — Bundled `.tflite` models (gitignored).
 - `scripts/benchmark/` — Tracked host benchmark, evaluation, and visualization suite:
-  - `run_all_datasets.py` — End-to-end orchestrator across `phone`, `piano`, `table2`, `table_scene`.
+  - `prepare_table_scene_test_depth.py` — Precomputes real LiteRT disparities into `build-host/test_depth_cache/table_scene/` for `pocketscan_table_scene_integration_tests`.
+  - `run_all_datasets.py` — End-to-end orchestrator across `phone`, `piano`, `table2`, `table_scene`, `office`.
   - `run_tflite_batch.py` — Batch LiteRT (`ai_edge_litert`) inference over dumped keyframe tensors.
   - `eval_dataset_result.py` — Quantitative metrics vs. `sfm_points_metric.npy` + multi-view mesh, depth, and timeline renders.
-  - `sfm/` — COLMAP SfM ground-truth generators (`run_phone_sfm.py`, `run_piano_sfm.py`, `run_table2_sfm.py`, `run_table_scene_sfm.py`).
+  - `sfm/` — COLMAP SfM ground-truth generators (`run_phone_sfm.py`, `run_piano_sfm.py`, `run_table2_sfm.py`, `run_table_scene_sfm.py`, `run_office_sfm.py`).
 - `scripts/export_distill_any_depth.py` — HF → NHWC FP16 LiteRT exporter for Distill-Any-Depth Small.
 - `pyproject.toml` — Python dependencies for benchmark, evaluation, SfM, and optional `export` extra.
 - `data/`, `build-host/`, `test-result/`, `.venv/` — Local datasets, host build artifacts, evaluation outputs, and virtualenvs (all gitignored).
@@ -75,12 +76,14 @@ The native pipeline (`ReconstructionPipeline`) runs across three threads connect
 ## 4. Build & Test Commands
 
 ### Host C++ Build & Unit Tests (Required on every C++ change)
+See [TESTING.md](TESTING.md) for the full test matrix and `test-result/` reproduction guide.
 ```bash
+uv run python scripts/benchmark/prepare_table_scene_test_depth.py
 cmake -S app/src/main/cpp -B build-host
 cmake --build build-host -j
 ctest --test-dir build-host --output-on-failure
 ```
-Builds all 8 GoogleTest binaries (`85` tests) **and** `build-host/pocketscan_pipeline_runner` (`POCKETSCAN_BUILD_TOOLS=ON`, linking `vlfeat_sift` from `reference/colmap/src/thirdparty/VLFeat/`).
+Builds all 9 GoogleTest binaries (`113` tests) **and** `build-host/pocketscan_pipeline_runner` (`POCKETSCAN_BUILD_TOOLS=ON`, linking `vlfeat_sift` from `reference/colmap/src/thirdparty/VLFeat/`).
 
 ### Python Benchmark Environment
 ```bash

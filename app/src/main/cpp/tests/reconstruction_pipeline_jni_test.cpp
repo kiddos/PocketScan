@@ -334,7 +334,7 @@ MockArFrameInput BuildSyntheticMockArFrame(
 // ============================================================================
 // TC-P5.2-01: Worker Threads Spawn on Init() and Join Cleanly on Shutdown()
 // ============================================================================
-TEST(Phase5_2PipelineAndJniTest, WorkerThreadsSpawnOnInitAndJoinCleanlyOnShutdown) {
+TEST(ReconstructionPipelineJniTest, WorkerThreadsSpawnOnInitAndJoinCleanlyOnShutdown) {
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(models_dir.empty());
     const std::string model_path =
@@ -380,7 +380,7 @@ TEST(Phase5_2PipelineAndJniTest, WorkerThreadsSpawnOnInitAndJoinCleanlyOnShutdow
 // ============================================================================
 // TC-P5.2-02: End-to-End Multi-Threaded Queue Flow & Lock-Free Atomic Telemetry
 // ============================================================================
-TEST(Phase5_2PipelineAndJniTest, EndToEndAsyncWorkerQueuesAndLockFreeAtomicTelemetry) {
+TEST(ReconstructionPipelineJniTest, EndToEndAsyncWorkerQueuesAndLockFreeAtomicTelemetry) {
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(models_dir.empty());
     const std::string model_path =
@@ -437,7 +437,7 @@ TEST(Phase5_2PipelineAndJniTest, EndToEndAsyncWorkerQueuesAndLockFreeAtomicTelem
 // ============================================================================
 // TC-P5.2-03: ResetVolume Clears Queues, Volume State & Telemetry Counters
 // ============================================================================
-TEST(Phase5_2PipelineAndJniTest, ResetVolumeClearsQueuesStateAndTelemetryCounters) {
+TEST(ReconstructionPipelineJniTest, ResetVolumeClearsQueuesStateAndTelemetryCounters) {
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(models_dir.empty());
     const std::string model_path =
@@ -488,7 +488,7 @@ TEST(Phase5_2PipelineAndJniTest, ResetVolumeClearsQueuesStateAndTelemetryCounter
 // ============================================================================
 // TC-P5.2-04: JNI Bridge Contract, Cached jclass/jmethodID, and Mesh Export
 // ============================================================================
-TEST(Phase5_2PipelineAndJniTest, JniBridgeLifecycleClassCachingAndMethodContract) {
+TEST(ReconstructionPipelineJniTest, JniBridgeLifecycleClassCachingAndMethodContract) {
     ScopedMockJniEnv mock_jni;
     JNIEnv* env = &mock_jni.env;
 
@@ -629,7 +629,7 @@ TEST(Phase5_2PipelineAndJniTest, JniBridgeLifecycleClassCachingAndMethodContract
 // ============================================================================
 // TC-P5.2-05: Real `data/table_scene` End-to-End Pipeline & JNI Bridge Test
 // ============================================================================
-TEST(Phase5_2PipelineAndJniTest, TableSceneFullPipelineAndJniBridgeExportToTestResultOutput) {
+TEST(ReconstructionPipelineJniTest, TableSceneFullPipelineAndJniBridgeExportToTestResultOutput) {
     ScopedMockJniEnv mock_jni;
     JNIEnv* env = &mock_jni.env;
     ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
@@ -759,7 +759,7 @@ TEST(Phase5_2PipelineAndJniTest, TableSceneFullPipelineAndJniBridgeExportToTestR
         env, nullptr, handle);
 }
 
-TEST(Phase5_2PipelineAndJniTest, ZeroArCoreScanBootstrapsAndReconstructsUsingSift) {
+TEST(ReconstructionPipelineJniTest, ZeroArCoreScanBootstrapsAndReconstructsUsingSift) {
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(models_dir.empty());
     const std::string model_path =

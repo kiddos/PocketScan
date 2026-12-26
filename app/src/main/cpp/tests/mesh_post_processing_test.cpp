@@ -121,7 +121,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> CreateSyntheticUvSphereMesh(
 }
 
 // TC-P5.1-01: Empty TSDF Volume Error Handling on ExtractAndExportMesh
-TEST(Phase5_1MeshPostProcessingTest, EmptyTsdfVolumeReturnsDescriptiveError) {
+TEST(MeshPostProcessingTest, EmptyTsdfVolumeReturnsDescriptiveError) {
     TsdfVolumeManager manager;
     const std::filesystem::path tmp_dir =
         std::filesystem::temp_directory_path() / "pocketscan_phase5_1_empty_test";
@@ -139,7 +139,7 @@ TEST(Phase5_1MeshPostProcessingTest, EmptyTsdfVolumeReturnsDescriptiveError) {
 }
 
 // TC-P5.1-02: Stage 1 — Topology Cleanup (RemoveDuplicatedVertices & RemoveDegenerateTriangles)
-TEST(Phase5_1MeshPostProcessingTest, Stage1TopologyCleanupWeldsDuplicateVerticesAndRemovesDegenerates) {
+TEST(MeshPostProcessingTest, Stage1TopologyCleanupWeldsDuplicateVerticesAndRemovesDegenerates) {
     auto mesh = std::make_shared<open3d::geometry::TriangleMesh>();
     // 4 unique corners of a tetrahedron + 2 near-duplicate vertices + 1 unreferenced vertex
     mesh->vertices_ = {
@@ -183,7 +183,7 @@ TEST(Phase5_1MeshPostProcessingTest, Stage1TopologyCleanupWeldsDuplicateVertices
 }
 
 // TC-P5.1-03: Stage 2 — Connected-Component Floating Island Removal
-TEST(Phase5_1MeshPostProcessingTest, Stage2RemovesDisconnectedFloatingIslandsInTsdfAndMesh) {
+TEST(MeshPostProcessingTest, Stage2RemovesDisconnectedFloatingIslandsInTsdfAndMesh) {
     TsdfVolumeManager manager(/*voxel_length=*/0.005f, /*sdf_trunc=*/0.020f);
     manager.SetRoiBoundingBox(-0.35f, -0.35f, -0.35f, 0.35f, 0.35f, 0.35f);
 
@@ -240,7 +240,7 @@ TEST(Phase5_1MeshPostProcessingTest, Stage2RemovesDisconnectedFloatingIslandsInT
 }
 
 // TC-P5.1-04: Stage 3 — Volume-Preserving Taubin Smoothing (iterations = 8, lambda = 0.5, mu = -0.53)
-TEST(Phase5_1MeshPostProcessingTest, Stage3TaubinSmoothingReducesRoughnessWithoutVolumeShrinkage) {
+TEST(MeshPostProcessingTest, Stage3TaubinSmoothingReducesRoughnessWithoutVolumeShrinkage) {
     constexpr double kTrueRadius = 0.10;
     auto noisy_sphere = CreateSyntheticUvSphereMesh(
         Eigen::Vector3d::Zero(), kTrueRadius, /*lat_steps=*/24, /*lon_steps=*/48);
@@ -289,7 +289,7 @@ TEST(Phase5_1MeshPostProcessingTest, Stage3TaubinSmoothingReducesRoughnessWithou
 }
 
 // TC-P5.1-05: Stage 4 — Quadric Decimation (> 150,000 Triangles Cap & Custom Target) + Vertex Normals
-TEST(Phase5_1MeshPostProcessingTest, Stage4QuadricDecimationCapsTriangleCountAndComputesUnitNormals) {
+TEST(MeshPostProcessingTest, Stage4QuadricDecimationCapsTriangleCountAndComputesUnitNormals) {
     // 1. Test custom target decimation on a medium sphere (2 * 30 * 60 = 3,480 triangles -> 800 triangles)
     auto sphere_mesh = CreateSyntheticUvSphereMesh(
         Eigen::Vector3d::Zero(), 0.10, /*lat_steps=*/30, /*lon_steps=*/60);
@@ -345,7 +345,7 @@ TEST(Phase5_1MeshPostProcessingTest, Stage4QuadricDecimationCapsTriangleCountAnd
 }
 
 // TC-P5.1-06: Binary glTF 2.0 (.glb) & Wavefront (.obj) Export with Normals and Vertex Colors
-TEST(Phase5_1MeshPostProcessingTest, ExportGlbAndObjIncludesVertexNormalsAndColors) {
+TEST(MeshPostProcessingTest, ExportGlbAndObjIncludesVertexNormalsAndColors) {
     TsdfVolumeManager manager(/*voxel_length=*/0.005f, /*sdf_trunc=*/0.020f);
     manager.SetRoiBoundingBox(-0.20f, -0.20f, -0.20f, 0.20f, 0.20f, 0.20f);
 
@@ -468,7 +468,7 @@ TEST(Phase5_1MeshPostProcessingTest, ExportGlbAndObjIncludesVertexNormalsAndColo
 }
 
 // TC-P5.1-07: Real `data/table_scene` End-to-End Integration Test Producing 3D Object in `test-result/output`
-TEST(Phase5_1MeshPostProcessingTest, TableSceneSurfaceExtractionAndFourStagePostProcessing) {
+TEST(MeshPostProcessingTest, TableSceneSurfaceExtractionAndFourStagePostProcessing) {
     const auto scene_dir = GetTableSceneDir();
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(scene_dir.empty());
@@ -578,7 +578,7 @@ TEST(Phase5_1MeshPostProcessingTest, TableSceneSurfaceExtractionAndFourStagePost
     EXPECT_GT(std::filesystem::file_size(obj_path), 100000u);
 }
 
-TEST(Phase5_1MeshPostProcessingTest, SdNormalFilterPreservesSharpCubeEdgesBetterThanTaubinAndBiLaplacianShrinksLess) {
+TEST(MeshPostProcessingTest, SdNormalFilterPreservesSharpCubeEdgesBetterThanTaubinAndBiLaplacianShrinksLess) {
     // Build a subdivided unit cube [0,1]^3 with interior noise
     auto make_noisy_cube = []() {
         auto mesh = std::make_shared<open3d::geometry::TriangleMesh>();

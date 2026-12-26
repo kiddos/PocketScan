@@ -225,62 +225,62 @@ if(POCKETSCAN_BUILD_TESTS)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(pocketscan_step1_tests
+    add_executable(pocketscan_capture_preprocess_tests
         tests/test_helpers.cpp
         tests/intrinsics_test.cpp
         tests/lock_free_ring_buffer_test.cpp
         tests/image_preprocess_test.cpp
         tests/arcore_tracker_test.cpp
-        tests/table_scene_capture_test.cpp
+        tests/capture_preprocess_integration_test.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
     )
-    target_compile_definitions(pocketscan_step1_tests PRIVATE
+    target_compile_definitions(pocketscan_capture_preprocess_tests PRIVATE
         POCKETSCAN_TEST_DATA_DIR="${POCKETSCAN_ROOT_DIR}/data/table_scene"
     )
-    target_include_directories(pocketscan_step1_tests PRIVATE
+    target_include_directories(pocketscan_capture_preprocess_tests PRIVATE
         ${stb_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
-    target_link_libraries(pocketscan_step1_tests
+    target_link_libraries(pocketscan_capture_preprocess_tests
         PRIVATE
         vlfeat_sift
         GTest::gtest_main
     )
     if(ANDROID)
-        target_link_libraries(pocketscan_step1_tests PRIVATE arcore_sdk_c log)
+        target_link_libraries(pocketscan_capture_preprocess_tests PRIVATE arcore_sdk_c log)
     endif()
     if(OpenMP_CXX_FOUND)
-        target_link_libraries(pocketscan_step1_tests PRIVATE OpenMP::OpenMP_CXX)
+        target_link_libraries(pocketscan_capture_preprocess_tests PRIVATE OpenMP::OpenMP_CXX)
     endif()
     include(GoogleTest)
-    gtest_discover_tests(pocketscan_step1_tests)
+    gtest_discover_tests(pocketscan_capture_preprocess_tests)
 
-    add_executable(pocketscan_step2_3_tests
+    add_executable(pocketscan_depth_alignment_tests
         tests/test_helpers.cpp
         tests/depth_estimator_test.cpp
         tests/metric_depth_aligner_test.cpp
-        tests/table_scene_phase3_test.cpp
+        tests/depth_alignment_integration_test.cpp
         src/depth_estimator.cpp
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
     )
-    target_compile_definitions(pocketscan_step2_3_tests PRIVATE
+    target_compile_definitions(pocketscan_depth_alignment_tests PRIVATE
         POCKETSCAN_TEST_DATA_DIR="${POCKETSCAN_ROOT_DIR}/data/table_scene"
         POCKETSCAN_MODELS_DIR="${POCKETSCAN_ROOT_DIR}/app/src/main/assets/models"
     )
-    target_include_directories(pocketscan_step2_3_tests PRIVATE
+    target_include_directories(pocketscan_depth_alignment_tests PRIVATE
         ${stb_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
-    target_link_libraries(pocketscan_step2_3_tests
+    target_link_libraries(pocketscan_depth_alignment_tests
         PRIVATE
         vlfeat_sift
         GTest::gtest_main
     )
     if(ANDROID)
-        target_link_libraries(pocketscan_step2_3_tests PRIVATE
+        target_link_libraries(pocketscan_depth_alignment_tests PRIVATE
             arcore_sdk_c
             tflite_c
             tflite_gpu_delegate
@@ -289,9 +289,9 @@ if(POCKETSCAN_BUILD_TESTS)
         )
     endif()
     if(OpenMP_CXX_FOUND)
-        target_link_libraries(pocketscan_step2_3_tests PRIVATE OpenMP::OpenMP_CXX)
+        target_link_libraries(pocketscan_depth_alignment_tests PRIVATE OpenMP::OpenMP_CXX)
     endif()
-    gtest_discover_tests(pocketscan_step2_3_tests)
+    gtest_discover_tests(pocketscan_depth_alignment_tests)
 
     add_executable(pocketscan_depth_benchmark_tests
         tests/test_helpers.cpp
@@ -328,11 +328,11 @@ if(POCKETSCAN_BUILD_TESTS)
     endif()
     gtest_discover_tests(pocketscan_depth_benchmark_tests)
 
-    add_executable(pocketscan_step4_tests
+    add_executable(pocketscan_tsdf_pose_graph_tests
         tests/test_helpers.cpp
         tests/tsdf_volume_manager_test.cpp
         tests/pose_graph_optimizer_test.cpp
-        tests/table_scene_phase4_test.cpp
+        tests/tsdf_pose_graph_integration_test.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
         src/depth_estimator.cpp
@@ -340,15 +340,15 @@ if(POCKETSCAN_BUILD_TESTS)
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
     )
-    target_compile_definitions(pocketscan_step4_tests PRIVATE
+    target_compile_definitions(pocketscan_tsdf_pose_graph_tests PRIVATE
         POCKETSCAN_TEST_DATA_DIR="${POCKETSCAN_ROOT_DIR}/data/table_scene"
         POCKETSCAN_MODELS_DIR="${POCKETSCAN_ROOT_DIR}/app/src/main/assets/models"
     )
-    target_include_directories(pocketscan_step4_tests PRIVATE
+    target_include_directories(pocketscan_tsdf_pose_graph_tests PRIVATE
         ${stb_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
-    target_link_libraries(pocketscan_step4_tests
+    target_link_libraries(pocketscan_tsdf_pose_graph_tests
         PRIVATE
         Open3D
         pocketscan_mesh_recon
@@ -356,7 +356,7 @@ if(POCKETSCAN_BUILD_TESTS)
         GTest::gtest_main
     )
     if(ANDROID)
-        target_link_libraries(pocketscan_step4_tests PRIVATE
+        target_link_libraries(pocketscan_tsdf_pose_graph_tests PRIVATE
             arcore_sdk_c
             tflite_c
             tflite_gpu_delegate
@@ -365,13 +365,13 @@ if(POCKETSCAN_BUILD_TESTS)
         )
     endif()
     if(OpenMP_CXX_FOUND)
-        target_link_libraries(pocketscan_step4_tests PRIVATE OpenMP::OpenMP_CXX)
+        target_link_libraries(pocketscan_tsdf_pose_graph_tests PRIVATE OpenMP::OpenMP_CXX)
     endif()
-    gtest_discover_tests(pocketscan_step4_tests)
+    gtest_discover_tests(pocketscan_tsdf_pose_graph_tests)
 
-    add_executable(pocketscan_step5_1_tests
+    add_executable(pocketscan_mesh_post_processing_tests
         tests/test_helpers.cpp
-        tests/mesh_post_processing_phase5_1_test.cpp
+        tests/mesh_post_processing_test.cpp
         tests/mesh_reconstruction_test.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
@@ -380,15 +380,15 @@ if(POCKETSCAN_BUILD_TESTS)
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
     )
-    target_compile_definitions(pocketscan_step5_1_tests PRIVATE
+    target_compile_definitions(pocketscan_mesh_post_processing_tests PRIVATE
         POCKETSCAN_TEST_DATA_DIR="${POCKETSCAN_ROOT_DIR}/data/table_scene"
         POCKETSCAN_MODELS_DIR="${POCKETSCAN_ROOT_DIR}/app/src/main/assets/models"
     )
-    target_include_directories(pocketscan_step5_1_tests PRIVATE
+    target_include_directories(pocketscan_mesh_post_processing_tests PRIVATE
         ${stb_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
-    target_link_libraries(pocketscan_step5_1_tests
+    target_link_libraries(pocketscan_mesh_post_processing_tests
         PRIVATE
         Open3D
         pocketscan_mesh_recon
@@ -396,7 +396,7 @@ if(POCKETSCAN_BUILD_TESTS)
         GTest::gtest_main
     )
     if(ANDROID)
-        target_link_libraries(pocketscan_step5_1_tests PRIVATE
+        target_link_libraries(pocketscan_mesh_post_processing_tests PRIVATE
             arcore_sdk_c
             tflite_c
             tflite_gpu_delegate
@@ -405,13 +405,13 @@ if(POCKETSCAN_BUILD_TESTS)
         )
     endif()
     if(OpenMP_CXX_FOUND)
-        target_link_libraries(pocketscan_step5_1_tests PRIVATE OpenMP::OpenMP_CXX)
+        target_link_libraries(pocketscan_mesh_post_processing_tests PRIVATE OpenMP::OpenMP_CXX)
     endif()
-    gtest_discover_tests(pocketscan_step5_1_tests)
+    gtest_discover_tests(pocketscan_mesh_post_processing_tests)
 
-    add_executable(pocketscan_step5_2_tests
+    add_executable(pocketscan_pipeline_jni_tests
         tests/test_helpers.cpp
-        tests/pipeline_jni_phase5_2_test.cpp
+        tests/reconstruction_pipeline_jni_test.cpp
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
         src/tsdf_volume_manager.cpp
@@ -421,15 +421,15 @@ if(POCKETSCAN_BUILD_TESTS)
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
     )
-    target_compile_definitions(pocketscan_step5_2_tests PRIVATE
+    target_compile_definitions(pocketscan_pipeline_jni_tests PRIVATE
         POCKETSCAN_TEST_DATA_DIR="${POCKETSCAN_ROOT_DIR}/data/table_scene"
         POCKETSCAN_MODELS_DIR="${POCKETSCAN_ROOT_DIR}/app/src/main/assets/models"
     )
-    target_include_directories(pocketscan_step5_2_tests PRIVATE
+    target_include_directories(pocketscan_pipeline_jni_tests PRIVATE
         ${stb_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
-    target_link_libraries(pocketscan_step5_2_tests
+    target_link_libraries(pocketscan_pipeline_jni_tests
         PRIVATE
         Open3D
         pocketscan_mesh_recon
@@ -437,7 +437,7 @@ if(POCKETSCAN_BUILD_TESTS)
         GTest::gtest_main
     )
     if(ANDROID)
-        target_link_libraries(pocketscan_step5_2_tests PRIVATE
+        target_link_libraries(pocketscan_pipeline_jni_tests PRIVATE
             arcore_sdk_c
             tflite_c
             tflite_gpu_delegate
@@ -446,13 +446,13 @@ if(POCKETSCAN_BUILD_TESTS)
         )
     endif()
     if(OpenMP_CXX_FOUND)
-        target_link_libraries(pocketscan_step5_2_tests PRIVATE OpenMP::OpenMP_CXX)
+        target_link_libraries(pocketscan_pipeline_jni_tests PRIVATE OpenMP::OpenMP_CXX)
     endif()
-    gtest_discover_tests(pocketscan_step5_2_tests)
+    gtest_discover_tests(pocketscan_pipeline_jni_tests)
 
-    add_executable(pocketscan_step5_3_tests
+    add_executable(pocketscan_scan_config_engine_tests
         tests/test_helpers.cpp
-        tests/ui_engine_phase5_3_test.cpp
+        tests/scan_config_engine_test.cpp
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
         src/tsdf_volume_manager.cpp
@@ -462,15 +462,15 @@ if(POCKETSCAN_BUILD_TESTS)
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
     )
-    target_compile_definitions(pocketscan_step5_3_tests PRIVATE
+    target_compile_definitions(pocketscan_scan_config_engine_tests PRIVATE
         POCKETSCAN_TEST_DATA_DIR="${POCKETSCAN_ROOT_DIR}/data/table_scene"
         POCKETSCAN_MODELS_DIR="${POCKETSCAN_ROOT_DIR}/app/src/main/assets/models"
     )
-    target_include_directories(pocketscan_step5_3_tests PRIVATE
+    target_include_directories(pocketscan_scan_config_engine_tests PRIVATE
         ${stb_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
-    target_link_libraries(pocketscan_step5_3_tests
+    target_link_libraries(pocketscan_scan_config_engine_tests
         PRIVATE
         Open3D
         pocketscan_mesh_recon
@@ -478,7 +478,7 @@ if(POCKETSCAN_BUILD_TESTS)
         GTest::gtest_main
     )
     if(ANDROID)
-        target_link_libraries(pocketscan_step5_3_tests PRIVATE
+        target_link_libraries(pocketscan_scan_config_engine_tests PRIVATE
             arcore_sdk_c
             tflite_c
             tflite_gpu_delegate
@@ -487,9 +487,9 @@ if(POCKETSCAN_BUILD_TESTS)
         )
     endif()
     if(OpenMP_CXX_FOUND)
-        target_link_libraries(pocketscan_step5_3_tests PRIVATE OpenMP::OpenMP_CXX)
+        target_link_libraries(pocketscan_scan_config_engine_tests PRIVATE OpenMP::OpenMP_CXX)
     endif()
-    gtest_discover_tests(pocketscan_step5_3_tests)
+    gtest_discover_tests(pocketscan_scan_config_engine_tests)
 
     add_executable(pocketscan_quality_tests
         tests/test_helpers.cpp
@@ -530,6 +530,46 @@ if(POCKETSCAN_BUILD_TESTS)
         target_link_libraries(pocketscan_quality_tests PRIVATE OpenMP::OpenMP_CXX)
     endif()
     gtest_discover_tests(pocketscan_quality_tests)
+
+    add_executable(pocketscan_table_scene_integration_tests
+        tests/test_helpers.cpp
+        tests/table_scene_integration_test.cpp
+        src/tsdf_volume_manager.cpp
+        ${POCKETSCAN_POSE_GRAPH_SOURCES}
+        src/depth_estimator.cpp
+        src/metric_depth_aligner.cpp
+        src/image_preprocess_neon.cpp
+        src/arcore_tracker.cpp
+    )
+    target_compile_definitions(pocketscan_table_scene_integration_tests PRIVATE
+        POCKETSCAN_TEST_DATA_DIR="${POCKETSCAN_ROOT_DIR}/data/table_scene"
+        POCKETSCAN_MODELS_DIR="${POCKETSCAN_ROOT_DIR}/app/src/main/assets/models"
+        POCKETSCAN_TEST_DEPTH_CACHE_DIR="${CMAKE_BINARY_DIR}/test_depth_cache/table_scene"
+    )
+    target_include_directories(pocketscan_table_scene_integration_tests PRIVATE
+        ${stb_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    )
+    target_link_libraries(pocketscan_table_scene_integration_tests
+        PRIVATE
+        Open3D
+        pocketscan_mesh_recon
+        ${POCKETSCAN_G2O_LIBS}
+        GTest::gtest_main
+    )
+    if(ANDROID)
+        target_link_libraries(pocketscan_table_scene_integration_tests PRIVATE
+            arcore_sdk_c
+            tflite_c
+            tflite_gpu_delegate
+            android
+            log
+        )
+    endif()
+    if(OpenMP_CXX_FOUND)
+        target_link_libraries(pocketscan_table_scene_integration_tests PRIVATE OpenMP::OpenMP_CXX)
+    endif()
+    gtest_discover_tests(pocketscan_table_scene_integration_tests)
 endif()
 
 if(POCKETSCAN_BUILD_TOOLS)

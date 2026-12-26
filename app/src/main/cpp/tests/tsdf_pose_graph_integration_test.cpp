@@ -23,7 +23,7 @@
 namespace pocketscan {
 namespace {
 
-TEST(TableScenePhase4Test, MultiViewConsistencyAndRoiTsdfIntegrationOnRealTableSceneFrames) {
+TEST(TsdfPoseGraphIntegrationTest, MultiViewConsistencyAndRoiTsdfIntegrationOnRealTableSceneFrames) {
     const auto scene_dir = GetTableSceneDir();
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(scene_dir.empty());
@@ -165,7 +165,7 @@ TEST(TableScenePhase4Test, MultiViewConsistencyAndRoiTsdfIntegrationOnRealTableS
     EXPECT_TRUE(std::filesystem::exists(obj_path));
 }
 
-TEST(TableScenePhase4Test, EndToEndMultiThreadCaptureToDepthToPoseGraphAndTsdfOnTableScene) {
+TEST(TsdfPoseGraphIntegrationTest, EndToEndMultiThreadCaptureToDepthToPoseGraphAndTsdfOnTableScene) {
     const auto scene_dir = GetTableSceneDir();
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(scene_dir.empty());

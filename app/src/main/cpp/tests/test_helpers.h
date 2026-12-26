@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Eigen/Dense>
+#include <Eigen/Geometry>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -16,6 +17,15 @@ struct TableSceneFrameEntry {
     double timestamp_sec = 0.0;
     int64_t timestamp_ns = 0;
     std::string relative_rgb_path;
+};
+
+struct TableScenePoseEntry {
+    int orig_idx = 0;
+    double timestamp_sec = 0.0;
+    int64_t timestamp_ns = 0;
+    std::string relative_rgb_path;
+    float sharpness = 0.0f;
+    Eigen::Matrix4f T_wc_cv = Eigen::Matrix4f::Identity();
 };
 
 struct MockYuvImage {
@@ -42,6 +52,49 @@ bool LoadTableSceneCalibration(const std::filesystem::path& scene_dir, Intrinsic
 std::vector<TableSceneFrameEntry> LoadTableSceneRgbManifest(
     const std::filesystem::path& scene_dir,
     size_t max_entries = 0);
+
+std::vector<TableScenePoseEntry> LoadTableScenePoses(
+    const std::filesystem::path& scene_dir);
+
+bool LoadTableSceneRoiBox(
+    const std::filesystem::path& scene_dir,
+    Eigen::AlignedBox3f& out_roi);
+
+std::vector<Eigen::Vector4f> LoadTableSceneSparsePoints(
+    const std::filesystem::path& scene_dir,
+    const std::string& relative_rgb_path);
+
+bool LoadNpyFloat32Points3D(
+    const std::filesystem::path& npy_path,
+    std::vector<Eigen::Vector3f>& out_points);
+
+float ComputeAlignedDepthMaeAgainstSparsePoints(
+    const MetricKeyframe& kf,
+    const std::vector<Eigen::Vector4f>& world_pts);
+
+float ComputeMedianSfmToMeshDistanceM(
+    const std::vector<Eigen::Vector3f>& sfm_pts,
+    const Eigen::AlignedBox3f& roi_box,
+    const std::vector<Eigen::Vector3d>& mesh_vertices,
+    size_t max_sfm_samples = 1500);
+
+std::filesystem::path GetTableSceneDepthCacheDir();
+
+bool LoadCachedTableSceneDisparity(
+    const std::filesystem::path& cache_dir,
+    const std::string& model_key,
+    size_t pose_idx,
+    int& out_width,
+    int& out_height,
+    std::vector<float>& out_disparity);
+
+void ResizeRgb888Bilinear(
+    const uint8_t* src_rgb,
+    int src_w,
+    int src_h,
+    int dst_w,
+    int dst_h,
+    std::vector<uint8_t>& out_rgb);
 
 bool DecodePngRgb888(
     const std::filesystem::path& png_path,

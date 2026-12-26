@@ -13,7 +13,9 @@ pip install -e .
 ```
 
 ## 2. Build Host C++ Tests & `pocketscan_pipeline_runner`
+See [../../TESTING.md](../../TESTING.md) for the full test suite breakdown and `test-result/` layout.
 ```bash
+uv run python scripts/benchmark/prepare_table_scene_test_depth.py
 cmake -S app/src/main/cpp -B build-host
 cmake --build build-host -j
 ctest --test-dir build-host --output-on-failure
@@ -31,4 +33,4 @@ uv run python scripts/benchmark/run_all_datasets.py --datasets phone table2 --mo
 Outputs are written to `test-result/pipeline_eval/<dataset>/<model>/` and `test-result/pipeline_eval/all_datasets_summary.png`.
 
 ## 4. Regenerate COLMAP SfM Ground Truth (Optional)
-Scripts in `scripts/benchmark/sfm/` (`run_phone_sfm.py`, `run_piano_sfm.py`, `run_table2_sfm.py`, `run_table_scene_sfm.py`, `run_office_sfm.py`) generate `poses.txt`, `sparse_points/`, `sfm_points_metric.npy`, and `roi_box.txt` under `data/<dataset>/`.
+Scripts in `scripts/benchmark/sfm/` (`run_phone_sfm.py`, `run_piano_sfm.py`, `run_table2_sfm.py`, `run_table_scene_sfm.py`, `run_office_sfm.py`) run `pycolmap` (requires `uv sync` and `ffprobe` for `.mp4` datasets) to generate `poses.txt`, `sparse_points/`, `sfm_points_metric.npy`, and `roi_box.txt` under `data/<dataset>/`, reusing `build-host/<dataset>_sfm/sparse/0/` when present. See [../../TESTING.md](../../TESTING.md) for the full input/output table.
