@@ -13,6 +13,8 @@ class MeshExportOptionsTest {
         assertEquals(1, MeshExportMode.PLANE_CUT_CAP_FILL.ordinal)
         assertEquals(2, MeshExportMode.SCREENED_POISSON.ordinal)
         assertEquals(3, MeshExportMode.TABLETOP_SOLID.ordinal)
+        assertEquals(4, MeshExportMode.SOLIDIFIED_SHELL.ordinal)
+        assertEquals(5, MeshExportMode.CUTAWAY_SOLID.ordinal)
 
         assertEquals(8, PoissonQualityPreset.FAST.depth)
         assertEquals(9, PoissonQualityPreset.BALANCED.depth)
@@ -36,6 +38,10 @@ class MeshExportOptionsTest {
         assertTrue(defaults.poissonFlatBaseCut)
         assertEquals(MeshExtractionMethod.SURFACE_NETS, defaults.extractionMethod)
         assertTrue(defaults.autoRemoveTabletop)
+        assertEquals(12f, defaults.shellThicknessMm, 1e-6f)
+        assertEquals(6f, defaults.shellClosingRadiusMm, 1e-6f)
+        assertEquals(20f, defaults.cutawayPaddingMm, 1e-6f)
+        assertTrue(defaults.cutawaySealPinholes)
     }
 
     @Test

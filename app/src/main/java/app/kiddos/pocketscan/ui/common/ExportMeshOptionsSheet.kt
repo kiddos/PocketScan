@@ -65,6 +65,8 @@ object ExportMeshOptionsSheet {
             MeshExportMode.PLANE_CUT_CAP_FILL -> sheet.rgExportMode.check(R.id.rbModePlaneCut)
             MeshExportMode.SCREENED_POISSON -> sheet.rgExportMode.check(R.id.rbModePoisson)
             MeshExportMode.TABLETOP_SOLID -> sheet.rgExportMode.check(R.id.rbModeTabletopSolid)
+            MeshExportMode.SOLIDIFIED_SHELL -> sheet.rgExportMode.check(R.id.rbModeSolidifiedShell)
+            MeshExportMode.CUTAWAY_SOLID -> sheet.rgExportMode.check(R.id.rbModeCutawaySolid)
         }
 
         val initialCutPct = (initialOptions.planeCutHeightRatio * 100f).roundToInt().coerceIn(0, 40)
@@ -80,10 +82,25 @@ object ExportMeshOptionsSheet {
         sheet.switchPoissonFlatBase.isChecked = initialOptions.poissonFlatBaseCut
         sheet.switchAutoRemoveTabletop.isChecked = initialOptions.autoRemoveTabletop
 
+        val initialShellThick = initialOptions.shellThicknessMm.roundToInt().coerceIn(4, 30)
+        sheet.seekShellThickness.progress = initialShellThick - 4
+        sheet.tvShellThicknessValue.text = "$initialShellThick mm"
+
+        val initialShellClose = initialOptions.shellClosingRadiusMm.roundToInt().coerceIn(0, 20)
+        sheet.seekShellClosing.progress = initialShellClose
+        sheet.tvShellClosingValue.text = "$initialShellClose mm"
+
+        val initialCutPad = initialOptions.cutawayPaddingMm.roundToInt().coerceIn(0, 80)
+        sheet.seekCutawayPadding.progress = initialCutPad
+        sheet.tvCutawayPaddingValue.text = "$initialCutPad mm"
+        sheet.switchCutawaySealPinholes.isChecked = initialOptions.cutawaySealPinholes
+
         fun selectedMode(): MeshExportMode = when (sheet.rgExportMode.checkedRadioButtonId) {
             R.id.rbModePlaneCut -> MeshExportMode.PLANE_CUT_CAP_FILL
             R.id.rbModePoisson -> MeshExportMode.SCREENED_POISSON
             R.id.rbModeTabletopSolid -> MeshExportMode.TABLETOP_SOLID
+            R.id.rbModeSolidifiedShell -> MeshExportMode.SOLIDIFIED_SHELL
+            R.id.rbModeCutawaySolid -> MeshExportMode.CUTAWAY_SOLID
             else -> MeshExportMode.STANDARD_TSDF
         }
 
@@ -92,10 +109,14 @@ object ExportMeshOptionsSheet {
             val showPlaneCut = (mode == MeshExportMode.PLANE_CUT_CAP_FILL)
             val showPoisson = (mode == MeshExportMode.SCREENED_POISSON)
             val showTabletop = (mode == MeshExportMode.TABLETOP_SOLID)
+            val showShell = (mode == MeshExportMode.SOLIDIFIED_SHELL)
+            val showCutaway = (mode == MeshExportMode.CUTAWAY_SOLID)
             val showCutHeight = showPlaneCut || showTabletop || (showPoisson && sheet.switchPoissonFlatBase.isChecked)
 
             sheet.layoutPlaneCutOptions.visibility = if (showPlaneCut) View.VISIBLE else View.GONE
             sheet.layoutPoissonOptions.visibility = if (showPoisson || showTabletop) View.VISIBLE else View.GONE
+            sheet.layoutSolidifiedShellOptions.visibility = if (showShell) View.VISIBLE else View.GONE
+            sheet.layoutCutawaySolidOptions.visibility = if (showCutaway) View.VISIBLE else View.GONE
             sheet.switchPoissonFlatBase.visibility = if (showPoisson) View.VISIBLE else View.GONE
             sheet.switchAutoRemoveTabletop.visibility = if (showTabletop) View.VISIBLE else View.GONE
             sheet.tvCutHeightLabel.text = if (showTabletop) "Base Trim Height" else "Base Cut Height"
@@ -126,6 +147,30 @@ object ExportMeshOptionsSheet {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
+        sheet.seekShellThickness.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                sheet.tvShellThicknessValue.text = "${4 + progress} mm"
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        sheet.seekShellClosing.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                sheet.tvShellClosingValue.text = "$progress mm"
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        sheet.seekCutawayPadding.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                sheet.tvCutawayPaddingValue.text = "$progress mm"
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
         sheet.btnCancelExport.setOnClickListener { dialog.dismiss() }
 
         sheet.btnConfirmExport.setOnClickListener {
@@ -141,7 +186,11 @@ object ExportMeshOptionsSheet {
                 } else {
                     initialOptions.extractionMethod
                 },
-                autoRemoveTabletop = sheet.switchAutoRemoveTabletop.isChecked
+                autoRemoveTabletop = sheet.switchAutoRemoveTabletop.isChecked,
+                shellThicknessMm = (4 + sheet.seekShellThickness.progress).toFloat(),
+                shellClosingRadiusMm = sheet.seekShellClosing.progress.toFloat(),
+                cutawayPaddingMm = sheet.seekCutawayPadding.progress.toFloat(),
+                cutawaySealPinholes = sheet.switchCutawaySealPinholes.isChecked
             )
             dialog.dismiss()
             onConfirm(opts)

@@ -75,6 +75,28 @@
                 android:text="Tabletop Solid (3D Print)\nAuto-removes table, visibility-constrained watertight solid with flat base"
                 android:textColor="#F3F4F6"
                 android:textSize="13sp" />
+
+            <RadioButton
+                android:id="@+id/rbModeSolidifiedShell"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:buttonTint="#2DD4BF"
+                android:paddingVertical="6dp"
+                android:text="Solidified Shell (Partial Scans)\nWatertight thickened shell for open walls, desks &amp; partial rooms"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
+
+            <RadioButton
+                android:id="@+id/rbModeCutawaySolid"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:buttonTint="#F472B6"
+                android:paddingVertical="6dp"
+                android:text="Cutaway Solid (Room/Desk Diorama)\nSolid cutaway block clipped to ROI with flat sides &amp; bottom"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
         </RadioGroup>
 
         <!-- TSDF Surface Extractor -->
@@ -238,6 +260,130 @@
                 android:textColor="#F3F4F6"
                 android:textSize="13sp"
                 android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- Solidified Shell Options -->
+        <LinearLayout
+            android:id="@+id/layoutSolidifiedShellOptions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Wall Thickness"
+                    android:textColor="#D1D5DB"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvShellThicknessValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="12 mm"
+                    android:textColor="#2DD4BF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <SeekBar
+                android:id="@+id/seekShellThickness"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="26"
+                android:progress="8" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Gap-Bridge Closing"
+                    android:textColor="#D1D5DB"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvShellClosingValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="6 mm"
+                    android:textColor="#2DD4BF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <SeekBar
+                android:id="@+id/seekShellClosing"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="20"
+                android:progress="6" />
+        </LinearLayout>
+
+        <!-- Cutaway Solid Options -->
+        <LinearLayout
+            android:id="@+id/layoutCutawaySolidOptions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Cutaway Wall Padding"
+                    android:textColor="#D1D5DB"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvCutawayPaddingValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="20 mm"
+                    android:textColor="#F472B6"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <SeekBar
+                android:id="@+id/seekCutawayPadding"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="80"
+                android:progress="20" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switchCutawaySealPinholes"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:checked="true"
+                android:text="Seal Surface Pinholes"
+                android:textColor="#F3F4F6"
+                android:textSize="13sp" />
         </LinearLayout>
 
         <!-- Actions -->

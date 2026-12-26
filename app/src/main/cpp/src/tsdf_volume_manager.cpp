@@ -684,7 +684,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
     const TsdfPostProcessConfig& config,
     const std::vector<MetricKeyframe>* keyframes,
     const open3d::geometry::TriangleMesh* cached_envelope,
-    std::shared_ptr<open3d::geometry::TriangleMesh>* out_built_envelope) {
+    std::shared_ptr<open3d::geometry::TriangleMesh>* out_built_envelope,
+    bool roi_enabled,
+    const Eigen::AlignedBox3f* roi_box) {
     if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
         return mesh;
     }
@@ -767,6 +769,27 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
         }
         return m;
     };
+
+    if (export_opts.mode == MeshExportMode::kSolidifiedShell) {
+        mesh = ReconstructSolidifiedShell(
+            std::move(mesh), export_opts, config.max_mesh_triangles);
+        LOGI("PostProcessMesh done (SolidifiedShell) in %.1fms: (%zu verts, %zu tris)",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
+             mesh ? mesh->vertices_.size() : 0u,
+             mesh ? mesh->triangles_.size() : 0u);
+        return mesh;
+    }
+
+    if (export_opts.mode == MeshExportMode::kCutawaySolid) {
+        mesh = ReconstructCutawaySolid(
+            std::move(mesh), export_opts, config.max_mesh_triangles,
+            keyframes, roi_enabled, roi_box);
+        LOGI("PostProcessMesh done (CutawaySolid) in %.1fms: (%zu verts, %zu tris)",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
+             mesh ? mesh->vertices_.size() : 0u,
+             mesh ? mesh->triangles_.size() : 0u);
+        return mesh;
+    }
 
     if (export_opts.mode == MeshExportMode::kTabletopSolid) {
         mesh = ReconstructTabletopSolid(
@@ -1330,6 +1353,8 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
     const std::vector<MetricKeyframe>* keyframes) {
     std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh;
     TsdfPostProcessConfig cfg;
+    bool roi_enabled_snap = false;
+    Eigen::AlignedBox3f roi_box_snap;
     const auto t_extract_start = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(volume_mutex_);
@@ -1337,6 +1362,8 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
             return {false, 0, 0, "TSDF volume is not initialized", false, 0};
         }
         cfg = post_process_config_;
+        roi_enabled_snap = roi_clipping_enabled_;
+        roi_box_snap = roi_box_world_;
         raw_mesh = volume_->ExtractTriangleMesh(extraction_method_);
     }
     const double extract_ms =
@@ -1355,14 +1382,19 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
             std::filesystem::create_directories(p.parent_path(), ec);
         }
         SaveRawMeshBinary(raw_mesh_cache_path, *raw_mesh);
-        if (cfg.export_options.mode != MeshExportMode::kTabletopSolid &&
-            keyframes != nullptr && !keyframes->empty()) {
-            raw_copy_for_env = std::make_shared<open3d::geometry::TriangleMesh>(*raw_mesh);
+        if (keyframes != nullptr && !keyframes->empty()) {
+            SaveCameraVisibilitySidecar(
+                raw_mesh_cache_path + ".cam", *keyframes, roi_enabled_snap, roi_box_snap);
+            if (cfg.export_options.mode != MeshExportMode::kTabletopSolid) {
+                raw_copy_for_env = std::make_shared<open3d::geometry::TriangleMesh>(*raw_mesh);
+            }
         }
     }
     cfg.max_mesh_triangles = max_triangles;
     std::shared_ptr<open3d::geometry::TriangleMesh> built_env;
-    auto mesh = PostProcessMesh(std::move(raw_mesh), cfg, keyframes, nullptr, &built_env);
+    auto mesh = PostProcessMesh(
+        std::move(raw_mesh), cfg, keyframes, nullptr, &built_env,
+        roi_enabled_snap, &roi_box_snap);
     if (!raw_mesh_cache_path.empty()) {
         if (!built_env && raw_copy_for_env && keyframes != nullptr && !keyframes->empty()) {
             raw_copy_for_env->RemoveDuplicatedVertices();
@@ -1402,7 +1434,19 @@ MeshExportResult TsdfVolumeManager::ReprocessRawMeshAndExport(
         return {false, 0, 0, "Cached raw mesh not found or invalid", false, 0};
     }
     auto cached_env = LoadRawMeshBinary(raw_mesh_path + ".env");
-    auto mesh = PostProcessMesh(std::move(raw_mesh), config, nullptr, cached_env.get(), nullptr);
+    std::vector<MetricKeyframe> sidecar_kfs;
+    bool sidecar_roi_enabled = false;
+    Eigen::AlignedBox3f sidecar_roi_box;
+    LoadCameraVisibilitySidecar(
+        raw_mesh_path + ".cam", sidecar_kfs, sidecar_roi_enabled, sidecar_roi_box);
+    auto mesh = PostProcessMesh(
+        std::move(raw_mesh),
+        config,
+        sidecar_kfs.empty() ? nullptr : &sidecar_kfs,
+        cached_env.get(),
+        nullptr,
+        sidecar_roi_enabled,
+        sidecar_roi_enabled ? &sidecar_roi_box : nullptr);
     return WritePostProcessedMeshFiles(mesh, output_glb_path, output_obj_path);
 }
 

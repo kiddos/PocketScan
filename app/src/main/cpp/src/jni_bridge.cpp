@@ -987,27 +987,37 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOpti
     jint poisson_depth,
     jboolean poisson_flat_base_cut,
     jint extraction_method,
-    jboolean auto_remove_tabletop) {
+    jboolean auto_remove_tabletop,
+    jfloat shell_thickness_mm,
+    jfloat shell_closing_radius_mm,
+    jfloat cutaway_padding_mm,
+    jboolean cutaway_seal_pinholes) {
     auto* pipeline = pocketscan::FromHandle(handle);
     if (pipeline == nullptr) {
         return;
     }
     pocketscan::MeshExportOptions opts = pipeline->GetExportOptions();
-    opts.mode = static_cast<pocketscan::MeshExportMode>(std::clamp(static_cast<int>(export_mode), 0, 3));
+    opts.mode = static_cast<pocketscan::MeshExportMode>(std::clamp(static_cast<int>(export_mode), 0, 5));
     opts.plane_cut_height_ratio = std::clamp(static_cast<float>(plane_cut_ratio), 0.0f, 0.80f);
     opts.max_hole_boundary_edges = std::clamp(static_cast<int>(max_hole_edges), 3, 100000);
     opts.force_watertight = (force_watertight == JNI_TRUE);
     opts.poisson_depth = std::clamp(static_cast<int>(poisson_depth), 5, 11);
     opts.poisson_flat_base_cut = (poisson_flat_base_cut == JNI_TRUE);
     opts.auto_remove_tabletop = (auto_remove_tabletop == JNI_TRUE);
+    opts.shell_thickness_mm = std::clamp(static_cast<float>(shell_thickness_mm), 4.0f, 30.0f);
+    opts.shell_closing_radius_mm = std::clamp(static_cast<float>(shell_closing_radius_mm), 0.0f, 20.0f);
+    opts.cutaway_padding_mm = std::clamp(static_cast<float>(cutaway_padding_mm), 0.0f, 80.0f);
+    opts.cutaway_seal_pinholes = (cutaway_seal_pinholes == JNI_TRUE);
     pipeline->SetExportOptions(opts);
     const int clamped_extractor = std::clamp(static_cast<int>(extraction_method), 0, 1);
     pipeline->SetMeshExtractionMethod(
         static_cast<open3d::pipelines::integration::MeshExtractionMethod>(clamped_extractor));
-    LOGI("nativeSetExportOptions: mode=%d, cut_ratio=%.3f, max_hole=%d, force_wt=%d, poisson_depth=%d, flat_base=%d, extractor=%d, auto_table=%d",
+    LOGI("nativeSetExportOptions: mode=%d, cut_ratio=%.3f, max_hole=%d, force_wt=%d, poisson_depth=%d, flat_base=%d, extractor=%d, auto_table=%d, shell_t=%.1f, shell_c=%.1f, cut_pad=%.1f, cut_seal=%d",
          static_cast<int>(opts.mode), opts.plane_cut_height_ratio, opts.max_hole_boundary_edges,
          opts.force_watertight ? 1 : 0, opts.poisson_depth, opts.poisson_flat_base_cut ? 1 : 0,
-         clamped_extractor, opts.auto_remove_tabletop ? 1 : 0);
+         clamped_extractor, opts.auto_remove_tabletop ? 1 : 0,
+         opts.shell_thickness_mm, opts.shell_closing_radius_mm,
+         opts.cutaway_padding_mm, opts.cutaway_seal_pinholes ? 1 : 0);
 }
 
 JNIEXPORT jobject JNICALL
@@ -1054,7 +1064,11 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     jboolean force_watertight,
     jint poisson_depth,
     jboolean poisson_flat_base_cut,
-    jboolean auto_remove_tabletop) {
+    jboolean auto_remove_tabletop,
+    jfloat shell_thickness_mm,
+    jfloat shell_closing_radius_mm,
+    jfloat cutaway_padding_mm,
+    jboolean cutaway_seal_pinholes) {
     const std::string raw_path = pocketscan::JStringToStdString(env, raw_mesh_path);
     const std::string glb_path = pocketscan::JStringToStdString(env, output_glb_path);
     const std::string obj_path = pocketscan::JStringToStdString(env, output_obj_path);
@@ -1063,13 +1077,17 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     cfg.smoothing_mode = static_cast<pocketscan::MeshSmoothingMode>(
         std::clamp(static_cast<int>(smoothing_mode), 0, 2));
     cfg.export_options.mode = static_cast<pocketscan::MeshExportMode>(
-        std::clamp(static_cast<int>(export_mode), 0, 3));
+        std::clamp(static_cast<int>(export_mode), 0, 5));
     cfg.export_options.plane_cut_height_ratio = std::clamp(static_cast<float>(plane_cut_ratio), 0.0f, 0.80f);
     cfg.export_options.max_hole_boundary_edges = std::clamp(static_cast<int>(max_hole_edges), 3, 100000);
     cfg.export_options.force_watertight = (force_watertight == JNI_TRUE);
     cfg.export_options.poisson_depth = std::clamp(static_cast<int>(poisson_depth), 5, 11);
     cfg.export_options.poisson_flat_base_cut = (poisson_flat_base_cut == JNI_TRUE);
     cfg.export_options.auto_remove_tabletop = (auto_remove_tabletop == JNI_TRUE);
+    cfg.export_options.shell_thickness_mm = std::clamp(static_cast<float>(shell_thickness_mm), 4.0f, 30.0f);
+    cfg.export_options.shell_closing_radius_mm = std::clamp(static_cast<float>(shell_closing_radius_mm), 0.0f, 20.0f);
+    cfg.export_options.cutaway_padding_mm = std::clamp(static_cast<float>(cutaway_padding_mm), 0.0f, 80.0f);
+    cfg.export_options.cutaway_seal_pinholes = (cutaway_seal_pinholes == JNI_TRUE);
 
     const pocketscan::MeshExportResult res = pocketscan::TsdfVolumeManager::ReprocessRawMeshAndExport(
         raw_path, glb_path, obj_path, cfg);

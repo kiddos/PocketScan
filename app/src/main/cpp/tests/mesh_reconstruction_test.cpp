@@ -481,5 +481,186 @@ TEST(MeshReconstructionTest, TabletopSolidEndToEndAndEnvelopeSidecar) {
     fs::remove_all(tmp_dir, ec);
 }
 
+TEST(MeshReconstructionTest, SolidifiedShellClosesOpenFlatSheetAndBridgesGap) {
+    // Two separate flat horizontal sheets separated by an 8 mm gap along X.
+    auto sheets = std::make_shared<open3d::geometry::TriangleMesh>();
+    auto add_quad_sheet = [&](double x0, double x1, double z0, double z1,
+                              const Eigen::Vector3d& col) {
+        const int base = static_cast<int>(sheets->vertices_.size());
+        const int nx = 5, nz = 5;
+        for (int iz = 0; iz < nz; ++iz) {
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = x0 + (x1 - x0) * static_cast<double>(ix) / (nx - 1);
+                const double z = z0 + (z1 - z0) * static_cast<double>(iz) / (nz - 1);
+                sheets->vertices_.emplace_back(x, 0.0, z);
+                sheets->vertex_colors_.push_back(col);
+            }
+        }
+        for (int iz = 0; iz < nz - 1; ++iz) {
+            for (int ix = 0; ix < nx - 1; ++ix) {
+                const int a = base + iz * nx + ix;
+                const int b = a + 1;
+                const int c = base + (iz + 1) * nx + ix + 1;
+                const int d = base + (iz + 1) * nx + ix;
+                sheets->triangles_.emplace_back(a, c, b);
+                sheets->triangles_.emplace_back(a, d, c);
+            }
+        }
+    };
+    add_quad_sheet(-0.10, -0.004, -0.08, 0.08, Eigen::Vector3d(0.85, 0.25, 0.20));
+    add_quad_sheet( 0.004,  0.10, -0.08, 0.08, Eigen::Vector3d(0.20, 0.55, 0.85));
+    sheets->ComputeVertexNormals(true);
+
+    MeshExportOptions opts;
+    opts.mode = MeshExportMode::kSolidifiedShell;
+    opts.shell_thickness_mm = 12.0f;
+    opts.shell_closing_radius_mm = 6.0f;
+
+    auto shell = ReconstructSolidifiedShell(sheets, opts, /*max_triangles=*/50000);
+    ASSERT_NE(shell, nullptr);
+    const MeshWatertightStats stats = InspectMeshTopology(*shell);
+    EXPECT_TRUE(stats.is_manifold) << "non_manifold=" << stats.non_manifold_edge_count;
+    EXPECT_TRUE(stats.is_watertight) << "boundary=" << stats.boundary_edge_count;
+    EXPECT_EQ(stats.boundary_edge_count, 0u);
+    EXPECT_EQ(stats.non_manifold_edge_count, 0u);
+    EXPECT_GT(stats.signed_volume, 0.0001);
+
+    auto [cids, ccounts, careas] = shell->ClusterConnectedTriangles();
+    EXPECT_EQ(ccounts.size(), 1u);  // 8 mm gap bridged into one closed shell
+
+    // Verify scanned RGB colors were transferred (not all uniform gray)
+    double r_min = 1.0, r_max = 0.0;
+    for (const auto& c : shell->vertex_colors_) {
+        r_min = std::min(r_min, c.x());
+        r_max = std::max(r_max, c.x());
+    }
+    EXPECT_GT(r_max - r_min, 0.3);
+}
+
+TEST(MeshReconstructionTest, CutawaySolidClosesPartialRoomCornerAndSidecarRoundTrip) {
+    namespace fs = std::filesystem;
+    const fs::path tmp_dir = fs::temp_directory_path() / "pocketscan_cutaway_solid_test";
+    fs::create_directories(tmp_dir);
+    const fs::path raw_path = tmp_dir / "raw_mesh.psms";
+    const fs::path cam_path = tmp_dir / "raw_mesh.psms.cam";
+    const fs::path glb_path = tmp_dir / "model.glb";
+    const fs::path obj_path = tmp_dir / "model.obj";
+
+    // Synthetic open L-shaped corner (floor y=0 + back wall z=-0.25 + left wall x=-0.25)
+    auto corner = std::make_shared<open3d::geometry::TriangleMesh>();
+    auto add_grid = [&](std::function<Eigen::Vector3d(double, double)> pt_fn,
+                        const Eigen::Vector3d& col,
+                        bool punch_pinhole) {
+        const int n = 13;
+        const int base = static_cast<int>(corner->vertices_.size());
+        for (int v = 0; v < n; ++v) {
+            for (int u = 0; u < n; ++u) {
+                corner->vertices_.push_back(
+                    pt_fn(static_cast<double>(u) / (n - 1), static_cast<double>(v) / (n - 1)));
+                corner->vertex_colors_.push_back(col);
+            }
+        }
+        for (int v = 0; v < n - 1; ++v) {
+            for (int u = 0; u < n - 1; ++u) {
+                if (punch_pinhole && u == 6 && v == 6) continue;
+                const int a = base + v * n + u;
+                const int b = a + 1;
+                const int c = base + (v + 1) * n + u + 1;
+                const int d = base + (v + 1) * n + u;
+                corner->triangles_.emplace_back(a, c, b);
+                corner->triangles_.emplace_back(a, d, c);
+            }
+        }
+    };
+    add_grid([](double u, double v) { return Eigen::Vector3d(-0.25 + 0.5 * u, 0.0, -0.25 + 0.5 * v); },
+             Eigen::Vector3d(0.2, 0.7, 0.3), false);
+    add_grid([](double u, double v) { return Eigen::Vector3d(-0.25 + 0.5 * u, 0.4 * v, -0.25); },
+             Eigen::Vector3d(0.85, 0.35, 0.2), true);
+    add_grid([](double u, double v) { return Eigen::Vector3d(-0.25, 0.4 * v, -0.25 + 0.5 * u); },
+             Eigen::Vector3d(0.2, 0.4, 0.85), false);
+    corner->RemoveDuplicatedVertices(1e-6);
+    corner->ComputeVertexNormals(true);
+
+    // 2 inside-room camera keyframes looking toward the corner
+    std::vector<MetricKeyframe> kfs;
+    const int kw = 120, kh = 90;
+    const Intrinsics K{100.0f, 100.0f, 60.0f, 45.0f, kw, kh};
+    const Eigen::Vector3d look_at(-0.08, 0.14, -0.08);
+    const std::vector<Eigen::Vector3d> cam_positions = {
+        {0.20, 0.32, 0.22},
+        {0.22, 0.28, 0.08}
+    };
+    for (size_t k = 0; k < cam_positions.size(); ++k) {
+        const Eigen::Vector3d cam_pos = cam_positions[k];
+        const Eigen::Vector3d fwd = (look_at - cam_pos).normalized();
+        const Eigen::Vector3d right = fwd.cross(Eigen::Vector3d::UnitY()).normalized();
+        const Eigen::Vector3d down = fwd.cross(right).normalized();
+        MetricKeyframe kf;
+        kf.frame_id = static_cast<uint64_t>(k);
+        kf.T_wc = Eigen::Matrix4f::Identity();
+        kf.T_wc.block<3, 1>(0, 0) = right.cast<float>();
+        kf.T_wc.block<3, 1>(0, 1) = down.cast<float>();
+        kf.T_wc.block<3, 1>(0, 2) = fwd.cast<float>();
+        kf.T_wc.block<3, 1>(0, 3) = cam_pos.cast<float>();
+        kf.depth_intrinsics = K;
+        kf.metric_depth_m.assign(static_cast<size_t>(kw) * kh, 0.55f);
+        kfs.push_back(std::move(kf));
+    }
+
+    const Eigen::AlignedBox3f roi_box(
+        Eigen::Vector3f(-0.30f, -0.05f, -0.30f),
+        Eigen::Vector3f( 0.30f,  0.45f,  0.30f));
+
+    ASSERT_TRUE(SaveRawMeshBinary(raw_path.string(), *corner));
+    ASSERT_TRUE(SaveCameraVisibilitySidecar(cam_path.string(), kfs, true, roi_box));
+
+    TsdfPostProcessConfig cfg;
+    cfg.export_options.mode = MeshExportMode::kCutawaySolid;
+    cfg.export_options.cutaway_padding_mm = 25.0f;
+    cfg.export_options.cutaway_seal_pinholes = true;
+    cfg.max_mesh_triangles = 60000;
+
+    const MeshExportResult res = TsdfVolumeManager::ReprocessRawMeshAndExport(
+        raw_path.string(), glb_path.string(), obj_path.string(), cfg);
+    EXPECT_TRUE(res.success);
+    EXPECT_TRUE(res.is_watertight);
+    EXPECT_EQ(res.boundary_edge_count, 0);
+    EXPECT_TRUE(fs::exists(glb_path));
+    EXPECT_TRUE(fs::exists(obj_path));
+
+    auto loaded_kfs = std::vector<MetricKeyframe>{};
+    bool loaded_roi_en = false;
+    Eigen::AlignedBox3f loaded_roi;
+    ASSERT_TRUE(LoadCameraVisibilitySidecar(cam_path.string(), loaded_kfs, loaded_roi_en, loaded_roi));
+    EXPECT_EQ(loaded_kfs.size(), kfs.size());
+    EXPECT_TRUE(loaded_roi_en);
+
+    // Check neutral gray cutaway vertices and scanned RGB vertices are both present
+    auto direct = ReconstructCutawaySolid(
+        std::make_shared<open3d::geometry::TriangleMesh>(*corner),
+        cfg.export_options, 60000, &loaded_kfs, loaded_roi_en, &loaded_roi);
+    ASSERT_NE(direct, nullptr);
+    const MeshWatertightStats d_stats = InspectMeshTopology(*direct);
+    EXPECT_TRUE(d_stats.is_manifold);
+    EXPECT_TRUE(d_stats.is_watertight);
+    EXPECT_GT(d_stats.signed_volume, 0.001);
+
+    size_t gray_count = 0, colored_count = 0;
+    for (const auto& c : direct->vertex_colors_) {
+        if (std::abs(c.x() - 0.72) < 0.02 &&
+            std::abs(c.y() - 0.72) < 0.02 &&
+            std::abs(c.z() - 0.72) < 0.02) {
+            ++gray_count;
+        } else {
+            ++colored_count;
+        }
+    }
+    EXPECT_GT(gray_count, 10u);
+    EXPECT_GT(colored_count, 10u);
+
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+}
+
 }  // namespace
 }  // namespace pocketscan

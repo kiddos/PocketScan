@@ -171,6 +171,14 @@ enum class MeshExportMode(val displayName: String, val subtitle: String) {
     TABLETOP_SOLID(
         displayName = "Tabletop Solid (3D Print)",
         subtitle = "Auto-removes table, visibility-constrained watertight solid with flat base"
+    ),
+    SOLIDIFIED_SHELL(
+        displayName = "Solidified Shell (Partial Scans)",
+        subtitle = "Watertight thickened shell for open walls, desks & partial rooms"
+    ),
+    CUTAWAY_SOLID(
+        displayName = "Cutaway Solid (Room/Desk Diorama)",
+        subtitle = "Solid cutaway block clipped to ROI with flat sides & bottom"
     );
 
     companion object {
@@ -214,7 +222,11 @@ data class MeshExportOptions(
     val poissonQuality: PoissonQualityPreset = PoissonQualityPreset.BALANCED,
     val poissonFlatBaseCut: Boolean = true,
     val extractionMethod: MeshExtractionMethod = MeshExtractionMethod.SURFACE_NETS,
-    val autoRemoveTabletop: Boolean = true
+    val autoRemoveTabletop: Boolean = true,
+    val shellThicknessMm: Float = 12f,
+    val shellClosingRadiusMm: Float = 6f,
+    val cutawayPaddingMm: Float = 20f,
+    val cutawaySealPinholes: Boolean = true
 )
 
 /**

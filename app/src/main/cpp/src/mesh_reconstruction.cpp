@@ -2262,6 +2262,1381 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
     return mesh;
 }
 
+namespace {
+
+// Exact Ericson Voronoi-region closest point on triangle (a, b, c) with barycentric weights.
+inline Eigen::Vector3f ClosestPointOnTriangle(
+    const Eigen::Vector3f& p,
+    const Eigen::Vector3f& a,
+    const Eigen::Vector3f& b,
+    const Eigen::Vector3f& c,
+    float& u,
+    float& v,
+    float& w) noexcept {
+    const Eigen::Vector3f ab = b - a;
+    const Eigen::Vector3f ac = c - a;
+    const Eigen::Vector3f ap = p - a;
+    const float d1 = ab.dot(ap);
+    const float d2 = ac.dot(ap);
+    if (d1 <= 0.0f && d2 <= 0.0f) {
+        u = 1.0f; v = 0.0f; w = 0.0f;
+        return a;
+    }
+
+    const Eigen::Vector3f bp = p - b;
+    const float d3 = ab.dot(bp);
+    const float d4 = ac.dot(bp);
+    if (d3 >= 0.0f && d4 <= d3) {
+        u = 0.0f; v = 1.0f; w = 0.0f;
+        return b;
+    }
+
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+        const float denom = d1 - d3;
+        v = (denom > 1e-12f) ? (d1 / denom) : 0.0f;
+        u = 1.0f - v; w = 0.0f;
+        return a + v * ab;
+    }
+
+    const Eigen::Vector3f cp = p - c;
+    const float d5 = ab.dot(cp);
+    const float d6 = ac.dot(cp);
+    if (d6 >= 0.0f && d5 <= d6) {
+        u = 0.0f; v = 0.0f; w = 1.0f;
+        return c;
+    }
+
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+        const float denom = d2 - d6;
+        w = (denom > 1e-12f) ? (d2 / denom) : 0.0f;
+        u = 1.0f - w; v = 0.0f;
+        return a + w * ac;
+    }
+
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+        const float denom = (d4 - d3) + (d5 - d6);
+        w = (denom > 1e-12f) ? ((d4 - d3) / denom) : 0.0f;
+        u = 0.0f; v = 1.0f - w;
+        return b + w * (c - b);
+    }
+
+    const float denom = va + vb + vc;
+    const float inv_denom = (denom > 1e-12f) ? (1.0f / denom) : 0.0f;
+    v = vb * inv_denom;
+    w = vc * inv_denom;
+    u = 1.0f - v - w;
+    return a + ab * v + ac * w;
+}
+
+struct GridEdgeKey {
+    int32_t x0, y0, z0;
+    int32_t x1, y1, z1;
+    bool operator==(const GridEdgeKey& o) const noexcept {
+        return x0 == o.x0 && y0 == o.y0 && z0 == o.z0 &&
+               x1 == o.x1 && y1 == o.y1 && z1 == o.z1;
+    }
+};
+
+struct GridEdgeKeyHash {
+    size_t operator()(const GridEdgeKey& k) const noexcept {
+        uint64_t h = static_cast<uint64_t>(static_cast<uint32_t>(k.x0)) * 73856093ULL;
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.y0)) * 19349663ULL;
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.z0)) * 83492791ULL;
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.x1)) * 2654435761ULL;
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.y1)) * 1597334677ULL;
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.z1)) * 3812015801ULL;
+        return static_cast<size_t>(h);
+    }
+};
+
+inline GridEdgeKey MakeCanonicalGridEdgeKey(
+    int32_t ax, int32_t ay, int32_t az,
+    int32_t bx, int32_t by, int32_t bz) noexcept {
+    const bool swap = (ax > bx) ||
+                      (ax == bx && ay > by) ||
+                      (ax == bx && ay == by && az > bz);
+    if (swap) {
+        return {bx, by, bz, ax, ay, az};
+    }
+    return {ax, ay, az, bx, by, bz};
+}
+
+// Consistent Kuhn 6-tetrahedra decomposition sharing diagonal (0,0,0) -> (1,1,1).
+// All 6 tetrahedra have positive orientation det(v1-v0, v2-v0, v3-v0) == +1.
+constexpr int kKuhnTets[6][4] = {
+    {0, 1, 3, 7},
+    {0, 3, 2, 7},
+    {0, 2, 6, 7},
+    {0, 6, 4, 7},
+    {0, 4, 5, 7},
+    {0, 5, 1, 7}
+};
+
+constexpr int kCubeCornerOffsets[8][3] = {
+    {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0},
+    {0, 0, 1}, {1, 0, 1}, {0, 1, 1}, {1, 1, 1}
+};
+
+struct MtCorner {
+    int32_t gx, gy, gz;
+    Eigen::Vector3d pos;
+    float phi;
+    Eigen::Vector3d color;
+    bool has_color;
+    bool is_cutaway;
+};
+
+template <typename EmitVertFn>
+inline void EmitKuhnCube(
+    const MtCorner corners[8],
+    EmitVertFn&& get_or_create_edge_vert,
+    std::vector<Eigen::Vector3i>& out_tris) {
+    for (int t = 0; t < 6; ++t) {
+        const int* tet = kKuhnTets[t];
+        int in_idx[4];
+        int out_idx[4];
+        int n_in = 0;
+        int n_out = 0;
+        for (int k = 0; k < 4; ++k) {
+            if (corners[tet[k]].phi < 0.0f) {
+                in_idx[n_in++] = tet[k];
+            } else {
+                out_idx[n_out++] = tet[k];
+            }
+        }
+        if (n_in == 0 || n_in == 4) {
+            continue;
+        }
+
+        auto emit_oriented_tri = [&](int v0, int v1, int v2,
+                                     const Eigen::Vector3d& p0,
+                                     const Eigen::Vector3d& p1,
+                                     const Eigen::Vector3d& p2,
+                                     const Eigen::Vector3d& outward_dir) {
+            if (v0 == v1 || v1 == v2 || v2 == v0) return;
+            const Eigen::Vector3d n = (p1 - p0).cross(p2 - p0);
+            if (n.dot(outward_dir) >= 0.0) {
+                out_tris.emplace_back(v0, v1, v2);
+            } else {
+                out_tris.emplace_back(v0, v2, v1);
+            }
+        };
+
+        if (n_in == 1) {
+            const MtCorner& ci = corners[in_idx[0]];
+            const MtCorner& co0 = corners[out_idx[0]];
+            const MtCorner& co1 = corners[out_idx[1]];
+            const MtCorner& co2 = corners[out_idx[2]];
+            Eigen::Vector3d p0, p1, p2;
+            const int v0 = get_or_create_edge_vert(ci, co0, p0);
+            const int v1 = get_or_create_edge_vert(ci, co1, p1);
+            const int v2 = get_or_create_edge_vert(ci, co2, p2);
+            const Eigen::Vector3d outward = (co0.pos + co1.pos + co2.pos) / 3.0 - ci.pos;
+            emit_oriented_tri(v0, v1, v2, p0, p1, p2, outward);
+        } else if (n_in == 3) {
+            const MtCorner& co = corners[out_idx[0]];
+            const MtCorner& ci0 = corners[in_idx[0]];
+            const MtCorner& ci1 = corners[in_idx[1]];
+            const MtCorner& ci2 = corners[in_idx[2]];
+            Eigen::Vector3d p0, p1, p2;
+            const int v0 = get_or_create_edge_vert(ci0, co, p0);
+            const int v1 = get_or_create_edge_vert(ci1, co, p1);
+            const int v2 = get_or_create_edge_vert(ci2, co, p2);
+            const Eigen::Vector3d outward = co.pos - (ci0.pos + ci1.pos + ci2.pos) / 3.0;
+            emit_oriented_tri(v0, v1, v2, p0, p1, p2, outward);
+        } else {
+            // n_in == 2, n_out == 2 -> quad (v00, v01, v11, v10)
+            const MtCorner& ci0 = corners[in_idx[0]];
+            const MtCorner& ci1 = corners[in_idx[1]];
+            const MtCorner& co0 = corners[out_idx[0]];
+            const MtCorner& co1 = corners[out_idx[1]];
+            Eigen::Vector3d p00, p01, p10, p11;
+            const int v00 = get_or_create_edge_vert(ci0, co0, p00);
+            const int v01 = get_or_create_edge_vert(ci0, co1, p01);
+            const int v10 = get_or_create_edge_vert(ci1, co0, p10);
+            const int v11 = get_or_create_edge_vert(ci1, co1, p11);
+            const Eigen::Vector3d outward = 0.5 * (co0.pos + co1.pos) - 0.5 * (ci0.pos + ci1.pos);
+            emit_oriented_tri(v00, v01, v11, p00, p01, p11, outward);
+            emit_oriented_tri(v00, v11, v10, p00, p11, p10, outward);
+        }
+    }
+}
+
+void ApplyMaskedTaubinSmoothing(
+    open3d::geometry::TriangleMesh& mesh,
+    const std::vector<bool>& locked,
+    int iterations,
+    double lambda = 0.5,
+    double mu = -0.53) {
+    const size_t n_verts = mesh.vertices_.size();
+    if (n_verts == 0 || mesh.triangles_.empty() || iterations <= 0) return;
+
+    std::vector<std::vector<int>> adj(n_verts);
+    for (const auto& t : mesh.triangles_) {
+        const int idx[3] = {t.x(), t.y(), t.z()};
+        for (int e = 0; e < 3; ++e) {
+            const int u = idx[e];
+            const int v = idx[(e + 1) % 3];
+            if (u != v) {
+                adj[static_cast<size_t>(u)].push_back(v);
+                adj[static_cast<size_t>(v)].push_back(u);
+            }
+        }
+    }
+    for (auto& nb : adj) {
+        std::sort(nb.begin(), nb.end());
+        nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+    }
+
+    auto step = [&](double factor) {
+        std::vector<Eigen::Vector3d> next_v = mesh.vertices_;
+        for (size_t i = 0; i < n_verts; ++i) {
+            if (i < locked.size() && locked[i]) continue;
+            if (adj[i].empty()) continue;
+            Eigen::Vector3d avg = Eigen::Vector3d::Zero();
+            for (int nb : adj[i]) {
+                avg += mesh.vertices_[static_cast<size_t>(nb)];
+            }
+            avg /= static_cast<double>(adj[i].size());
+            next_v[i] = mesh.vertices_[i] + factor * (avg - mesh.vertices_[i]);
+        }
+        mesh.vertices_ = std::move(next_v);
+    };
+
+    for (int it = 0; it < iterations; ++it) {
+        step(lambda);
+        step(mu);
+    }
+}
+
+inline int FloorDiv(int a, int b) noexcept {
+    int d = a / b;
+    int r = a % b;
+    if (r != 0 && ((a < 0) ^ (b < 0))) --d;
+    return d;
+}
+
+}  // namespace
+
+std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
+    std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh,
+    const MeshExportOptions& options,
+    size_t max_triangles) {
+    if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
+        return raw_mesh;
+    }
+
+    const auto t_start = std::chrono::steady_clock::now();
+
+    const float half_t = 0.5f * std::clamp(options.shell_thickness_mm, 4.0f, 30.0f) * 0.001f;
+    const float r_close = std::clamp(options.shell_closing_radius_mm, 0.0f, 20.0f) * 0.001f;
+
+    double surf_area = 0.0;
+    for (const auto& tri : raw_mesh->triangles_) {
+        const auto& a = raw_mesh->vertices_[static_cast<size_t>(tri.x())];
+        const auto& b = raw_mesh->vertices_[static_cast<size_t>(tri.y())];
+        const auto& c = raw_mesh->vertices_[static_cast<size_t>(tri.z())];
+        surf_area += 0.5 * ((b - a).cross(c - a)).norm();
+    }
+
+    Eigen::Vector3d bb_min(1e9, 1e9, 1e9);
+    Eigen::Vector3d bb_max(-1e9, -1e9, -1e9);
+    for (const auto& v : raw_mesh->vertices_) {
+        if (!v.allFinite()) continue;
+        bb_min = bb_min.cwiseMin(v);
+        bb_max = bb_max.cwiseMax(v);
+    }
+    const double max_ext = (bb_max - bb_min).maxCoeff();
+    if (max_ext < 1e-4) {
+        return raw_mesh;
+    }
+
+    const float h_area = static_cast<float>(std::sqrt(std::max(1e-4, surf_area) / 220000.0));
+    const float h = std::clamp(std::max(half_t * 0.65f, h_area), 0.003f, 0.012f);
+    const float eff_half_t = std::max(half_t, 1.15f * h);
+    const float R = eff_half_t + r_close;
+    const float inv_h = 1.0f / h;
+    const float band = R + 2.0f * h;
+    const bool has_colors = (raw_mesh->vertex_colors_.size() == raw_mesh->vertices_.size());
+
+    // Sparse 8^3 block-hashed narrow-band UDF grid
+    constexpr int kBlk = 8;
+    constexpr int kBlkVol = kBlk * kBlk * kBlk;
+
+    struct BlockKey {
+        int32_t x, y, z;
+        bool operator==(const BlockKey& o) const noexcept {
+            return x == o.x && y == o.y && z == o.z;
+        }
+    };
+    struct BlockKeyHash {
+        size_t operator()(const BlockKey& k) const noexcept {
+            return static_cast<size_t>(
+                (static_cast<uint64_t>(static_cast<uint32_t>(k.x)) * 73856093ULL) ^
+                (static_cast<uint64_t>(static_cast<uint32_t>(k.y)) * 19349663ULL) ^
+                (static_cast<uint64_t>(static_cast<uint32_t>(k.z)) * 83492791ULL));
+        }
+    };
+    struct UdfVoxel {
+        float dist = std::numeric_limits<float>::infinity();
+        float d_ext = std::numeric_limits<float>::infinity();
+        Eigen::Vector3f nearest_p = Eigen::Vector3f::Zero();
+        Eigen::Vector3f color = Eigen::Vector3f(0.7f, 0.7f, 0.7f);
+        uint8_t flags = 0;  // bit 0 = seeded, bit 1 = in_dilated
+    };
+
+    std::unordered_map<BlockKey, std::vector<UdfVoxel>, BlockKeyHash> blocks;
+    auto get_or_alloc_voxel = [&](int gx, int gy, int gz) -> UdfVoxel& {
+        const int bx = FloorDiv(gx, kBlk);
+        const int by = FloorDiv(gy, kBlk);
+        const int bz = FloorDiv(gz, kBlk);
+        auto& blk = blocks[{bx, by, bz}];
+        if (blk.empty()) {
+            blk.resize(kBlkVol);
+        }
+        const int lx = gx - bx * kBlk;
+        const int ly = gy - by * kBlk;
+        const int lz = gz - bz * kBlk;
+        return blk[static_cast<size_t>((lz * kBlk + ly) * kBlk + lx)];
+    };
+    auto get_voxel_const = [&](int gx, int gy, int gz) -> const UdfVoxel* {
+        const int bx = FloorDiv(gx, kBlk);
+        const int by = FloorDiv(gy, kBlk);
+        const int bz = FloorDiv(gz, kBlk);
+        auto it = blocks.find({bx, by, bz});
+        if (it == blocks.end() || it->second.empty()) return nullptr;
+        const int lx = gx - bx * kBlk;
+        const int ly = gy - by * kBlk;
+        const int lz = gz - bz * kBlk;
+        return &it->second[static_cast<size_t>((lz * kBlk + ly) * kBlk + lx)];
+    };
+    auto voxel_center = [h](int gx, int gy, int gz) -> Eigen::Vector3f {
+        return Eigen::Vector3f((gx + 0.5f) * h, (gy + 0.5f) * h, (gz + 0.5f) * h);
+    };
+
+    // Pass 1: 1-voxel triangle shell rasterization
+    struct SeedCoord {
+        int32_t gx, gy, gz;
+    };
+    std::vector<SeedCoord> queue_a;
+    queue_a.reserve(raw_mesh->triangles_.size() * 2);
+    const float raster_pad = 1.25f * h;
+
+    for (const auto& tri : raw_mesh->triangles_) {
+        const Eigen::Vector3f a = raw_mesh->vertices_[static_cast<size_t>(tri.x())].cast<float>();
+        const Eigen::Vector3f b = raw_mesh->vertices_[static_cast<size_t>(tri.y())].cast<float>();
+        const Eigen::Vector3f c = raw_mesh->vertices_[static_cast<size_t>(tri.z())].cast<float>();
+        if (!a.allFinite() || !b.allFinite() || !c.allFinite()) continue;
+
+        const Eigen::Vector3f ca = has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.x())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
+        const Eigen::Vector3f cb = has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.y())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
+        const Eigen::Vector3f cc = has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.z())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
+
+        const Eigen::Vector3f tmin = a.cwiseMin(b).cwiseMin(c) - Eigen::Vector3f::Constant(raster_pad);
+        const Eigen::Vector3f tmax = a.cwiseMax(b).cwiseMax(c) + Eigen::Vector3f::Constant(raster_pad);
+        const int gx0 = static_cast<int>(std::floor(tmin.x() * inv_h));
+        const int gy0 = static_cast<int>(std::floor(tmin.y() * inv_h));
+        const int gz0 = static_cast<int>(std::floor(tmin.z() * inv_h));
+        const int gx1 = static_cast<int>(std::floor(tmax.x() * inv_h));
+        const int gy1 = static_cast<int>(std::floor(tmax.y() * inv_h));
+        const int gz1 = static_cast<int>(std::floor(tmax.z() * inv_h));
+
+        const float skip_dist = 0.15f * h;
+        for (int gz = gz0; gz <= gz1; ++gz) {
+            for (int gy = gy0; gy <= gy1; ++gy) {
+                for (int gx = gx0; gx <= gx1; ++gx) {
+                    const UdfVoxel* existing = get_voxel_const(gx, gy, gz);
+                    if (existing && existing->dist < skip_dist) continue;
+                    const Eigen::Vector3f p = voxel_center(gx, gy, gz);
+                    float bu, bv, bw;
+                    const Eigen::Vector3f q = ClosestPointOnTriangle(p, a, b, c, bu, bv, bw);
+                    const float d = (p - q).norm();
+                    if (d > raster_pad) continue;
+                    UdfVoxel& vox = get_or_alloc_voxel(gx, gy, gz);
+                    if (d < vox.dist) {
+                        vox.dist = d;
+                        vox.nearest_p = q;
+                        vox.color = bu * ca + bv * cb + bw * cc;
+                        if ((vox.flags & 1u) == 0u) {
+                            vox.flags |= 1u;
+                            queue_a.push_back({gx, gy, gz});
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: 26-neighbor Euclidean wavefront propagation out to band = R + 2h
+    std::vector<SeedCoord> queue_b;
+    queue_b.reserve(queue_a.size());
+    const int max_rings = std::min(16, static_cast<int>(std::ceil(band * inv_h)) + 2);
+    for (int ring = 0; ring < max_rings && !queue_a.empty(); ++ring) {
+        queue_b.clear();
+        for (const auto& sc : queue_a) {
+            const UdfVoxel* cur_ptr = get_voxel_const(sc.gx, sc.gy, sc.gz);
+            if (!cur_ptr) continue;
+            const Eigen::Vector3f src_p = cur_ptr->nearest_p;
+            const Eigen::Vector3f src_c = cur_ptr->color;
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0 && dz == 0) continue;
+                        const int nx = sc.gx + dx;
+                        const int ny = sc.gy + dy;
+                        const int nz = sc.gz + dz;
+                        const Eigen::Vector3f np = voxel_center(nx, ny, nz);
+                        const float d_cand = (np - src_p).norm();
+                        if (d_cand > band) continue;
+                        UdfVoxel& nv = get_or_alloc_voxel(nx, ny, nz);
+                        if (d_cand + 1e-6f < nv.dist) {
+                            nv.dist = d_cand;
+                            nv.nearest_p = src_p;
+                            nv.color = src_c;
+                            queue_b.push_back({nx, ny, nz});
+                        }
+                    }
+                }
+            }
+        }
+        queue_a.swap(queue_b);
+    }
+
+    // Pass 3: Exact morphological erosion via Dijkstra inside S_dil = { dist <= R }
+    const bool do_closing = (r_close > 1e-4f);
+    if (do_closing) {
+        struct HeapNode {
+            float d_ext;
+            int32_t gx, gy, gz;
+            bool operator>(const HeapNode& o) const noexcept { return d_ext > o.d_ext; }
+        };
+        std::priority_queue<HeapNode, std::vector<HeapNode>, std::greater<HeapNode>> pq;
+        const int nbr6[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+
+        for (auto& kv : blocks) {
+            const int base_x = kv.first.x * kBlk;
+            const int base_y = kv.first.y * kBlk;
+            const int base_z = kv.first.z * kBlk;
+            auto& blk = kv.second;
+            for (int lz = 0; lz < kBlk; ++lz) {
+                for (int ly = 0; ly < kBlk; ++ly) {
+                    for (int lx = 0; lx < kBlk; ++lx) {
+                        UdfVoxel& vox = blk[static_cast<size_t>((lz * kBlk + ly) * kBlk + lx)];
+                        if (vox.dist > R) continue;
+                        vox.flags |= 2u;
+                        const int gx = base_x + lx;
+                        const int gy = base_y + ly;
+                        const int gz = base_z + lz;
+                        bool on_boundary = false;
+                        for (const auto& d : nbr6) {
+                            const UdfVoxel* nb = get_voxel_const(gx + d[0], gy + d[1], gz + d[2]);
+                            if (!nb || nb->dist > R) {
+                                on_boundary = true;
+                                break;
+                            }
+                        }
+                        if (on_boundary) {
+                            vox.d_ext = std::max(0.0f, R - vox.dist);
+                            pq.push({vox.d_ext, gx, gy, gz});
+                        }
+                    }
+                }
+            }
+        }
+
+        const float max_d_ext = r_close + 2.0f * h;
+        while (!pq.empty()) {
+            const HeapNode cur = pq.top();
+            pq.pop();
+            if (cur.d_ext > max_d_ext) break;
+            const UdfVoxel* cv = get_voxel_const(cur.gx, cur.gy, cur.gz);
+            if (!cv || cur.d_ext > cv->d_ext + 1e-6f) continue;
+
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0 && dz == 0) continue;
+                        const int nx = cur.gx + dx;
+                        const int ny = cur.gy + dy;
+                        const int nz = cur.gz + dz;
+                        const UdfVoxel* nv_c = get_voxel_const(nx, ny, nz);
+                        if (!nv_c || (nv_c->flags & 2u) == 0u) continue;
+                        const float step_len = h * std::sqrt(static_cast<float>(dx * dx + dy * dy + dz * dz));
+                        const float nd = cur.d_ext + step_len;
+                        if (nd + 1e-6f < nv_c->d_ext) {
+                            UdfVoxel& nv = get_or_alloc_voxel(nx, ny, nz);
+                            nv.d_ext = nd;
+                            pq.push({nd, nx, ny, nz});
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    auto eval_phi = [&](int gx, int gy, int gz, Eigen::Vector3d& out_col) -> float {
+        const UdfVoxel* v = get_voxel_const(gx, gy, gz);
+        if (!v || !std::isfinite(v->dist)) {
+            out_col = Eigen::Vector3d(0.7, 0.7, 0.7);
+            return 2.0f * h;
+        }
+        out_col = v->color.cast<double>();
+        if (do_closing) {
+            if ((v->flags & 2u) != 0u) {
+                const float de = std::isfinite(v->d_ext) ? v->d_ext : (r_close + 2.0f * h);
+                return r_close - de;
+            }
+            return (v->dist - R) + r_close;
+        }
+        return v->dist - eff_half_t;
+    };
+
+    // Pass 4: Kuhn 6-tetrahedra extraction across all allocated blocks
+    std::vector<BlockKey> blk_keys;
+    blk_keys.reserve(blocks.size());
+    for (const auto& kv : blocks) {
+        blk_keys.push_back(kv.first);
+    }
+
+    auto out_mesh = std::make_shared<open3d::geometry::TriangleMesh>();
+    std::unordered_map<GridEdgeKey, int, GridEdgeKeyHash> edge_verts;
+    edge_verts.reserve(blk_keys.size() * 64);
+
+    auto get_or_create_edge_vert = [&](const MtCorner& a, const MtCorner& b, Eigen::Vector3d& out_pos) -> int {
+        const GridEdgeKey ek = MakeCanonicalGridEdgeKey(a.gx, a.gy, a.gz, b.gx, b.gy, b.gz);
+        auto it = edge_verts.find(ek);
+        if (it != edge_verts.end()) {
+            out_pos = out_mesh->vertices_[static_cast<size_t>(it->second)];
+            return it->second;
+        }
+        const float denom = b.phi - a.phi;
+        const double mu = (std::abs(denom) > 1e-8f)
+                              ? std::clamp(static_cast<double>(-a.phi / denom), 1e-3, 1.0 - 1e-3)
+                              : 0.5;
+        out_pos = a.pos + mu * (b.pos - a.pos);
+        const Eigen::Vector3d col = a.color + mu * (b.color - a.color);
+        const int idx = static_cast<int>(out_mesh->vertices_.size());
+        out_mesh->vertices_.push_back(out_pos);
+        out_mesh->vertex_colors_.emplace_back(
+            std::clamp(col.x(), 0.0, 1.0),
+            std::clamp(col.y(), 0.0, 1.0),
+            std::clamp(col.z(), 0.0, 1.0));
+        edge_verts.emplace(ek, idx);
+        return idx;
+    };
+
+    for (const auto& bk : blk_keys) {
+        const int base_x = bk.x * kBlk;
+        const int base_y = bk.y * kBlk;
+        const int base_z = bk.z * kBlk;
+        for (int lz = 0; lz < kBlk; ++lz) {
+            for (int ly = 0; ly < kBlk; ++ly) {
+                for (int lx = 0; lx < kBlk; ++lx) {
+                    const int gx = base_x + lx;
+                    const int gy = base_y + ly;
+                    const int gz = base_z + lz;
+                    MtCorner corners[8];
+                    bool has_in = false;
+                    bool has_out = false;
+                    for (int c = 0; c < 8; ++c) {
+                        const int cx = gx + kCubeCornerOffsets[c][0];
+                        const int cy = gy + kCubeCornerOffsets[c][1];
+                        const int cz = gz + kCubeCornerOffsets[c][2];
+                        corners[c].gx = cx;
+                        corners[c].gy = cy;
+                        corners[c].gz = cz;
+                        corners[c].pos = voxel_center(cx, cy, cz).cast<double>();
+                        corners[c].phi = eval_phi(cx, cy, cz, corners[c].color);
+                        corners[c].has_color = true;
+                        corners[c].is_cutaway = false;
+                        if (corners[c].phi < 0.0f) has_in = true;
+                        else has_out = true;
+                    }
+                    if (!has_in || !has_out) continue;
+                    EmitKuhnCube(corners, get_or_create_edge_vert, out_mesh->triangles_);
+                }
+            }
+        }
+    }
+
+    if (out_mesh->vertices_.empty() || out_mesh->triangles_.empty()) {
+        LOGW("ReconstructSolidifiedShell: empty mesh");
+        return raw_mesh;
+    }
+
+    out_mesh->RemoveDuplicatedVertices();
+    out_mesh->RemoveDegenerateTriangles();
+    out_mesh->RemoveUnreferencedVertices();
+    out_mesh = out_mesh->FilterSmoothTaubin(3, 0.5, -0.53);
+    RepairNonManifoldEdges(*out_mesh);
+    if (InspectMeshTopology(*out_mesh).boundary_edge_count > 0) {
+        FillMeshHoles(*out_mesh, 100000, /*force_watertight=*/true, /*fairing_iterations=*/1);
+        RepairNonManifoldEdges(*out_mesh);
+    }
+    if (max_triangles > 0 && out_mesh->triangles_.size() > max_triangles) {
+        out_mesh = out_mesh->SimplifyQuadricDecimation(static_cast<int>(max_triangles));
+    }
+    EnsureOutwardWinding(*out_mesh);
+    out_mesh->ComputeVertexNormals(true);
+
+    LOGI("ReconstructSolidifiedShell done in %.1fms: h=%.4fm t=%.1fmm close=%.1fmm blks=%zu -> (%zu verts, %zu tris)",
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count(),
+         h, options.shell_thickness_mm, options.shell_closing_radius_mm,
+         blocks.size(), out_mesh->vertices_.size(), out_mesh->triangles_.size());
+    return out_mesh;
+}
+
+std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
+    std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh,
+    const MeshExportOptions& options,
+    size_t max_triangles,
+    const std::vector<MetricKeyframe>* keyframes,
+    bool roi_enabled,
+    const Eigen::AlignedBox3f* roi_box) {
+    if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
+        return raw_mesh;
+    }
+
+    const auto t_start = std::chrono::steady_clock::now();
+
+    if (keyframes != nullptr && !keyframes->empty()) {
+        OrientNormalsTowardCameras(*raw_mesh, *keyframes);
+    } else if (raw_mesh->vertex_normals_.size() != raw_mesh->vertices_.size()) {
+        raw_mesh->ComputeVertexNormals(true);
+    }
+
+    Eigen::Vector3d mesh_min(1e9, 1e9, 1e9);
+    Eigen::Vector3d mesh_max(-1e9, -1e9, -1e9);
+    for (const auto& v : raw_mesh->vertices_) {
+        if (!v.allFinite()) continue;
+        mesh_min = mesh_min.cwiseMin(v);
+        mesh_max = mesh_max.cwiseMax(v);
+    }
+    const double pad_m = std::clamp(static_cast<double>(options.cutaway_padding_mm), 0.0, 80.0) * 0.001;
+    Eigen::Vector3d cut_min = mesh_min - Eigen::Vector3d::Constant(pad_m);
+    Eigen::Vector3d cut_max = mesh_max + Eigen::Vector3d::Constant(pad_m);
+
+    if (roi_enabled && roi_box != nullptr && !roi_box->isEmpty()) {
+        const Eigen::Vector3d rmin = roi_box->min().cast<double>();
+        const Eigen::Vector3d rmax = roi_box->max().cast<double>();
+        for (int a = 0; a < 3; ++a) {
+            cut_min[a] = std::min(std::max(cut_min[a], rmin[a]), mesh_min[a] - 0.004);
+            cut_max[a] = std::max(std::min(cut_max[a], rmax[a]), mesh_max[a] + 0.004);
+        }
+    }
+
+    const Eigen::Vector3d cut_ext = cut_max - cut_min;
+    const double vol = std::max(1e-6, cut_ext.x() * cut_ext.y() * cut_ext.z());
+    double h = std::clamp(std::cbrt(vol / 3500000.0), 0.005, 0.018);
+    const double max_ext = cut_ext.maxCoeff();
+    if (max_ext / h > 220.0) {
+        h = max_ext / 220.0;
+    }
+
+    // 2-voxel exterior air padding on all 6 sides: cut_box spans [2 .. n-3]
+    const int nx = std::max(8, static_cast<int>(std::ceil(cut_ext.x() / h)) + 4);
+    const int ny = std::max(8, static_cast<int>(std::ceil(cut_ext.y() / h)) + 4);
+    const int nz = std::max(8, static_cast<int>(std::ceil(cut_ext.z() / h)) + 4);
+    const Eigen::Vector3d origin = cut_min - Eigen::Vector3d::Constant(2.0 * h);
+    const size_t total = static_cast<size_t>(nx) * ny * nz;
+
+    auto gidx = [nx, ny](int x, int y, int z) -> size_t {
+        return (static_cast<size_t>(z) * static_cast<size_t>(ny) + static_cast<size_t>(y)) *
+               static_cast<size_t>(nx) + static_cast<size_t>(x);
+    };
+    auto vpos = [&](int x, int y, int z) -> Eigen::Vector3d {
+        return origin + Eigen::Vector3d(x + 0.5, y + 0.5, z + 0.5) * h;
+    };
+
+    enum CellState : uint8_t {
+        kUnknown = 0,
+        kSurface = 1,
+        kBarrier = 2,
+        kRayFree = 3,
+        kExterior = 4
+    };
+
+    std::vector<float> surf_dist(total, std::numeric_limits<float>::infinity());
+    std::vector<float> surf_signed(total, static_cast<float>(h));
+    std::vector<uint8_t> state(total, kUnknown);
+    std::vector<uint8_t> has_color(total, 0);
+    std::vector<uint8_t> rgb(total * 3u, 184);
+
+    const bool mesh_has_colors = (raw_mesh->vertex_colors_.size() == raw_mesh->vertices_.size());
+    const float inv_h = static_cast<float>(1.0 / h);
+    const float raster_pad = static_cast<float>(2.0 * h);
+
+    // Pass 1: Rasterize triangles into surface barrier + sub-voxel distance
+    for (const auto& tri : raw_mesh->triangles_) {
+        const Eigen::Vector3f a = raw_mesh->vertices_[static_cast<size_t>(tri.x())].cast<float>();
+        const Eigen::Vector3f b = raw_mesh->vertices_[static_cast<size_t>(tri.y())].cast<float>();
+        const Eigen::Vector3f c = raw_mesh->vertices_[static_cast<size_t>(tri.z())].cast<float>();
+        if (!a.allFinite() || !b.allFinite() || !c.allFinite()) continue;
+
+        Eigen::Vector3f fn = (b - a).cross(c - a);
+        const float fn_len = fn.norm();
+        if (fn_len < 1e-10f) continue;
+        fn /= fn_len;
+        // Align face normal with averaged vertex normal (already camera-oriented)
+        if (raw_mesh->vertex_normals_.size() == raw_mesh->vertices_.size()) {
+            const Eigen::Vector3f vn_avg = (raw_mesh->vertex_normals_[static_cast<size_t>(tri.x())] +
+                                            raw_mesh->vertex_normals_[static_cast<size_t>(tri.y())] +
+                                            raw_mesh->vertex_normals_[static_cast<size_t>(tri.z())]).cast<float>();
+            if (fn.dot(vn_avg) < 0.0f) fn = -fn;
+        }
+
+        const Eigen::Vector3f ca = mesh_has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.x())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
+        const Eigen::Vector3f cb = mesh_has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.y())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
+        const Eigen::Vector3f cc = mesh_has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.z())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
+
+        const Eigen::Vector3f tmin = a.cwiseMin(b).cwiseMin(c) - Eigen::Vector3f::Constant(raster_pad);
+        const Eigen::Vector3f tmax = a.cwiseMax(b).cwiseMax(c) + Eigen::Vector3f::Constant(raster_pad);
+        const Eigen::Vector3f org_f = origin.cast<float>();
+        const int x0 = std::max(2, static_cast<int>(std::floor((tmin.x() - org_f.x()) * inv_h)));
+        const int y0 = std::max(2, static_cast<int>(std::floor((tmin.y() - org_f.y()) * inv_h)));
+        const int z0 = std::max(2, static_cast<int>(std::floor((tmin.z() - org_f.z()) * inv_h)));
+        const int x1 = std::min(nx - 3, static_cast<int>(std::floor((tmax.x() - org_f.x()) * inv_h)));
+        const int y1 = std::min(ny - 3, static_cast<int>(std::floor((tmax.y() - org_f.y()) * inv_h)));
+        const int z1 = std::min(nz - 3, static_cast<int>(std::floor((tmax.z() - org_f.z()) * inv_h)));
+
+        for (int z = z0; z <= z1; ++z) {
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    const Eigen::Vector3f p = org_f + Eigen::Vector3f(x + 0.5f, y + 0.5f, z + 0.5f) * static_cast<float>(h);
+                    float bu, bv, bw;
+                    const Eigen::Vector3f q = ClosestPointOnTriangle(p, a, b, c, bu, bv, bw);
+                    const float d = (p - q).norm();
+                    if (d > raster_pad) continue;
+                    const size_t id = gidx(x, y, z);
+                    if (d < surf_dist[id]) {
+                        surf_dist[id] = d;
+                        surf_signed[id] = (p - q).dot(fn);
+                        const Eigen::Vector3f col = bu * ca + bv * cb + bw * cc;
+                        rgb[id * 3u + 0] = static_cast<uint8_t>(std::clamp(col.x() * 255.0f, 0.0f, 255.0f));
+                        rgb[id * 3u + 1] = static_cast<uint8_t>(std::clamp(col.y() * 255.0f, 0.0f, 255.0f));
+                        rgb[id * 3u + 2] = static_cast<uint8_t>(std::clamp(col.z() * 255.0f, 0.0f, 255.0f));
+                        has_color[id] = 1;
+                        if (d <= static_cast<float>(0.95 * h)) {
+                            state[id] = kSurface;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Optional 1-voxel dilated pinhole-sealing barrier around kSurface
+    if (options.cutaway_seal_pinholes) {
+        std::vector<size_t> barrier_ids;
+        for (int z = 2; z < nz - 2; ++z) {
+            for (int y = 2; y < ny - 2; ++y) {
+                for (int x = 2; x < nx - 2; ++x) {
+                    if (state[gidx(x, y, z)] != kSurface) continue;
+                    for (int dz = -1; dz <= 1; ++dz) {
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                if (dx == 0 && dy == 0 && dz == 0) continue;
+                                const int nx_i = x + dx;
+                                const int ny_i = y + dy;
+                                const int nz_i = z + dz;
+                                if (nx_i < 2 || nx_i >= nx - 2 ||
+                                    ny_i < 2 || ny_i >= ny - 2 ||
+                                    nz_i < 2 || nz_i >= nz - 2) continue;
+                                const size_t nid = gidx(nx_i, ny_i, nz_i);
+                                if (state[nid] == kUnknown) {
+                                    barrier_ids.push_back(nid);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (size_t id : barrier_ids) {
+            state[id] = kBarrier;
+        }
+    }
+
+    // Pass 2: Camera-ray visibility voting & camera-seeded Exterior BFS
+    struct CamView {
+        Eigen::Matrix3d R_cw;
+        Eigen::Vector3d t_cw;
+        Eigen::Matrix3d R_wc;
+        Eigen::Vector3d cam_pos;
+        Intrinsics K;
+        const float* depth = nullptr;
+    };
+    std::vector<CamView> views;
+    if (keyframes != nullptr && !keyframes->empty()) {
+        const size_t max_kfs = 32;
+        const size_t stride = std::max<size_t>(1, keyframes->size() / max_kfs);
+        views.reserve(max_kfs);
+        for (size_t i = 0; i < keyframes->size(); i += stride) {
+            const auto& kf = (*keyframes)[i];
+            if (kf.metric_depth_m.empty() || kf.depth_intrinsics.width <= 0 || kf.depth_intrinsics.height <= 0) {
+                continue;
+            }
+            CamView cv;
+            const Eigen::Matrix4d T_wc = kf.T_wc.cast<double>();
+            const Eigen::Matrix4d T_cw = T_wc.inverse();
+            cv.R_wc = T_wc.block<3, 3>(0, 0);
+            cv.cam_pos = T_wc.block<3, 1>(0, 3);
+            cv.R_cw = T_cw.block<3, 3>(0, 0);
+            cv.t_cw = T_cw.block<3, 1>(0, 3);
+            cv.K = kf.depth_intrinsics;
+            cv.depth = kf.metric_depth_m.data();
+            views.push_back(cv);
+        }
+    }
+
+    std::vector<uint8_t> occ_votes(total, 0);
+    std::queue<std::tuple<int, int, int>> bfs;
+
+    if (!views.empty()) {
+        const int min_free_votes = (views.size() <= 4) ? 1 : 2;
+        const double clearance = std::max(0.025, 2.0 * h);
+        const double occ_pad = 1.5 * h;
+
+#pragma omp parallel for schedule(static)
+        for (int z = 2; z < nz - 2; ++z) {
+            const double wz = origin.z() + (z + 0.5) * h;
+            for (int y = 2; y < ny - 2; ++y) {
+                const double wy = origin.y() + (y + 0.5) * h;
+                for (int x = 2; x < nx - 2; ++x) {
+                    const size_t id = gidx(x, y, z);
+                    const uint8_t st = state[id];
+                    if (st == kSurface || st == kBarrier) continue;
+                    const Eigen::Vector3d pw(origin.x() + (x + 0.5) * h, wy, wz);
+                    int f_cnt = 0;
+                    int o_cnt = 0;
+                    for (const auto& cam : views) {
+                        const Eigen::Vector3d pc = cam.R_cw * pw + cam.t_cw;
+                        if (pc.z() <= 0.05) continue;
+                        const int u = static_cast<int>(std::round(pc.x() * cam.K.fx / pc.z() + cam.K.cx));
+                        const int v = static_cast<int>(std::round(pc.y() * cam.K.fy / pc.z() + cam.K.cy));
+                        if (u < 0 || u >= cam.K.width || v < 0 || v >= cam.K.height) continue;
+                        const float d = cam.depth[v * cam.K.width + u];
+                        if (d <= 0.05f) continue;
+                        if (pc.z() < static_cast<double>(d) - clearance) {
+                            ++f_cnt;
+                        } else if (pc.z() >= static_cast<double>(d) - occ_pad) {
+                            ++o_cnt;
+                        }
+                    }
+                    occ_votes[id] = static_cast<uint8_t>(std::min(255, o_cnt));
+                    if (f_cnt >= min_free_votes && f_cnt > o_cnt) {
+                        state[id] = kRayFree;
+                    }
+                }
+            }
+        }
+
+        // Seed exterior BFS strictly from camera positions & rays entering cut_box
+        auto try_seed = [&](int x, int y, int z) {
+            if (x < 2 || x >= nx - 2 || y < 2 || y >= ny - 2 || z < 2 || z >= nz - 2) return;
+            const size_t id = gidx(x, y, z);
+            if (state[id] == kRayFree || (state[id] == kUnknown && occ_votes[id] == 0)) {
+                state[id] = kExterior;
+                bfs.emplace(x, y, z);
+            }
+        };
+
+        for (const auto& cam : views) {
+            // 1. Camera origin if inside cut_box
+            const int cx = static_cast<int>(std::floor((cam.cam_pos.x() - origin.x()) / h));
+            const int cy = static_cast<int>(std::floor((cam.cam_pos.y() - origin.y()) / h));
+            const int cz = static_cast<int>(std::floor((cam.cam_pos.z() - origin.z()) / h));
+            try_seed(cx, cy, cz);
+
+            // 2. Slab ray-box entry points for a coarse grid of rays into cut_box
+            const int rx_n = 16;
+            const int ry_n = 12;
+            for (int ry = 0; ry < ry_n; ++ry) {
+                const int v = (ry * (cam.K.height - 1)) / std::max(1, ry_n - 1);
+                for (int rx = 0; rx < rx_n; ++rx) {
+                    const int u = (rx * (cam.K.width - 1)) / std::max(1, rx_n - 1);
+                    const float d = cam.depth[v * cam.K.width + u];
+                    if (d <= 0.05f) continue;
+                    const Eigen::Vector3d dir_c(
+                        (u - cam.K.cx) / cam.K.fx,
+                        (v - cam.K.cy) / cam.K.fy,
+                        1.0);
+                    const double z_scale = 1.0;
+                    const Eigen::Vector3d dir_w = cam.R_wc * (dir_c * z_scale);
+                    double tmin_r = 0.05;
+                    double tmax_r = static_cast<double>(d) - clearance;
+                    if (tmax_r <= tmin_r) continue;
+                    bool hit = true;
+                    for (int a = 0; a < 3; ++a) {
+                        if (std::abs(dir_w[a]) < 1e-9) {
+                            if (cam.cam_pos[a] < cut_min[a] || cam.cam_pos[a] > cut_max[a]) {
+                                hit = false;
+                                break;
+                            }
+                        } else {
+                            double t1 = (cut_min[a] - cam.cam_pos[a]) / dir_w[a];
+                            double t2 = (cut_max[a] - cam.cam_pos[a]) / dir_w[a];
+                            if (t1 > t2) std::swap(t1, t2);
+                            tmin_r = std::max(tmin_r, t1);
+                            tmax_r = std::min(tmax_r, t2);
+                            if (tmin_r > tmax_r) {
+                                hit = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!hit) continue;
+                    const double t_seed = std::min(tmax_r, tmin_r + 1.5 * h);
+                    const Eigen::Vector3d p_seed = cam.cam_pos + t_seed * dir_w;
+                    try_seed(
+                        static_cast<int>(std::floor((p_seed.x() - origin.x()) / h)),
+                        static_cast<int>(std::floor((p_seed.y() - origin.y()) / h)),
+                        static_cast<int>(std::floor((p_seed.z() - origin.z()) / h)));
+                }
+            }
+        }
+    }
+
+    // Fallback when no camera seeds landed inside the box: seed +Y top face & front-normal cells
+    if (bfs.empty()) {
+        for (int z = 2; z < nz - 2; ++z) {
+            for (int x = 2; x < nx - 2; ++x) {
+                const size_t id = gidx(x, ny - 3, z);
+                if (state[id] != kSurface && state[id] != kBarrier) {
+                    state[id] = kExterior;
+                    bfs.emplace(x, ny - 3, z);
+                }
+            }
+        }
+        for (int z = 2; z < nz - 2; ++z) {
+            for (int y = 2; y < ny - 2; ++y) {
+                for (int x = 2; x < nx - 2; ++x) {
+                    const size_t id = gidx(x, y, z);
+                    if (state[id] == kUnknown && has_color[id] && surf_signed[id] > static_cast<float>(0.5 * h)) {
+                        state[id] = kExterior;
+                        bfs.emplace(x, y, z);
+                    }
+                }
+            }
+        }
+    }
+
+    // Run 6-connected BFS strictly inside [2..nx-3] x [2..ny-3] x [2..nz-3]
+    const int dirs6[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    while (!bfs.empty()) {
+        const auto [x, y, z] = bfs.front();
+        bfs.pop();
+        for (const auto& d : dirs6) {
+            const int xi = x + d[0];
+            const int yi = y + d[1];
+            const int zi = z + d[2];
+            if (xi < 2 || xi >= nx - 2 || yi < 2 || yi >= ny - 2 || zi < 2 || zi >= nz - 2) {
+                continue;
+            }
+            const size_t nid = gidx(xi, yi, zi);
+            const uint8_t st = state[nid];
+            if (st == kRayFree || (st == kUnknown && occ_votes[nid] == 0)) {
+                state[nid] = kExterior;
+                bfs.emplace(xi, yi, zi);
+            }
+        }
+    }
+
+    // Relax kBarrier voxels adjacent to kExterior unconditionally to peel off the 1-voxel dilation shell
+    // while keeping 1-voxel pinholes inside kSurface sealed.
+    if (options.cutaway_seal_pinholes) {
+        std::vector<size_t> relax_ids;
+        for (int z = 2; z < nz - 2; ++z) {
+            for (int y = 2; y < ny - 2; ++y) {
+                for (int x = 2; x < nx - 2; ++x) {
+                    const size_t id = gidx(x, y, z);
+                    if (state[id] != kBarrier) continue;
+                    bool adj_ext = false;
+                    for (const auto& d : dirs6) {
+                        if (state[gidx(x + d[0], y + d[1], z + d[2])] == kExterior) {
+                            adj_ext = true;
+                            break;
+                        }
+                    }
+                    if (adj_ext) relax_ids.push_back(id);
+                }
+            }
+        }
+        for (size_t id : relax_ids) {
+            state[id] = kExterior;
+        }
+    }
+
+    // Prune small disconnected solid interior islands inside [2..n-3]^3
+    {
+        std::vector<int32_t> comp_id(total, -1);
+        std::vector<size_t> comp_sizes;
+        std::queue<std::tuple<int, int, int>> cq;
+        int32_t cur_c = 0;
+        for (int z = 2; z < nz - 2; ++z) {
+            for (int y = 2; y < ny - 2; ++y) {
+                for (int x = 2; x < nx - 2; ++x) {
+                    const size_t start_id = gidx(x, y, z);
+                    if (state[start_id] == kExterior || comp_id[start_id] != -1) continue;
+                    comp_id[start_id] = cur_c;
+                    cq.emplace(x, y, z);
+                    size_t cnt = 0;
+                    while (!cq.empty()) {
+                        const auto [cx, cy, cz] = cq.front();
+                        cq.pop();
+                        ++cnt;
+                        for (const auto& d : dirs6) {
+                            const int xi = cx + d[0];
+                            const int yi = cy + d[1];
+                            const int zi = cz + d[2];
+                            if (xi < 2 || xi >= nx - 2 || yi < 2 || yi >= ny - 2 || zi < 2 || zi >= nz - 2) {
+                                continue;
+                            }
+                            const size_t nid = gidx(xi, yi, zi);
+                            if (state[nid] != kExterior && comp_id[nid] == -1) {
+                                comp_id[nid] = cur_c;
+                                cq.emplace(xi, yi, zi);
+                            }
+                        }
+                    }
+                    comp_sizes.push_back(cnt);
+                    ++cur_c;
+                }
+            }
+        }
+        if (comp_sizes.size() > 1) {
+            const size_t max_comp = *std::max_element(comp_sizes.begin(), comp_sizes.end());
+            const size_t min_keep = std::max<size_t>(64, max_comp / 50);
+            for (int z = 2; z < nz - 2; ++z) {
+                for (int y = 2; y < ny - 2; ++y) {
+                    for (int x = 2; x < nx - 2; ++x) {
+                        const size_t id = gidx(x, y, z);
+                        const int32_t cid = comp_id[id];
+                        if (cid >= 0 && comp_sizes[static_cast<size_t>(cid)] < min_keep) {
+                            state[id] = kExterior;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Build continuous scalar field and apply 2 separable Gaussian blur passes strictly inside [2..n-3]^3
+    std::vector<float> phi_grid(total, static_cast<float>(h));
+    for (int z = 2; z < nz - 2; ++z) {
+        for (int y = 2; y < ny - 2; ++y) {
+            for (int x = 2; x < nx - 2; ++x) {
+                const size_t id = gidx(x, y, z);
+                const float mag = has_color[id]
+                    ? std::clamp(surf_dist[id], static_cast<float>(0.05 * h), static_cast<float>(h))
+                    : static_cast<float>(h);
+                phi_grid[id] = (state[id] == kExterior) ? mag : -mag;
+            }
+        }
+    }
+    {
+        std::vector<float> phi_tmp(total, static_cast<float>(h));
+        for (int pass = 0; pass < 2; ++pass) {
+            // X pass
+            for (int z = 2; z < nz - 2; ++z) {
+                for (int y = 2; y < ny - 2; ++y) {
+                    for (int x = 2; x < nx - 2; ++x) {
+                        const size_t id = gidx(x, y, z);
+                        phi_tmp[id] = 0.25f * phi_grid[id - 1] + 0.50f * phi_grid[id] + 0.25f * phi_grid[id + 1];
+                    }
+                }
+            }
+            // Y pass
+            const size_t sy = static_cast<size_t>(nx);
+            for (int z = 2; z < nz - 2; ++z) {
+                for (int y = 2; y < ny - 2; ++y) {
+                    for (int x = 2; x < nx - 2; ++x) {
+                        const size_t id = gidx(x, y, z);
+                        phi_grid[id] = 0.25f * phi_tmp[id - sy] + 0.50f * phi_tmp[id] + 0.25f * phi_tmp[id + sy];
+                    }
+                }
+            }
+            // Z pass
+            const size_t sz = static_cast<size_t>(nx) * static_cast<size_t>(ny);
+            for (int z = 2; z < nz - 2; ++z) {
+                for (int y = 2; y < ny - 2; ++y) {
+                    for (int x = 2; x < nx - 2; ++x) {
+                        const size_t id = gidx(x, y, z);
+                        phi_tmp[id] = 0.25f * phi_grid[id - sz] + 0.50f * phi_grid[id] + 0.25f * phi_grid[id + sz];
+                    }
+                }
+            }
+            phi_grid.swap(phi_tmp);
+            // Keep outer 2-voxel border clamped to +h so flat cutaway faces stay razor-flat
+            for (int z = 0; z < nz; ++z) {
+                for (int y = 0; y < ny; ++y) {
+                    for (int x = 0; x < nx; ++x) {
+                        if (x < 2 || x >= nx - 2 || y < 2 || y >= ny - 2 || z < 2 || z >= nz - 2) {
+                            phi_grid[gidx(x, y, z)] = static_cast<float>(h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 3: Extract solid cutaway block via Kuhn 6-tetrahedra Marching Tetrahedra
+    const Eigen::Vector3d kCutawayGray(0.72, 0.72, 0.72);
+    auto out_mesh = std::make_shared<open3d::geometry::TriangleMesh>();
+    std::vector<bool> locked_verts;
+    std::unordered_map<GridEdgeKey, int, GridEdgeKeyHash> edge_verts;
+
+    auto eval_cell = [&](int x, int y, int z, MtCorner& out) {
+        out.gx = x;
+        out.gy = y;
+        out.gz = z;
+        out.pos = vpos(x, y, z);
+        if (x < 2 || x >= nx - 2 || y < 2 || y >= ny - 2 || z < 2 || z >= nz - 2) {
+            out.phi = static_cast<float>(h);
+            out.color = kCutawayGray;
+            out.has_color = false;
+            out.is_cutaway = true;
+            return;
+        }
+        const size_t id = gidx(x, y, z);
+        out.phi = phi_grid[id];
+        if (has_color[id]) {
+            out.color = Eigen::Vector3d(
+                rgb[id * 3u + 0] / 255.0,
+                rgb[id * 3u + 1] / 255.0,
+                rgb[id * 3u + 2] / 255.0);
+            out.has_color = true;
+            out.is_cutaway = false;
+        } else {
+            out.color = kCutawayGray;
+            out.has_color = false;
+            out.is_cutaway = true;
+        }
+    };
+
+    auto get_or_create_edge_vert = [&](const MtCorner& a, const MtCorner& b, Eigen::Vector3d& out_pos) -> int {
+        const GridEdgeKey ek = MakeCanonicalGridEdgeKey(a.gx, a.gy, a.gz, b.gx, b.gy, b.gz);
+        auto it = edge_verts.find(ek);
+        if (it != edge_verts.end()) {
+            out_pos = out_mesh->vertices_[static_cast<size_t>(it->second)];
+            return it->second;
+        }
+        const float denom = b.phi - a.phi;
+        const double mu = (std::abs(denom) > 1e-8f)
+                              ? std::clamp(static_cast<double>(-a.phi / denom), 1e-3, 1.0 - 1e-3)
+                              : 0.5;
+        out_pos = a.pos + mu * (b.pos - a.pos);
+        const bool on_box_face =
+            (a.gx < 2 || a.gx >= nx - 2 || b.gx < 2 || b.gx >= nx - 2 ||
+             a.gy < 2 || a.gy >= ny - 2 || b.gy < 2 || b.gy >= ny - 2 ||
+             a.gz < 2 || a.gz >= nz - 2 || b.gz < 2 || b.gz >= nz - 2);
+        const bool use_gray = on_box_face || (!a.has_color && !b.has_color);
+        Eigen::Vector3d col = kCutawayGray;
+        if (!use_gray) {
+            if (a.has_color && b.has_color) col = a.color + mu * (b.color - a.color);
+            else if (a.has_color) col = a.color;
+            else if (b.has_color) col = b.color;
+        }
+        const int idx = static_cast<int>(out_mesh->vertices_.size());
+        out_mesh->vertices_.push_back(out_pos);
+        out_mesh->vertex_colors_.emplace_back(
+            std::clamp(col.x(), 0.0, 1.0),
+            std::clamp(col.y(), 0.0, 1.0),
+            std::clamp(col.z(), 0.0, 1.0));
+        locked_verts.push_back(on_box_face);
+        edge_verts.emplace(ek, idx);
+        return idx;
+    };
+
+    for (int z = 1; z < nz - 2; ++z) {
+        for (int y = 1; y < ny - 2; ++y) {
+            for (int x = 1; x < nx - 2; ++x) {
+                MtCorner corners[8];
+                bool has_in = false;
+                bool has_out = false;
+                for (int c = 0; c < 8; ++c) {
+                    eval_cell(
+                        x + kCubeCornerOffsets[c][0],
+                        y + kCubeCornerOffsets[c][1],
+                        z + kCubeCornerOffsets[c][2],
+                        corners[c]);
+                    if (corners[c].phi < 0.0f) has_in = true;
+                    else has_out = true;
+                }
+                if (!has_in || !has_out) continue;
+                EmitKuhnCube(corners, get_or_create_edge_vert, out_mesh->triangles_);
+            }
+        }
+    }
+
+    if (out_mesh->vertices_.empty() || out_mesh->triangles_.empty()) {
+        LOGW("ReconstructCutawaySolid: empty mesh");
+        return raw_mesh;
+    }
+
+    ApplyMaskedTaubinSmoothing(*out_mesh, locked_verts, 5, 0.5, -0.53);
+    out_mesh->RemoveDuplicatedVertices();
+    out_mesh->RemoveDegenerateTriangles();
+    out_mesh->RemoveUnreferencedVertices();
+    RepairNonManifoldEdges(*out_mesh);
+    if (InspectMeshTopology(*out_mesh).boundary_edge_count > 0) {
+        FillMeshHoles(*out_mesh, 100000, /*force_watertight=*/true, /*fairing_iterations=*/1);
+        RepairNonManifoldEdges(*out_mesh);
+    }
+    if (max_triangles > 0 && out_mesh->triangles_.size() > max_triangles) {
+        out_mesh = out_mesh->SimplifyQuadricDecimation(static_cast<int>(max_triangles));
+    }
+    EnsureOutwardWinding(*out_mesh);
+    out_mesh->ComputeVertexNormals(true);
+
+    LOGI("ReconstructCutawaySolid done in %.1fms: grid=%dx%dx%d h=%.4fm views=%zu -> (%zu verts, %zu tris)",
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count(),
+         nx, ny, nz, h, views.size(), out_mesh->vertices_.size(), out_mesh->triangles_.size());
+    return out_mesh;
+}
+
+bool SaveCameraVisibilitySidecar(
+    const std::string& path,
+    const std::vector<MetricKeyframe>& keyframes,
+    bool roi_enabled,
+    const Eigen::AlignedBox3f& roi_box) {
+    if (path.empty() || keyframes.empty()) {
+        return false;
+    }
+    std::ofstream ofs(path, std::ios::binary);
+    if (!ofs.is_open()) {
+        return false;
+    }
+
+    const size_t max_kfs = 32;
+    const size_t stride = std::max<size_t>(1, keyframes.size() / max_kfs);
+    std::vector<const MetricKeyframe*> selected;
+    selected.reserve(max_kfs);
+    for (size_t i = 0; i < keyframes.size() && selected.size() < max_kfs; i += stride) {
+        const auto& kf = keyframes[i];
+        if (!kf.metric_depth_m.empty() && kf.depth_intrinsics.width > 0 && kf.depth_intrinsics.height > 0) {
+            selected.push_back(&kf);
+        }
+    }
+    if (selected.empty()) {
+        return false;
+    }
+
+    const char magic[4] = {'P', 'S', 'C', 'M'};
+    const uint32_t version = 1;
+    const uint32_t roi_flag = (roi_enabled && !roi_box.isEmpty()) ? 1u : 0u;
+    const Eigen::Vector3f rmin = roi_flag ? roi_box.min() : Eigen::Vector3f::Zero();
+    const Eigen::Vector3f rmax = roi_flag ? roi_box.max() : Eigen::Vector3f::Zero();
+    const uint32_t num_kfs = static_cast<uint32_t>(selected.size());
+
+    ofs.write(magic, 4);
+    ofs.write(reinterpret_cast<const char*>(&version), sizeof(version));
+    ofs.write(reinterpret_cast<const char*>(&roi_flag), sizeof(roi_flag));
+    ofs.write(reinterpret_cast<const char*>(rmin.data()), 3 * sizeof(float));
+    ofs.write(reinterpret_cast<const char*>(rmax.data()), 3 * sizeof(float));
+    ofs.write(reinterpret_cast<const char*>(&num_kfs), sizeof(num_kfs));
+
+    for (const MetricKeyframe* kf : selected) {
+        const int src_w = kf->depth_intrinsics.width;
+        const int src_h = kf->depth_intrinsics.height;
+        const int max_dim = std::max(src_w, src_h);
+        const float scale = (max_dim > 96) ? (96.0f / static_cast<float>(max_dim)) : 1.0f;
+        const int dst_w = std::max(1, static_cast<int>(std::lround(src_w * scale)));
+        const int dst_h = std::max(1, static_cast<int>(std::lround(src_h * scale)));
+        const Intrinsics dst_K = kf->depth_intrinsics.ScaleTo(dst_w, dst_h);
+
+        ofs.write(reinterpret_cast<const char*>(kf->T_wc.data()), 16 * sizeof(float));
+        const float k_arr[4] = {dst_K.fx, dst_K.fy, dst_K.cx, dst_K.cy};
+        ofs.write(reinterpret_cast<const char*>(k_arr), 4 * sizeof(float));
+        const int32_t wh[2] = {dst_w, dst_h};
+        ofs.write(reinterpret_cast<const char*>(wh), 2 * sizeof(int32_t));
+
+        std::vector<uint16_t> depth_mm(static_cast<size_t>(dst_w) * dst_h, 0);
+        for (int dy = 0; dy < dst_h; ++dy) {
+            const int sy = std::min(src_h - 1, (dy * src_h) / dst_h);
+            for (int dx = 0; dx < dst_w; ++dx) {
+                const int sx = std::min(src_w - 1, (dx * src_w) / dst_w);
+                const float d = kf->metric_depth_m[static_cast<size_t>(sy * src_w + sx)];
+                if (std::isfinite(d) && d > 0.05f && d < 65.0f) {
+                    depth_mm[static_cast<size_t>(dy * dst_w + dx)] =
+                        static_cast<uint16_t>(std::lround(d * 1000.0f));
+                }
+            }
+        }
+        ofs.write(reinterpret_cast<const char*>(depth_mm.data()),
+                  static_cast<std::streamsize>(depth_mm.size() * sizeof(uint16_t)));
+    }
+    return ofs.good();
+}
+
+bool LoadCameraVisibilitySidecar(
+    const std::string& path,
+    std::vector<MetricKeyframe>& out_keyframes,
+    bool& out_roi_enabled,
+    Eigen::AlignedBox3f& out_roi_box) {
+    out_keyframes.clear();
+    out_roi_enabled = false;
+    out_roi_box.setEmpty();
+    if (path.empty()) return false;
+
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) return false;
+
+    char magic[4] = {};
+    uint32_t version = 0, roi_flag = 0, num_kfs = 0;
+    float rmin[3] = {}, rmax[3] = {};
+    ifs.read(magic, 4);
+    ifs.read(reinterpret_cast<char*>(&version), sizeof(version));
+    ifs.read(reinterpret_cast<char*>(&roi_flag), sizeof(roi_flag));
+    ifs.read(reinterpret_cast<char*>(rmin), 3 * sizeof(float));
+    ifs.read(reinterpret_cast<char*>(rmax), 3 * sizeof(float));
+    ifs.read(reinterpret_cast<char*>(&num_kfs), sizeof(num_kfs));
+    if (!ifs.good() || magic[0] != 'P' || magic[1] != 'S' || magic[2] != 'C' || magic[3] != 'M' ||
+        version != 1 || num_kfs == 0 || num_kfs > 256u) {
+        return false;
+    }
+
+    out_roi_enabled = (roi_flag != 0u);
+    if (out_roi_enabled) {
+        out_roi_box = Eigen::AlignedBox3f(
+            Eigen::Vector3f(rmin[0], rmin[1], rmin[2]),
+            Eigen::Vector3f(rmax[0], rmax[1], rmax[2]));
+    }
+
+    out_keyframes.reserve(num_kfs);
+    for (uint32_t i = 0; i < num_kfs; ++i) {
+        MetricKeyframe kf;
+        kf.frame_id = i;
+        float k_arr[4] = {};
+        int32_t wh[2] = {};
+        ifs.read(reinterpret_cast<char*>(kf.T_wc.data()), 16 * sizeof(float));
+        ifs.read(reinterpret_cast<char*>(k_arr), 4 * sizeof(float));
+        ifs.read(reinterpret_cast<char*>(wh), 2 * sizeof(int32_t));
+        if (!ifs.good() || wh[0] <= 0 || wh[1] <= 0 || wh[0] > 2048 || wh[1] > 2048) {
+            out_keyframes.clear();
+            return false;
+        }
+        kf.depth_intrinsics = {k_arr[0], k_arr[1], k_arr[2], k_arr[3], wh[0], wh[1]};
+        const size_t n_px = static_cast<size_t>(wh[0]) * static_cast<size_t>(wh[1]);
+        std::vector<uint16_t> depth_mm(n_px);
+        ifs.read(reinterpret_cast<char*>(depth_mm.data()),
+                 static_cast<std::streamsize>(n_px * sizeof(uint16_t)));
+        if (!ifs.good()) {
+            out_keyframes.clear();
+            return false;
+        }
+        kf.metric_depth_m.resize(n_px);
+        for (size_t p = 0; p < n_px; ++p) {
+            kf.metric_depth_m[p] = (depth_mm[p] > 0) ? (static_cast<float>(depth_mm[p]) * 0.001f) : 0.0f;
+        }
+        out_keyframes.push_back(std::move(kf));
+    }
+    return true;
+}
+
 bool SaveRawMeshBinary(
     const std::string& path,
     const open3d::geometry::TriangleMesh& mesh) {

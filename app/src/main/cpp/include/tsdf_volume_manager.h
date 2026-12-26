@@ -245,7 +245,9 @@ public:
         const TsdfPostProcessConfig& config,
         const std::vector<MetricKeyframe>* keyframes = nullptr,
         const open3d::geometry::TriangleMesh* cached_envelope = nullptr,
-        std::shared_ptr<open3d::geometry::TriangleMesh>* out_built_envelope = nullptr);
+        std::shared_ptr<open3d::geometry::TriangleMesh>* out_built_envelope = nullptr,
+        bool roi_enabled = false,
+        const Eigen::AlignedBox3f* roi_box = nullptr);
 
     static void ApplyBiLaplacianSmoothing(
         open3d::geometry::TriangleMesh& mesh,

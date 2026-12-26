@@ -284,6 +284,10 @@ int main(int argc, char** argv) {
     int hole_fairing_iters = 5;
     std::string poisson_boundary = "neumann";
     int auto_remove_tabletop = 1;
+    float shell_thickness_mm = 12.0f;
+    float shell_closing_mm = 6.0f;
+    float cutaway_padding_mm = 20.0f;
+    int cutaway_seal_pinholes = 1;
     std::string raw_mesh_path;
     int ba_enabled = 1;
     int covis_local_ba = 0;
@@ -344,6 +348,10 @@ int main(int argc, char** argv) {
         else if (arg == "--hole-fairing-iters") hole_fairing_iters = std::stoi(next_val());
         else if (arg == "--poisson-boundary") poisson_boundary = next_val();
         else if (arg == "--auto-remove-tabletop") auto_remove_tabletop = std::stoi(next_val());
+        else if (arg == "--shell-thickness-mm") shell_thickness_mm = std::stof(next_val());
+        else if (arg == "--shell-closing-mm") shell_closing_mm = std::stof(next_val());
+        else if (arg == "--cutaway-padding-mm") cutaway_padding_mm = std::stof(next_val());
+        else if (arg == "--cutaway-seal-pinholes") cutaway_seal_pinholes = std::stoi(next_val());
         else if (arg == "--raw-mesh") raw_mesh_path = next_val();
         else if (arg == "--ba-enabled") ba_enabled = std::stoi(next_val());
         else if (arg == "--covis-local-ba") covis_local_ba = std::stoi(next_val());
@@ -434,6 +442,10 @@ int main(int argc, char** argv) {
             pp_cfg.export_options.mode = MeshExportMode::kScreenedPoisson;
         } else if (export_mode_str == "tabletop_solid") {
             pp_cfg.export_options.mode = MeshExportMode::kTabletopSolid;
+        } else if (export_mode_str == "solidified_shell") {
+            pp_cfg.export_options.mode = MeshExportMode::kSolidifiedShell;
+        } else if (export_mode_str == "cutaway_solid") {
+            pp_cfg.export_options.mode = MeshExportMode::kCutawaySolid;
         } else {
             pp_cfg.export_options.mode = MeshExportMode::kStandardTsdf;
         }
@@ -448,11 +460,24 @@ int main(int argc, char** argv) {
         pp_cfg.export_options.hole_fairing_iterations = hole_fairing_iters;
         pp_cfg.export_options.poisson_dirichlet_boundary = (poisson_boundary == "dirichlet");
         pp_cfg.export_options.auto_remove_tabletop = (auto_remove_tabletop != 0);
+        pp_cfg.export_options.shell_thickness_mm = shell_thickness_mm;
+        pp_cfg.export_options.shell_closing_radius_mm = shell_closing_mm;
+        pp_cfg.export_options.cutaway_padding_mm = cutaway_padding_mm;
+        pp_cfg.export_options.cutaway_seal_pinholes = (cutaway_seal_pinholes != 0);
 
         const auto t0 = std::chrono::steady_clock::now();
         auto cached_env = LoadRawMeshBinary(raw_mesh_path + ".env");
+        std::vector<MetricKeyframe> sidecar_kfs;
+        bool sidecar_roi_enabled = false;
+        Eigen::AlignedBox3f sidecar_roi_box;
+        LoadCameraVisibilitySidecar(
+            raw_mesh_path + ".cam", sidecar_kfs, sidecar_roi_enabled, sidecar_roi_box);
         auto out_mesh = TsdfVolumeManager::PostProcessMesh(
-            std::move(raw_mesh), pp_cfg, nullptr, cached_env.get(), nullptr);
+            std::move(raw_mesh), pp_cfg,
+            sidecar_kfs.empty() ? nullptr : &sidecar_kfs,
+            cached_env.get(), nullptr,
+            sidecar_roi_enabled,
+            sidecar_roi_enabled ? &sidecar_roi_box : nullptr);
         const auto t1 = std::chrono::steady_clock::now();
         const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
@@ -713,6 +738,10 @@ int main(int argc, char** argv) {
         pp_cfg.export_options.mode = MeshExportMode::kScreenedPoisson;
     } else if (export_mode_str == "tabletop_solid") {
         pp_cfg.export_options.mode = MeshExportMode::kTabletopSolid;
+    } else if (export_mode_str == "solidified_shell") {
+        pp_cfg.export_options.mode = MeshExportMode::kSolidifiedShell;
+    } else if (export_mode_str == "cutaway_solid") {
+        pp_cfg.export_options.mode = MeshExportMode::kCutawaySolid;
     } else {
         pp_cfg.export_options.mode = MeshExportMode::kStandardTsdf;
     }
@@ -727,6 +756,10 @@ int main(int argc, char** argv) {
     pp_cfg.export_options.hole_fairing_iterations = hole_fairing_iters;
     pp_cfg.export_options.poisson_dirichlet_boundary = (poisson_boundary == "dirichlet");
     pp_cfg.export_options.auto_remove_tabletop = (auto_remove_tabletop != 0);
+    pp_cfg.export_options.shell_thickness_mm = shell_thickness_mm;
+    pp_cfg.export_options.shell_closing_radius_mm = shell_closing_mm;
+    pp_cfg.export_options.cutaway_padding_mm = cutaway_padding_mm;
+    pp_cfg.export_options.cutaway_seal_pinholes = (cutaway_seal_pinholes != 0);
     tsdf.SetPostProcessConfig(pp_cfg);
     tsdf.SetRoiBoundingBox(roi_box);
     tsdf.SetRoiClippingEnabled(roi_clipping != 0);

@@ -19,12 +19,18 @@ namespace pocketscan {
  * - kScreenedPoisson: In-memory Screened Poisson surface reconstruction (+ optional flat base cut).
  * - kTabletopSolid: 5-stage 3D-print solid pipeline (tabletop RANSAC removal, visibility-envelope
  *   Screened Poisson, flat base cut & cap, and manifold-safe decimation).
+ * - kSolidifiedShell: Sparse narrow-band UDF morphological close + shell offset (thickened closed
+ *   shell for arbitrary open/partial room & desk scans).
+ * - kCutawaySolid: Camera-flooded TSDF/visibility occupancy closed to the padded scan/ROI box
+ *   (solid architectural cutaway diorama with flat neutral-gray cutaway walls).
  */
 enum class MeshExportMode : int {
     kStandardTsdf = 0,
     kPlaneCutCapFill = 1,
     kScreenedPoisson = 2,
-    kTabletopSolid = 3
+    kTabletopSolid = 3,
+    kSolidifiedShell = 4,
+    kCutawaySolid = 5
 };
 
 /**
@@ -43,6 +49,10 @@ struct MeshExportOptions {
     bool poisson_flat_base_cut = true;
     bool poisson_dirichlet_boundary = false;
     bool auto_remove_tabletop = true;
+    float shell_thickness_mm = 12.0f;
+    float shell_closing_radius_mm = 6.0f;
+    float cutaway_padding_mm = 20.0f;
+    bool cutaway_seal_pinholes = true;
 };
 
 /**
@@ -175,6 +185,48 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
     const std::vector<MetricKeyframe>* keyframes = nullptr,
     const open3d::geometry::TriangleMesh* cached_envelope = nullptr,
     std::shared_ptr<open3d::geometry::TriangleMesh>* out_built_envelope = nullptr);
+
+/**
+ * Runs Volumetric UDF Shell Solidification + Morphological Closing on a sparse
+ * 8^3 block-hashed grid and extracts a closed manifold shell via Kuhn 6-tet
+ * Marching Tetrahedra.
+ */
+std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
+    std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh,
+    const MeshExportOptions& options,
+    size_t max_triangles);
+
+/**
+ * Runs Camera-Flooded TSDF + ROI Box Closure on a padded scan/ROI grid and
+ * extracts a solid architectural cutaway block via Kuhn 6-tet Marching Tetrahedra.
+ * Observed interior faces preserve scanned RGB; flat cutaway walls use neutral gray.
+ */
+std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
+    std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh,
+    const MeshExportOptions& options,
+    size_t max_triangles,
+    const std::vector<MetricKeyframe>* keyframes = nullptr,
+    bool roi_enabled = false,
+    const Eigen::AlignedBox3f* roi_box = nullptr);
+
+/**
+ * Saves a compact subsampled camera visibility & ROI sidecar ("PSCM" v1) for
+ * reproducing Cutaway Solid reconstruction in the 3D Viewer without re-scanning.
+ */
+bool SaveCameraVisibilitySidecar(
+    const std::string& path,
+    const std::vector<MetricKeyframe>& keyframes,
+    bool roi_enabled,
+    const Eigen::AlignedBox3f& roi_box);
+
+/**
+ * Loads a camera visibility & ROI sidecar previously saved by SaveCameraVisibilitySidecar().
+ */
+bool LoadCameraVisibilitySidecar(
+    const std::string& path,
+    std::vector<MetricKeyframe>& out_keyframes,
+    bool& out_roi_enabled,
+    Eigen::AlignedBox3f& out_roi_box);
 
 /**
  * Serializes a TriangleMesh to a compact binary cache file ("PSMS" v1) for

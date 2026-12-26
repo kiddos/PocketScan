@@ -446,7 +446,11 @@ class NativeReconstructionEngine {
                     options.poissonQuality.depth,
                     options.poissonFlatBaseCut,
                     options.extractionMethod.ordinal,
-                    options.autoRemoveTabletop
+                    options.autoRemoveTabletop,
+                    options.shellThicknessMm,
+                    options.shellClosingRadiusMm,
+                    options.cutawayPaddingMm,
+                    options.cutawaySealPinholes
                 )
             }
         }
@@ -562,7 +566,11 @@ class NativeReconstructionEngine {
         poissonDepth: Int,
         poissonFlatBaseCut: Boolean,
         extractionMethod: Int,
-        autoRemoveTabletop: Boolean
+        autoRemoveTabletop: Boolean,
+        shellThicknessMm: Float,
+        shellClosingRadiusMm: Float,
+        cutawayPaddingMm: Float,
+        cutawaySealPinholes: Boolean
     )
     external fun nativeReprocessMesh(
         rawMeshPath: String,
@@ -575,7 +583,11 @@ class NativeReconstructionEngine {
         forceWatertight: Boolean,
         poissonDepth: Int,
         poissonFlatBaseCut: Boolean,
-        autoRemoveTabletop: Boolean
+        autoRemoveTabletop: Boolean,
+        shellThicknessMm: Float,
+        shellClosingRadiusMm: Float,
+        cutawayPaddingMm: Float,
+        cutawaySealPinholes: Boolean
     ): MeshExportSummary
 
     companion object {
@@ -601,7 +613,11 @@ class NativeReconstructionEngine {
                 forceWatertight = options.forceWatertight,
                 poissonDepth = options.poissonQuality.depth,
                 poissonFlatBaseCut = options.poissonFlatBaseCut,
-                autoRemoveTabletop = options.autoRemoveTabletop
+                autoRemoveTabletop = options.autoRemoveTabletop,
+                shellThicknessMm = options.shellThicknessMm,
+                shellClosingRadiusMm = options.shellClosingRadiusMm,
+                cutawayPaddingMm = options.cutawayPaddingMm,
+                cutawaySealPinholes = options.cutawaySealPinholes
             )
         }
     }
