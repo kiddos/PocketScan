@@ -12,6 +12,7 @@ class MeshExportOptionsTest {
         assertEquals(0, MeshExportMode.STANDARD_TSDF.ordinal)
         assertEquals(1, MeshExportMode.PLANE_CUT_CAP_FILL.ordinal)
         assertEquals(2, MeshExportMode.SCREENED_POISSON.ordinal)
+        assertEquals(3, MeshExportMode.TABLETOP_SOLID.ordinal)
 
         assertEquals(8, PoissonQualityPreset.FAST.depth)
         assertEquals(9, PoissonQualityPreset.BALANCED.depth)
@@ -34,6 +35,7 @@ class MeshExportOptionsTest {
         assertEquals(PoissonQualityPreset.BALANCED, defaults.poissonQuality)
         assertTrue(defaults.poissonFlatBaseCut)
         assertEquals(MeshExtractionMethod.SURFACE_NETS, defaults.extractionMethod)
+        assertTrue(defaults.autoRemoveTabletop)
     }
 
     @Test

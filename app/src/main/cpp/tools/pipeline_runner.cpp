@@ -283,6 +283,7 @@ int main(int argc, char** argv) {
     float poisson_scale = 1.10f;
     int hole_fairing_iters = 5;
     std::string poisson_boundary = "neumann";
+    int auto_remove_tabletop = 1;
     std::string raw_mesh_path;
     int ba_enabled = 1;
     int covis_local_ba = 0;
@@ -342,6 +343,7 @@ int main(int argc, char** argv) {
         else if (arg == "--poisson-scale") poisson_scale = std::stof(next_val());
         else if (arg == "--hole-fairing-iters") hole_fairing_iters = std::stoi(next_val());
         else if (arg == "--poisson-boundary") poisson_boundary = next_val();
+        else if (arg == "--auto-remove-tabletop") auto_remove_tabletop = std::stoi(next_val());
         else if (arg == "--raw-mesh") raw_mesh_path = next_val();
         else if (arg == "--ba-enabled") ba_enabled = std::stoi(next_val());
         else if (arg == "--covis-local-ba") covis_local_ba = std::stoi(next_val());
@@ -430,6 +432,8 @@ int main(int argc, char** argv) {
             pp_cfg.export_options.mode = MeshExportMode::kPlaneCutCapFill;
         } else if (export_mode_str == "poisson") {
             pp_cfg.export_options.mode = MeshExportMode::kScreenedPoisson;
+        } else if (export_mode_str == "tabletop_solid") {
+            pp_cfg.export_options.mode = MeshExportMode::kTabletopSolid;
         } else {
             pp_cfg.export_options.mode = MeshExportMode::kStandardTsdf;
         }
@@ -443,9 +447,12 @@ int main(int argc, char** argv) {
         pp_cfg.export_options.poisson_scale = poisson_scale;
         pp_cfg.export_options.hole_fairing_iterations = hole_fairing_iters;
         pp_cfg.export_options.poisson_dirichlet_boundary = (poisson_boundary == "dirichlet");
+        pp_cfg.export_options.auto_remove_tabletop = (auto_remove_tabletop != 0);
 
         const auto t0 = std::chrono::steady_clock::now();
-        auto out_mesh = TsdfVolumeManager::PostProcessMesh(std::move(raw_mesh), pp_cfg);
+        auto cached_env = LoadRawMeshBinary(raw_mesh_path + ".env");
+        auto out_mesh = TsdfVolumeManager::PostProcessMesh(
+            std::move(raw_mesh), pp_cfg, nullptr, cached_env.get(), nullptr);
         const auto t1 = std::chrono::steady_clock::now();
         const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
@@ -704,6 +711,8 @@ int main(int argc, char** argv) {
         pp_cfg.export_options.mode = MeshExportMode::kPlaneCutCapFill;
     } else if (export_mode_str == "poisson") {
         pp_cfg.export_options.mode = MeshExportMode::kScreenedPoisson;
+    } else if (export_mode_str == "tabletop_solid") {
+        pp_cfg.export_options.mode = MeshExportMode::kTabletopSolid;
     } else {
         pp_cfg.export_options.mode = MeshExportMode::kStandardTsdf;
     }
@@ -717,6 +726,7 @@ int main(int argc, char** argv) {
     pp_cfg.export_options.poisson_scale = poisson_scale;
     pp_cfg.export_options.hole_fairing_iterations = hole_fairing_iters;
     pp_cfg.export_options.poisson_dirichlet_boundary = (poisson_boundary == "dirichlet");
+    pp_cfg.export_options.auto_remove_tabletop = (auto_remove_tabletop != 0);
     tsdf.SetPostProcessConfig(pp_cfg);
     tsdf.SetRoiBoundingBox(roi_box);
     tsdf.SetRoiClippingEnabled(roi_clipping != 0);
@@ -1040,12 +1050,22 @@ int main(int argc, char** argv) {
 
     const std::string glb_path = (fs::path(out_dir) / "model.glb").string();
     const std::string obj_path = (fs::path(out_dir) / "model.obj").string();
-    const MeshExportResult exp_res = tsdf.ExtractAndExportMesh(glb_path, obj_path);
+    const std::string raw_psms_path = (fs::path(out_dir) / "raw_mesh.psms").string();
+    const auto t_exp0 = std::chrono::steady_clock::now();
+    const MeshExportResult exp_res = tsdf.ExtractAndExportMesh(
+        glb_path,
+        obj_path,
+        TsdfVolumeManager::kDefaultMaxMeshTriangles,
+        raw_psms_path,
+        pipeline.GetCachedMetricKeyframes().empty() ? nullptr : &pipeline.GetCachedMetricKeyframes());
+    const double exp_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_exp0).count();
     std::cout << "Post-processed export: success=" << exp_res.success
               << " verts=" << exp_res.vertex_count
               << " tris=" << exp_res.triangle_count
               << " watertight=" << exp_res.is_watertight
               << " boundary_edges=" << exp_res.boundary_edge_count
+              << " time_ms=" << std::fixed << std::setprecision(1) << exp_ms
               << " err=\"" << exp_res.error_message << "\"\n";
 
     return exp_res.success ? 0 : 2;

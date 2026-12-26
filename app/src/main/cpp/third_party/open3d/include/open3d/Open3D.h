@@ -201,7 +201,8 @@ bool WriteTriangleMesh(
     bool write_vertex_normals = true,
     bool write_vertex_colors = true,
     bool write_triangle_uvs = true,
-    bool print_progress = false);
+    bool print_progress = false,
+    bool double_sided = true);
 
 } // namespace io
 

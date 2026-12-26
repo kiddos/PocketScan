@@ -168,7 +168,8 @@ def main() -> int:
     parser.add_argument("--sift-ransac", type=int, default=0, help="Enable SIFT RANSAC in ICP (0 or 1).")
     parser.add_argument("--max-fit-rel-err", type=float, default=0.0, help="Max weighted median relative depth error for fit-quality gate (0 disables).")
     parser.add_argument("--extractor", default="surface_nets", choices=["surface_nets", "marching_cubes"], help="TSDF mesh extraction algorithm.")
-    parser.add_argument("--export-mode", default="standard", choices=["standard", "plane_cut", "poisson"], help="Mesh export reconstruction mode.")
+    parser.add_argument("--export-mode", default="standard", choices=["standard", "plane_cut", "poisson", "tabletop_solid"], help="Mesh export reconstruction mode.")
+    parser.add_argument("--auto-remove-tabletop", type=int, default=1, choices=[0, 1], help="Auto-detect and remove tabletop plane in tabletop_solid mode (0 or 1).")
     parser.add_argument("--plane-cut-ratio", type=float, default=0.01, help="Horizontal plane cut height ratio.")
     parser.add_argument("--max-hole-edges", type=int, default=500, help="Max boundary edges for hole filling.")
     parser.add_argument("--force-watertight", type=int, default=0, choices=[0, 1], help="Force watertight hole filling (0 or 1).")
@@ -237,6 +238,7 @@ def main() -> int:
                     "--max-fit-rel-err", str(args.max_fit_rel_err),
                     "--extractor", args.extractor,
                     "--export-mode", args.export_mode,
+                    "--auto-remove-tabletop", str(args.auto_remove_tabletop),
                     "--plane-cut-ratio", str(args.plane_cut_ratio),
                     "--max-hole-edges", str(args.max_hole_edges),
                     "--force-watertight", str(args.force_watertight),

@@ -640,6 +640,7 @@ class ModelViewerFragment : Fragment() {
 
         binding.viewerProgressOverlay.visibility = View.VISIBLE
         binding.tvViewerProgressStatus.text = when (options.mode) {
+            MeshExportMode.TABLETOP_SOLID -> "Building Tabletop Solid Mesh..."
             MeshExportMode.SCREENED_POISSON -> "Rebuilding Screened Poisson Mesh..."
             MeshExportMode.PLANE_CUT_CAP_FILL -> "Cutting Base & Filling Holes..."
             MeshExportMode.STANDARD_TSDF -> "Rebuilding Standard TSDF Mesh..."

@@ -700,6 +700,7 @@ class ArScanFragment : Fragment() {
 
         binding.progressOverlay.visibility = View.VISIBLE
         binding.tvProgressStatus.text = when (exportOptions.mode) {
+            MeshExportMode.TABLETOP_SOLID -> "Building Tabletop Solid Mesh..."
             MeshExportMode.SCREENED_POISSON -> "Reconstructing Screened Poisson Mesh..."
             MeshExportMode.PLANE_CUT_CAP_FILL -> "Cutting Base & Filling Holes..."
             MeshExportMode.STANDARD_TSDF -> "Stopping Capture & Reconstructing 3D Mesh..."

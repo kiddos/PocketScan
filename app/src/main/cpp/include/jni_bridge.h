@@ -460,7 +460,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOpti
     jboolean force_watertight,
     jint poisson_depth,
     jboolean poisson_flat_base_cut,
-    jint extraction_method);
+    jint extraction_method,
+    jboolean auto_remove_tabletop);
 
 JNIEXPORT jobject JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMeshWithCache(
@@ -484,7 +485,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     jint max_hole_edges,
     jboolean force_watertight,
     jint poisson_depth,
-    jboolean poisson_flat_base_cut);
+    jboolean poisson_flat_base_cut,
+    jboolean auto_remove_tabletop);
 
 JNIEXPORT jstring JNICALL
 Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(

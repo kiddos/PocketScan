@@ -681,7 +681,10 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMesh(
     std::shared_ptr<open3d::geometry::TriangleMesh> mesh,
-    const TsdfPostProcessConfig& config) {
+    const TsdfPostProcessConfig& config,
+    const std::vector<MetricKeyframe>* keyframes,
+    const open3d::geometry::TriangleMesh* cached_envelope,
+    std::shared_ptr<open3d::geometry::TriangleMesh>* out_built_envelope) {
     if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
         return mesh;
     }
@@ -764,6 +767,21 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
         }
         return m;
     };
+
+    if (export_opts.mode == MeshExportMode::kTabletopSolid) {
+        mesh = ReconstructTabletopSolid(
+            std::move(mesh),
+            export_opts,
+            config.max_mesh_triangles,
+            keyframes,
+            cached_envelope,
+            out_built_envelope);
+        LOGI("PostProcessMesh done (TabletopSolid) in %.1fms: (%zu verts, %zu tris)",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
+             mesh ? mesh->vertices_.size() : 0u,
+             mesh ? mesh->triangles_.size() : 0u);
+        return mesh;
+    }
 
     if (export_opts.mode == MeshExportMode::kScreenedPoisson) {
         double input_y_min = std::numeric_limits<double>::max();
@@ -1253,6 +1271,8 @@ MeshExportResult WritePostProcessedMeshFiles(
         }
     };
 
+    const MeshWatertightStats topo = InspectMeshTopology(*mesh);
+
     bool glb_ok = true;
     if (!output_glb_path.empty()) {
         ensure_parent_dir(output_glb_path);
@@ -1262,7 +1282,10 @@ MeshExportResult WritePostProcessedMeshFiles(
             /*write_ascii=*/false,
             /*compressed=*/false,
             /*write_vertex_normals=*/true,
-            /*write_vertex_colors=*/true);
+            /*write_vertex_colors=*/true,
+            /*write_triangle_uvs=*/true,
+            /*print_progress=*/false,
+            /*double_sided=*/!topo.is_watertight);
     }
 
     bool obj_ok = true;
@@ -1276,8 +1299,6 @@ MeshExportResult WritePostProcessedMeshFiles(
             /*write_vertex_normals=*/true,
             /*write_vertex_colors=*/true);
     }
-
-    const MeshWatertightStats topo = InspectMeshTopology(*mesh);
 
     if (!glb_ok || !obj_ok) {
         return {
@@ -1305,7 +1326,8 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
     const std::string& output_glb_path,
     const std::string& output_obj_path,
     size_t max_triangles,
-    const std::string& raw_mesh_cache_path) {
+    const std::string& raw_mesh_cache_path,
+    const std::vector<MetricKeyframe>* keyframes) {
     std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh;
     TsdfPostProcessConfig cfg;
     const auto t_extract_start = std::chrono::steady_clock::now();
@@ -1325,6 +1347,7 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
     }
     LOGI("ExtractTriangleMesh: raw_verts=%zu, raw_tris=%zu, %.1fms",
          raw_mesh->vertices_.size(), raw_mesh->triangles_.size(), extract_ms);
+    std::shared_ptr<open3d::geometry::TriangleMesh> raw_copy_for_env;
     if (!raw_mesh_cache_path.empty()) {
         const std::filesystem::path p(raw_mesh_cache_path);
         if (p.has_parent_path()) {
@@ -1332,9 +1355,34 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
             std::filesystem::create_directories(p.parent_path(), ec);
         }
         SaveRawMeshBinary(raw_mesh_cache_path, *raw_mesh);
+        if (cfg.export_options.mode != MeshExportMode::kTabletopSolid &&
+            keyframes != nullptr && !keyframes->empty()) {
+            raw_copy_for_env = std::make_shared<open3d::geometry::TriangleMesh>(*raw_mesh);
+        }
     }
     cfg.max_mesh_triangles = max_triangles;
-    auto mesh = PostProcessMesh(std::move(raw_mesh), cfg);
+    std::shared_ptr<open3d::geometry::TriangleMesh> built_env;
+    auto mesh = PostProcessMesh(std::move(raw_mesh), cfg, keyframes, nullptr, &built_env);
+    if (!raw_mesh_cache_path.empty()) {
+        if (!built_env && raw_copy_for_env && keyframes != nullptr && !keyframes->empty()) {
+            raw_copy_for_env->RemoveDuplicatedVertices();
+            raw_copy_for_env->RemoveDegenerateTriangles();
+            raw_copy_for_env->RemoveUnreferencedVertices();
+            raw_copy_for_env->ComputeVertexNormals(true);
+            SupportPlaneResult plane;
+            if (cfg.export_options.auto_remove_tabletop) {
+                plane = DetectHorizontalSupportPlane(*raw_copy_for_env);
+                if (plane.found) {
+                    RemoveSupportPlaneAndKeepObjects(*raw_copy_for_env, plane);
+                }
+            }
+            built_env = BuildVisibilityEnvelopeMesh(
+                *raw_copy_for_env, *keyframes, plane.found ? &plane : nullptr, /*max_grid_dim=*/48);
+        }
+        if (built_env && !built_env->vertices_.empty() && !built_env->triangles_.empty()) {
+            SaveRawMeshBinary(raw_mesh_cache_path + ".env", *built_env);
+        }
+    }
     const auto t_write_start = std::chrono::steady_clock::now();
     const MeshExportResult res = WritePostProcessedMeshFiles(mesh, output_glb_path, output_obj_path);
     const double write_ms =
@@ -1353,7 +1401,8 @@ MeshExportResult TsdfVolumeManager::ReprocessRawMeshAndExport(
     if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
         return {false, 0, 0, "Cached raw mesh not found or invalid", false, 0};
     }
-    auto mesh = PostProcessMesh(std::move(raw_mesh), config);
+    auto cached_env = LoadRawMeshBinary(raw_mesh_path + ".env");
+    auto mesh = PostProcessMesh(std::move(raw_mesh), config, nullptr, cached_env.get(), nullptr);
     return WritePostProcessedMeshFiles(mesh, output_glb_path, output_obj_path);
 }
 

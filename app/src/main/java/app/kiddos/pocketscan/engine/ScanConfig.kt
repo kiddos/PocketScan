@@ -167,6 +167,10 @@ enum class MeshExportMode(val displayName: String, val subtitle: String) {
     SCREENED_POISSON(
         displayName = "Screened Poisson Surface",
         subtitle = "3D-print ready: smooth watertight implicit reconstruction"
+    ),
+    TABLETOP_SOLID(
+        displayName = "Tabletop Solid (3D Print)",
+        subtitle = "Auto-removes table, visibility-constrained watertight solid with flat base"
     );
 
     companion object {
@@ -209,7 +213,8 @@ data class MeshExportOptions(
     val forceWatertight: Boolean = false,
     val poissonQuality: PoissonQualityPreset = PoissonQualityPreset.BALANCED,
     val poissonFlatBaseCut: Boolean = true,
-    val extractionMethod: MeshExtractionMethod = MeshExtractionMethod.SURFACE_NETS
+    val extractionMethod: MeshExtractionMethod = MeshExtractionMethod.SURFACE_NETS,
+    val autoRemoveTabletop: Boolean = true
 )
 
 /**

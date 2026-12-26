@@ -242,7 +242,10 @@ public:
 
     static std::shared_ptr<open3d::geometry::TriangleMesh> PostProcessMesh(
         std::shared_ptr<open3d::geometry::TriangleMesh> mesh,
-        const TsdfPostProcessConfig& config);
+        const TsdfPostProcessConfig& config,
+        const std::vector<MetricKeyframe>* keyframes = nullptr,
+        const open3d::geometry::TriangleMesh* cached_envelope = nullptr,
+        std::shared_ptr<open3d::geometry::TriangleMesh>* out_built_envelope = nullptr);
 
     static void ApplyBiLaplacianSmoothing(
         open3d::geometry::TriangleMesh& mesh,
@@ -277,7 +280,8 @@ public:
         const std::string& output_glb_path,
         const std::string& output_obj_path,
         size_t max_triangles = kDefaultMaxMeshTriangles,
-        const std::string& raw_mesh_cache_path = "");
+        const std::string& raw_mesh_cache_path = "",
+        const std::vector<MetricKeyframe>* keyframes = nullptr);
 
     /**
      * Re-runs post-processing and export on a previously cached raw mesh binary

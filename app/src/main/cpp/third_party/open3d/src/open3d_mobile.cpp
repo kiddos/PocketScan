@@ -425,6 +425,94 @@ std::shared_ptr<TriangleMesh> TriangleMesh::SimplifyQuadricDecimation(
             continue;
         }
 
+        // Topological link-condition check to preserve 2-manifoldness & watertightness
+        auto satisfies_link_condition = [&]() -> bool {
+            std::vector<int> nu, nv, opp;
+            nu.reserve(16);
+            nv.reserve(16);
+            opp.reserve(4);
+
+            auto collect_ring_and_boundary = [&](int center, std::vector<int>& ring, bool& is_bnd) {
+                std::vector<int> edge_nbrs;
+                edge_nbrs.reserve(16);
+                for (size_t ti : vert_tris[center]) {
+                    if (!tri_alive[ti]) continue;
+                    const auto& t = out->triangles_[ti];
+                    for (int k = 0; k < 3; ++k) {
+                        if (t[k] != center && vert_alive[t[k]]) {
+                            ring.push_back(t[k]);
+                            edge_nbrs.push_back(t[k]);
+                        }
+                    }
+                }
+                std::sort(edge_nbrs.begin(), edge_nbrs.end());
+                is_bnd = false;
+                for (size_t i = 0; i < edge_nbrs.size();) {
+                    size_t j = i + 1;
+                    while (j < edge_nbrs.size() && edge_nbrs[j] == edge_nbrs[i]) ++j;
+                    if ((j - i) == 1) {
+                        is_bnd = true;
+                        break;
+                    }
+                    i = j;
+                }
+                std::sort(ring.begin(), ring.end());
+                ring.erase(std::unique(ring.begin(), ring.end()), ring.end());
+            };
+
+            bool bnd_u = false;
+            bool bnd_v = false;
+            collect_ring_and_boundary(u, nu, bnd_u);
+            collect_ring_and_boundary(v, nv, bnd_v);
+
+            for (size_t ti : vert_tris[u]) {
+                if (!tri_alive[ti]) continue;
+                const auto& t = out->triangles_[ti];
+                const bool has_u = (t.x() == u || t.y() == u || t.z() == u);
+                const bool has_v = (t.x() == v || t.y() == v || t.z() == v);
+                if (!has_u || !has_v) continue;
+                for (int k = 0; k < 3; ++k) {
+                    if (t[k] != u && t[k] != v) {
+                        opp.push_back(t[k]);
+                    }
+                }
+            }
+
+            if (opp.empty() || opp.size() > 2) {
+                return false;
+            }
+            if (opp.size() == 2 && opp[0] == opp[1]) {
+                return false;
+            }
+            if (opp.size() == 2 && bnd_u && bnd_v) {
+                // Interior edge connecting two boundary vertices would pinch the manifold
+                return false;
+            }
+
+            // Intersection N(u) \cap N(v) must equal Opp(u, v)
+            std::sort(opp.begin(), opp.end());
+            size_t iu = 0, iv = 0;
+            while (iu < nu.size() && iv < nv.size()) {
+                if (nu[iu] < nv[iv]) {
+                    ++iu;
+                } else if (nv[iv] < nu[iu]) {
+                    ++iv;
+                } else {
+                    const int w = nu[iu];
+                    if (w != u && w != v &&
+                        !std::binary_search(opp.begin(), opp.end(), w)) {
+                        return false;
+                    }
+                    ++iu;
+                    ++iv;
+                }
+            }
+            return true;
+        };
+        if (!satisfies_link_condition()) {
+            continue;
+        }
+
         // Collapse v into u
         out->vertices_[u] = cand.opt_pos;
         if (has_colors) {
@@ -483,9 +571,6 @@ std::shared_ptr<TriangleMesh> TriangleMesh::SimplifyQuadricDecimation(
                 surviving.push_back(t);
             }
         }
-    }
-    if (static_cast<int>(surviving.size()) > target_number_of_triangles) {
-        surviving.resize(static_cast<size_t>(target_number_of_triangles));
     }
     out->triangles_ = std::move(surviving);
     out->RemoveUnreferencedVertices();
@@ -1586,7 +1671,8 @@ bool WriteTriangleMesh(
     bool write_vertex_normals,
     bool write_vertex_colors,
     bool /*write_triangle_uvs*/,
-    bool /*print_progress*/) {
+    bool /*print_progress*/,
+    bool double_sided) {
     if (mesh.vertices_.empty() || mesh.triangles_.empty()) return false;
 
     if (filename.size() >= 4 && filename.substr(filename.size() - 4) == ".obj") {
@@ -1731,11 +1817,12 @@ bool WriteTriangleMesh(
         ",{\"bufferView\":" + std::to_string(indices_accessor_idx) +
         ",\"componentType\":5125,\"count\":" + std::to_string(n_tris * 3) + ",\"type\":\"SCALAR\"}";
 
+    const std::string double_sided_str = double_sided ? "true" : "false";
     std::string json =
         "{\"asset\":{\"version\":\"2.0\",\"generator\":\"PocketScan\"},"
         "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
         "\"nodes\":[{\"mesh\":0}],"
-        "\"materials\":[{\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":[1.0,1.0,1.0,1.0],\"metallicFactor\":0.0,\"roughnessFactor\":0.85}}],"
+        "\"materials\":[{\"doubleSided\":" + double_sided_str + ",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1.0,1.0,1.0,1.0],\"metallicFactor\":0.0,\"roughnessFactor\":0.85}}],"
         "\"meshes\":[{\"primitives\":[{\"attributes\":{" + attrs_json + "},\"indices\":" + std::to_string(indices_accessor_idx) + ",\"material\":0}]}],"
         "\"buffers\":[{\"byteLength\":" + std::to_string(bin_bytes) + "}],"
         "\"bufferViews\":[" + views_json + "],"

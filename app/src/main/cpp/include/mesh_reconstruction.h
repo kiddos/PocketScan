@@ -7,6 +7,8 @@
 #include <memory>
 #include <string>
 
+#include "keyframe_packet.h"
+
 namespace pocketscan {
 
 /**
@@ -15,11 +17,14 @@ namespace pocketscan {
  * - kStandardTsdf: Default open-surface TSDF smoothing + decimation.
  * - kPlaneCutCapFill: Horizontal base plane cut, flat base cap, and hole filling.
  * - kScreenedPoisson: In-memory Screened Poisson surface reconstruction (+ optional flat base cut).
+ * - kTabletopSolid: 5-stage 3D-print solid pipeline (tabletop RANSAC removal, visibility-envelope
+ *   Screened Poisson, flat base cut & cap, and manifold-safe decimation).
  */
 enum class MeshExportMode : int {
     kStandardTsdf = 0,
     kPlaneCutCapFill = 1,
-    kScreenedPoisson = 2
+    kScreenedPoisson = 2,
+    kTabletopSolid = 3
 };
 
 /**
@@ -37,6 +42,19 @@ struct MeshExportOptions {
     float poisson_scale = 1.10f;
     bool poisson_flat_base_cut = true;
     bool poisson_dirichlet_boundary = false;
+    bool auto_remove_tabletop = true;
+};
+
+/**
+ * Result of gravity-aligned horizontal support-plane (tabletop) detection.
+ * Plane equation: normal.dot(p) + d == 0, with normal.y() > 0.
+ */
+struct SupportPlaneResult {
+    bool found = false;
+    Eigen::Vector3d normal = Eigen::Vector3d::UnitY();
+    double d = 0.0;
+    size_t inlier_count = 0;
+    double inlier_ratio = 0.0;
 };
 
 /**
@@ -94,13 +112,69 @@ size_t FillMeshHoles(
     int fairing_iterations = 5);
 
 /**
+ * Detects the dominant horizontal support plane (tabletop) in the lower half
+ * of a gravity-aligned (+Y up) mesh using seeded RANSAC + SVD refinement.
+ */
+SupportPlaneResult DetectHorizontalSupportPlane(
+    const open3d::geometry::TriangleMesh& mesh,
+    double max_tilt_deg = 15.0,
+    double inlier_dist_m = 0.010);
+
+/**
+ * Removes triangles lying on or below the fitted support plane and prunes
+ * flat leftover scraps, keeping all significant 3D object clusters above it.
+ * Returns the number of triangles removed.
+ */
+size_t RemoveSupportPlaneAndKeepObjects(
+    open3d::geometry::TriangleMesh& mesh,
+    const SupportPlaneResult& plane,
+    double plane_margin_m = 0.008);
+
+/**
+ * Orients mesh vertex normals consistently toward observing keyframe cameras.
+ * Returns the number of normals flipped.
+ */
+size_t OrientNormalsTowardCameras(
+    open3d::geometry::TriangleMesh& mesh,
+    const std::vector<MetricKeyframe>& keyframes);
+
+/**
+ * Builds a coarse, closed, outward-oriented visibility envelope mesh around
+ * `object_mesh` using camera free-space ray checks from `keyframes` and
+ * optional below-table clamping from `support_plane`.
+ */
+std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
+    const open3d::geometry::TriangleMesh& object_mesh,
+    const std::vector<MetricKeyframe>& keyframes,
+    const SupportPlaneResult* support_plane = nullptr,
+    int max_grid_dim = 64);
+
+/**
  * Runs Kazhdan Screened Poisson Surface Reconstruction in-memory from the input
- * mesh's oriented vertices and colors. Returns nullptr if input has too few valid
+ * mesh's oriented vertices and colors, optionally constrained by an outward-oriented
+ * visibility `envelope_mesh`. Returns nullptr if input has too few valid
  * oriented points or reconstruction fails.
  */
 std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructScreenedPoisson(
     const open3d::geometry::TriangleMesh& input_mesh,
-    const MeshExportOptions& options);
+    const MeshExportOptions& options,
+    const open3d::geometry::TriangleMesh* envelope_mesh = nullptr);
+
+/**
+ * Runs the 5-stage Tabletop Solid (3D Print) pipeline:
+ *   1. Gravity-aligned horizontal tabletop plane detection & removal.
+ *   2. Coarse free-space visibility envelope & camera-consistent normal orientation.
+ *   3. Visibility-constrained Screened Poisson reconstruction.
+ *   4. Precision flat-base plane cut & cap on the fitted tabletop plane.
+ *   5. Debris cleanup, hole filling, manifold-safe quadric decimation & outward winding.
+ */
+std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
+    std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh,
+    const MeshExportOptions& options,
+    size_t max_triangles,
+    const std::vector<MetricKeyframe>* keyframes = nullptr,
+    const open3d::geometry::TriangleMesh* cached_envelope = nullptr,
+    std::shared_ptr<open3d::geometry::TriangleMesh>* out_built_envelope = nullptr);
 
 /**
  * Serializes a TriangleMesh to a compact binary cache file ("PSMS" v1) for

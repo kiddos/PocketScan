@@ -723,8 +723,18 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
         }
     }
 
+    std::vector<MetricKeyframe> keyframes_snapshot;
+    {
+        std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
+        keyframes_snapshot = integrated_keyframes_;
+    }
+
     const MeshExportResult res = tsdf_manager_.ExtractAndExportMesh(
-        output_glb_path, output_obj_path, max_triangles, raw_mesh_cache_path);
+        output_glb_path,
+        output_obj_path,
+        max_triangles,
+        raw_mesh_cache_path,
+        keyframes_snapshot.empty() ? nullptr : &keyframes_snapshot);
 
     MeshExportSummary summary;
     summary.success = res.success;

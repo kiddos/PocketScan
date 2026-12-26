@@ -445,7 +445,8 @@ class NativeReconstructionEngine {
                     options.forceWatertight,
                     options.poissonQuality.depth,
                     options.poissonFlatBaseCut,
-                    options.extractionMethod.ordinal
+                    options.extractionMethod.ordinal,
+                    options.autoRemoveTabletop
                 )
             }
         }
@@ -560,7 +561,8 @@ class NativeReconstructionEngine {
         forceWatertight: Boolean,
         poissonDepth: Int,
         poissonFlatBaseCut: Boolean,
-        extractionMethod: Int
+        extractionMethod: Int,
+        autoRemoveTabletop: Boolean
     )
     external fun nativeReprocessMesh(
         rawMeshPath: String,
@@ -572,7 +574,8 @@ class NativeReconstructionEngine {
         maxHoleEdges: Int,
         forceWatertight: Boolean,
         poissonDepth: Int,
-        poissonFlatBaseCut: Boolean
+        poissonFlatBaseCut: Boolean,
+        autoRemoveTabletop: Boolean
     ): MeshExportSummary
 
     companion object {
@@ -597,7 +600,8 @@ class NativeReconstructionEngine {
                 maxHoleEdges = options.maxHoleBoundaryEdges,
                 forceWatertight = options.forceWatertight,
                 poissonDepth = options.poissonQuality.depth,
-                poissonFlatBaseCut = options.poissonFlatBaseCut
+                poissonFlatBaseCut = options.poissonFlatBaseCut,
+                autoRemoveTabletop = options.autoRemoveTabletop
             )
         }
     }

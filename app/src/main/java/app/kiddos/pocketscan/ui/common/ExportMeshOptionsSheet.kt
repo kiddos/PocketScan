@@ -64,6 +64,7 @@ object ExportMeshOptionsSheet {
             MeshExportMode.STANDARD_TSDF -> sheet.rgExportMode.check(R.id.rbModeStandard)
             MeshExportMode.PLANE_CUT_CAP_FILL -> sheet.rgExportMode.check(R.id.rbModePlaneCut)
             MeshExportMode.SCREENED_POISSON -> sheet.rgExportMode.check(R.id.rbModePoisson)
+            MeshExportMode.TABLETOP_SOLID -> sheet.rgExportMode.check(R.id.rbModeTabletopSolid)
         }
 
         val initialCutPct = (initialOptions.planeCutHeightRatio * 100f).roundToInt().coerceIn(0, 40)
@@ -77,10 +78,12 @@ object ExportMeshOptionsSheet {
         sheet.seekMaxHoleEdges.isEnabled = !initialOptions.forceWatertight
 
         sheet.switchPoissonFlatBase.isChecked = initialOptions.poissonFlatBaseCut
+        sheet.switchAutoRemoveTabletop.isChecked = initialOptions.autoRemoveTabletop
 
         fun selectedMode(): MeshExportMode = when (sheet.rgExportMode.checkedRadioButtonId) {
             R.id.rbModePlaneCut -> MeshExportMode.PLANE_CUT_CAP_FILL
             R.id.rbModePoisson -> MeshExportMode.SCREENED_POISSON
+            R.id.rbModeTabletopSolid -> MeshExportMode.TABLETOP_SOLID
             else -> MeshExportMode.STANDARD_TSDF
         }
 
@@ -88,10 +91,14 @@ object ExportMeshOptionsSheet {
             val mode = selectedMode()
             val showPlaneCut = (mode == MeshExportMode.PLANE_CUT_CAP_FILL)
             val showPoisson = (mode == MeshExportMode.SCREENED_POISSON)
-            val showCutHeight = showPlaneCut || (showPoisson && sheet.switchPoissonFlatBase.isChecked)
+            val showTabletop = (mode == MeshExportMode.TABLETOP_SOLID)
+            val showCutHeight = showPlaneCut || showTabletop || (showPoisson && sheet.switchPoissonFlatBase.isChecked)
 
             sheet.layoutPlaneCutOptions.visibility = if (showPlaneCut) View.VISIBLE else View.GONE
-            sheet.layoutPoissonOptions.visibility = if (showPoisson) View.VISIBLE else View.GONE
+            sheet.layoutPoissonOptions.visibility = if (showPoisson || showTabletop) View.VISIBLE else View.GONE
+            sheet.switchPoissonFlatBase.visibility = if (showPoisson) View.VISIBLE else View.GONE
+            sheet.switchAutoRemoveTabletop.visibility = if (showTabletop) View.VISIBLE else View.GONE
+            sheet.tvCutHeightLabel.text = if (showTabletop) "Base Trim Height" else "Base Cut Height"
             sheet.layoutCutHeightSection.visibility = if (showCutHeight) View.VISIBLE else View.GONE
         }
 
@@ -133,7 +140,8 @@ object ExportMeshOptionsSheet {
                     MeshExtractionMethod.fromOrdinal(sheet.spinnerExtractionMethod.selectedItemPosition)
                 } else {
                     initialOptions.extractionMethod
-                }
+                },
+                autoRemoveTabletop = sheet.switchAutoRemoveTabletop.isChecked
             )
             dialog.dismiss()
             onConfirm(opts)

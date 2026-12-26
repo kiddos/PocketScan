@@ -289,5 +289,197 @@ TEST(MeshReconstructionTest, RawMeshBinaryRoundTripAndReprocess) {
     fs::remove_all(tmp_dir, ec);
 }
 
+TEST(MeshReconstructionTest, SimplifyQuadricDecimationPreservesWatertightManifold) {
+    auto sphere = MakeUvSphereMesh(20, 32, 0.5, /*open_bottom_ring=*/false);
+    ASSERT_TRUE(InspectMeshTopology(*sphere).is_watertight);
+    const size_t target_tris = sphere->triangles_.size() / 2;
+
+    auto decimated = sphere->SimplifyQuadricDecimation(static_cast<int>(target_tris));
+    ASSERT_NE(decimated, nullptr);
+    const MeshWatertightStats stats = InspectMeshTopology(*decimated);
+    EXPECT_TRUE(stats.is_manifold) << "non_manifold=" << stats.non_manifold_edge_count;
+    EXPECT_TRUE(stats.is_watertight) << "boundary=" << stats.boundary_edge_count;
+    EXPECT_EQ(stats.boundary_edge_count, 0u);
+    EXPECT_EQ(stats.non_manifold_edge_count, 0u);
+    EXPECT_LT(decimated->triangles_.size(), sphere->triangles_.size());
+}
+
+TEST(MeshReconstructionTest, TabletopPlaneDetectionAndRemoval) {
+    // Build a synthetic tabletop scene: slightly tilted (3 deg) horizontal table at y ~ 0
+    // plus an open-bottom dome and an open-bottom box resting on it.
+    auto scene = std::make_shared<open3d::geometry::TriangleMesh>();
+    const double tilt = 3.0 * 3.14159265358979323846 / 180.0;
+    const Eigen::Matrix3d R_tilt =
+        Eigen::AngleAxisd(tilt, Eigen::Vector3d::UnitX()).toRotationMatrix();
+
+    // 20x20 grid table spanning [-0.6, 0.6]^2
+    const int grid_n = 21;
+    for (int iz = 0; iz < grid_n; ++iz) {
+        for (int ix = 0; ix < grid_n; ++ix) {
+            const double x = -0.6 + 1.2 * static_cast<double>(ix) / (grid_n - 1);
+            const double z = -0.6 + 1.2 * static_cast<double>(iz) / (grid_n - 1);
+            scene->vertices_.push_back(R_tilt * Eigen::Vector3d(x, 0.0, z));
+            scene->vertex_colors_.emplace_back(0.6, 0.5, 0.4);
+        }
+    }
+    for (int iz = 0; iz < grid_n - 1; ++iz) {
+        for (int ix = 0; ix < grid_n - 1; ++ix) {
+            const int a = iz * grid_n + ix;
+            const int b = a + 1;
+            const int c = (iz + 1) * grid_n + ix + 1;
+            const int d = (iz + 1) * grid_n + ix;
+            scene->triangles_.emplace_back(a, c, b);
+            scene->triangles_.emplace_back(a, d, c);
+        }
+    }
+
+    auto append_mesh = [&](const open3d::geometry::TriangleMesh& src, const Eigen::Vector3d& offset) {
+        const int base = static_cast<int>(scene->vertices_.size());
+        for (size_t i = 0; i < src.vertices_.size(); ++i) {
+            scene->vertices_.push_back(R_tilt * (src.vertices_[i] + offset));
+            scene->vertex_colors_.push_back(
+                i < src.vertex_colors_.size() ? src.vertex_colors_[i] : Eigen::Vector3d(0.5, 0.5, 0.5));
+        }
+        for (const auto& t : src.triangles_) {
+            scene->triangles_.emplace_back(base + t.x(), base + t.y(), base + t.z());
+        }
+    };
+
+    auto dome = MakeUvSphereMesh(14, 24, 0.14, /*open_bottom_ring=*/true);
+    append_mesh(*dome, Eigen::Vector3d(-0.22, 0.12, 0.0));
+
+    auto dome2 = MakeUvSphereMesh(12, 16, 0.11, /*open_bottom_ring=*/true);
+    append_mesh(*dome2, Eigen::Vector3d(0.22, 0.10, -0.08));
+    scene->ComputeVertexNormals(true);
+
+    const SupportPlaneResult plane = DetectHorizontalSupportPlane(*scene);
+    ASSERT_TRUE(plane.found);
+    const Eigen::Vector3d expected_n = R_tilt * Eigen::Vector3d::UnitY();
+    const double angle_err_deg =
+        std::acos(std::clamp(plane.normal.dot(expected_n), -1.0, 1.0)) * 180.0 / 3.14159265358979323846;
+    EXPECT_LT(angle_err_deg, 1.5);
+    EXPECT_NEAR(plane.d, 0.0, 0.004);
+
+    const size_t removed = RemoveSupportPlaneAndKeepObjects(*scene, plane);
+    EXPECT_GT(removed, 100u);
+    auto [cids, ccounts, careas] = scene->ClusterConnectedTriangles();
+    EXPECT_EQ(ccounts.size(), 2u);
+}
+
+TEST(MeshReconstructionTest, TabletopSolidEndToEndAndEnvelopeSidecar) {
+    namespace fs = std::filesystem;
+    const fs::path tmp_dir = fs::temp_directory_path() / "pocketscan_tabletop_solid_test";
+    fs::create_directories(tmp_dir);
+    const fs::path raw_path = tmp_dir / "raw_mesh.psms";
+    const fs::path env_path = tmp_dir / "raw_mesh.psms.env";
+    const fs::path glb_path = tmp_dir / "model.glb";
+    const fs::path obj_path = tmp_dir / "model.obj";
+
+    // Build a synthetic table + open-bottom dome resting on y = 0
+    auto scene = std::make_shared<open3d::geometry::TriangleMesh>();
+    const int grid_n = 17;
+    for (int iz = 0; iz < grid_n; ++iz) {
+        for (int ix = 0; ix < grid_n; ++ix) {
+            const double x = -0.5 + 1.0 * static_cast<double>(ix) / (grid_n - 1);
+            const double z = -0.5 + 1.0 * static_cast<double>(iz) / (grid_n - 1);
+            scene->vertices_.emplace_back(x, 0.0, z);
+            scene->vertex_colors_.emplace_back(0.5, 0.4, 0.3);
+        }
+    }
+    for (int iz = 0; iz < grid_n - 1; ++iz) {
+        for (int ix = 0; ix < grid_n - 1; ++ix) {
+            const int a = iz * grid_n + ix;
+            const int b = a + 1;
+            const int c = (iz + 1) * grid_n + ix + 1;
+            const int d = (iz + 1) * grid_n + ix;
+            scene->triangles_.emplace_back(a, c, b);
+            scene->triangles_.emplace_back(a, d, c);
+        }
+    }
+
+    auto dome = MakeUvSphereMesh(18, 28, 0.18, /*open_bottom_ring=*/true);
+    const int base = static_cast<int>(scene->vertices_.size());
+    for (size_t i = 0; i < dome->vertices_.size(); ++i) {
+        scene->vertices_.push_back(dome->vertices_[i] + Eigen::Vector3d(0.0, 0.16, 0.0));
+        scene->vertex_colors_.push_back(dome->vertex_colors_[i]);
+    }
+    for (const auto& t : dome->triangles_) {
+        scene->triangles_.emplace_back(base + t.x(), base + t.y(), base + t.z());
+    }
+    scene->ComputeVertexNormals(true);
+
+    // Synthesize 4 overhead/side camera keyframes looking at (0, 0.12, 0)
+    std::vector<MetricKeyframe> keyframes;
+    const int kw = 160, kh = 120;
+    const Intrinsics K{140.0f, 140.0f, 80.0f, 60.0f, kw, kh};
+    const Eigen::Vector3d target(0.0, 0.12, 0.0);
+    for (int k = 0; k < 4; ++k) {
+        const double ang = k * (3.14159265358979323846 * 0.5);
+        const Eigen::Vector3d cam_pos(0.65 * std::cos(ang), 0.45, 0.65 * std::sin(ang));
+        const Eigen::Vector3d fwd = (target - cam_pos).normalized();
+        const Eigen::Vector3d right = fwd.cross(Eigen::Vector3d::UnitY()).normalized();
+        const Eigen::Vector3d down = fwd.cross(right).normalized();
+
+        MetricKeyframe kf;
+        kf.frame_id = static_cast<uint64_t>(k);
+        kf.T_wc = Eigen::Matrix4f::Identity();
+        kf.T_wc.block<3, 1>(0, 0) = right.cast<float>();
+        kf.T_wc.block<3, 1>(0, 1) = down.cast<float>();
+        kf.T_wc.block<3, 1>(0, 2) = fwd.cast<float>();
+        kf.T_wc.block<3, 1>(0, 3) = cam_pos.cast<float>();
+        kf.depth_intrinsics = K;
+        kf.metric_depth_m.assign(static_cast<size_t>(kw) * kh, 0.70f);
+        keyframes.push_back(std::move(kf));
+    }
+
+    ASSERT_TRUE(SaveRawMeshBinary(raw_path.string(), *scene));
+
+    MeshExportOptions opts;
+    opts.mode = MeshExportMode::kTabletopSolid;
+    opts.poisson_depth = 7;
+    opts.plane_cut_height_ratio = 0.01f;
+    opts.auto_remove_tabletop = true;
+
+    std::shared_ptr<open3d::geometry::TriangleMesh> built_env;
+    auto recon = ReconstructTabletopSolid(
+        std::make_shared<open3d::geometry::TriangleMesh>(*scene),
+        opts,
+        /*max_triangles=*/20000,
+        &keyframes,
+        nullptr,
+        &built_env);
+    ASSERT_NE(recon, nullptr);
+    ASSERT_NE(built_env, nullptr);
+
+    const MeshWatertightStats stats = InspectMeshTopology(*recon);
+    EXPECT_TRUE(stats.is_manifold) << "non_manifold=" << stats.non_manifold_edge_count;
+    EXPECT_TRUE(stats.is_watertight) << "boundary=" << stats.boundary_edge_count;
+    EXPECT_EQ(stats.boundary_edge_count, 0u);
+    EXPECT_EQ(stats.non_manifold_edge_count, 0u);
+    EXPECT_GT(stats.signed_volume, 0.005);
+
+    double y_min = 1e9;
+    for (const auto& v : recon->vertices_) {
+        y_min = std::min(y_min, v.y());
+    }
+    EXPECT_GT(y_min, -0.003);  // No under-table ballooning
+
+    // Save sidecar .env and verify ReprocessRawMeshAndExport loads it and succeeds
+    ASSERT_TRUE(SaveRawMeshBinary(env_path.string(), *built_env));
+    TsdfPostProcessConfig pp_cfg;
+    pp_cfg.export_options = opts;
+    pp_cfg.max_mesh_triangles = 20000;
+    const MeshExportResult rep_res = TsdfVolumeManager::ReprocessRawMeshAndExport(
+        raw_path.string(), glb_path.string(), obj_path.string(), pp_cfg);
+    EXPECT_TRUE(rep_res.success);
+    EXPECT_TRUE(rep_res.is_watertight);
+    EXPECT_EQ(rep_res.boundary_edge_count, 0);
+    EXPECT_TRUE(fs::exists(glb_path));
+    EXPECT_TRUE(fs::exists(obj_path));
+
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+}
+
 }  // namespace
 }  // namespace pocketscan
