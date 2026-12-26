@@ -167,6 +167,7 @@ def main() -> int:
     parser.add_argument("--icp-sift-weight", type=float, default=3.0, help="SIFT reprojection weight in ICP (0 disables SIFT).")
     parser.add_argument("--sift-ransac", type=int, default=0, help="Enable SIFT RANSAC in ICP (0 or 1).")
     parser.add_argument("--max-fit-rel-err", type=float, default=0.0, help="Max weighted median relative depth error for fit-quality gate (0 disables).")
+    parser.add_argument("--extractor", default="surface_nets", choices=["surface_nets", "marching_cubes"], help="TSDF mesh extraction algorithm.")
     parser.add_argument("--export-mode", default="standard", choices=["standard", "plane_cut", "poisson"], help="Mesh export reconstruction mode.")
     parser.add_argument("--plane-cut-ratio", type=float, default=0.01, help="Horizontal plane cut height ratio.")
     parser.add_argument("--max-hole-edges", type=int, default=500, help="Max boundary edges for hole filling.")
@@ -234,6 +235,7 @@ def main() -> int:
                     "--icp-sift-weight", str(args.icp_sift_weight),
                     "--sift-ransac", str(args.sift_ransac),
                     "--max-fit-rel-err", str(args.max_fit_rel_err),
+                    "--extractor", args.extractor,
                     "--export-mode", args.export_mode,
                     "--plane-cut-ratio", str(args.plane_cut_ratio),
                     "--max-hole-edges", str(args.max_hole_edges),

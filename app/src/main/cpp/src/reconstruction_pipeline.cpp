@@ -514,6 +514,16 @@ MeshExportOptions ReconstructionPipeline::GetExportOptions() const {
     return tsdf_manager_.GetPostProcessConfig().export_options;
 }
 
+void ReconstructionPipeline::SetMeshExtractionMethod(
+    open3d::pipelines::integration::MeshExtractionMethod method) {
+    tsdf_manager_.SetExtractionMethod(method);
+}
+
+open3d::pipelines::integration::MeshExtractionMethod
+ReconstructionPipeline::GetMeshExtractionMethod() const {
+    return tsdf_manager_.GetExtractionMethod();
+}
+
 ScanProgress ReconstructionPipeline::OnDrawFrame(uint32_t camera_texture_id) {
     bool captured = arcore_tracker_.UpdateAndCaptureKeyframe(
         camera_texture_id,
@@ -892,7 +902,8 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
         }
     }
 
-    auto mesh = tsdf_manager_.ExtractTriangleMesh();
+    auto mesh = tsdf_manager_.ExtractTriangleMesh(
+        open3d::pipelines::integration::MeshExtractionMethod::SurfaceNets);
     if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
         return;
     }

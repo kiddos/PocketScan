@@ -192,13 +192,24 @@ enum class PoissonQualityPreset(val displayName: String, val depth: Int) {
     }
 }
 
+enum class MeshExtractionMethod(val displayName: String) {
+    SURFACE_NETS("Surface Nets (Fast, Smooth)"),
+    MARCHING_CUBES("Marching Cubes (Clean Manifold)");
+
+    companion object {
+        fun fromOrdinal(index: Int): MeshExtractionMethod =
+            entries.getOrElse(index) { SURFACE_NETS }
+    }
+}
+
 data class MeshExportOptions(
     val mode: MeshExportMode = MeshExportMode.STANDARD_TSDF,
     val planeCutHeightRatio: Float = 0.01f,
     val maxHoleBoundaryEdges: Int = 500,
     val forceWatertight: Boolean = false,
     val poissonQuality: PoissonQualityPreset = PoissonQualityPreset.BALANCED,
-    val poissonFlatBaseCut: Boolean = true
+    val poissonFlatBaseCut: Boolean = true,
+    val extractionMethod: MeshExtractionMethod = MeshExtractionMethod.SURFACE_NETS
 )
 
 /**

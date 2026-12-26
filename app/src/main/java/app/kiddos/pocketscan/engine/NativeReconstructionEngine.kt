@@ -444,7 +444,8 @@ class NativeReconstructionEngine {
                     options.maxHoleBoundaryEdges,
                     options.forceWatertight,
                     options.poissonQuality.depth,
-                    options.poissonFlatBaseCut
+                    options.poissonFlatBaseCut,
+                    options.extractionMethod.ordinal
                 )
             }
         }
@@ -558,7 +559,8 @@ class NativeReconstructionEngine {
         maxHoleEdges: Int,
         forceWatertight: Boolean,
         poissonDepth: Int,
-        poissonFlatBaseCut: Boolean
+        poissonFlatBaseCut: Boolean,
+        extractionMethod: Int
     )
     external fun nativeReprocessMesh(
         rawMeshPath: String,

@@ -187,6 +187,17 @@ TsdfPostProcessConfig TsdfVolumeManager::GetPostProcessConfig() const {
     return post_process_config_;
 }
 
+void TsdfVolumeManager::SetExtractionMethod(
+    open3d::pipelines::integration::MeshExtractionMethod method) {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    extraction_method_ = method;
+}
+
+open3d::pipelines::integration::MeshExtractionMethod TsdfVolumeManager::GetExtractionMethod() const {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    return extraction_method_;
+}
+
 float TsdfVolumeManager::SampleReferenceDepth(
     const float* depth_map,
     int width,
@@ -648,7 +659,16 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriang
     if (!volume_) {
         return nullptr;
     }
-    return volume_->ExtractTriangleMesh();
+    return volume_->ExtractTriangleMesh(extraction_method_);
+}
+
+std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriangleMesh(
+    open3d::pipelines::integration::MeshExtractionMethod method) {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    if (!volume_) {
+        return nullptr;
+    }
+    return volume_->ExtractTriangleMesh(method);
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMesh(
@@ -1207,7 +1227,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractPostPr
             return nullptr;
         }
         cfg = post_process_config_;
-        raw_mesh = volume_->ExtractTriangleMesh();
+        raw_mesh = volume_->ExtractTriangleMesh(extraction_method_);
     }
     if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
         return raw_mesh;
@@ -1295,7 +1315,7 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
             return {false, 0, 0, "TSDF volume is not initialized", false, 0};
         }
         cfg = post_process_config_;
-        raw_mesh = volume_->ExtractTriangleMesh();
+        raw_mesh = volume_->ExtractTriangleMesh(extraction_method_);
     }
     const double extract_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_extract_start).count();

@@ -148,6 +148,8 @@ public:
     float GetMinIntegrationDepthM() const;
     void SetPostProcessConfig(const TsdfPostProcessConfig& config);
     TsdfPostProcessConfig GetPostProcessConfig() const;
+    void SetExtractionMethod(open3d::pipelines::integration::MeshExtractionMethod method);
+    open3d::pipelines::integration::MeshExtractionMethod GetExtractionMethod() const;
 
     /**
      * Prepares the masked depth buffer for keyframe k by applying:
@@ -217,9 +219,15 @@ public:
     void IntegrateKeyframe(const MetricKeyframe& keyframe);
 
     /**
-     * Extracts the raw zero-crossing iso-surface mesh via Marching Cubes.
+     * Extracts the raw zero-crossing iso-surface mesh using the configured extraction method.
      */
     std::shared_ptr<open3d::geometry::TriangleMesh> ExtractTriangleMesh();
+
+    /**
+     * Extracts the raw zero-crossing iso-surface mesh using an explicit extraction method.
+     */
+    std::shared_ptr<open3d::geometry::TriangleMesh> ExtractTriangleMesh(
+        open3d::pipelines::integration::MeshExtractionMethod method);
 
     /**
      * Applies the 4-stage mesh post-processing pipeline (Phase 5.1) to a TriangleMesh:
@@ -339,6 +347,8 @@ private:
     float min_integration_depth_m_ = kMinIntegrationDepthM;
     float max_integration_depth_m_ = kMaxIntegrationDepthM;
     TsdfPostProcessConfig post_process_config_{};
+    open3d::pipelines::integration::MeshExtractionMethod extraction_method_ =
+        open3d::pipelines::integration::MeshExtractionMethod::SurfaceNets;
 
     int integrated_keyframe_count_ = 0;
     double last_integration_latency_ms_ = 0.0;

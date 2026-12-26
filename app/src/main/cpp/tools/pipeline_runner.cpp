@@ -271,6 +271,7 @@ int main(int argc, char** argv) {
     std::string depth_refinement = "bend";
     float max_rel_diff = TsdfVolumeManager::kDefaultMaxRelativeDepthDiff;
     std::string mesh_smoothing = "bilaplacian";
+    std::string extractor_str = "surface_nets";
     std::string export_mode_str = "standard";
     float plane_cut_ratio = 0.01f;
     int max_hole_edges = 500;
@@ -329,6 +330,7 @@ int main(int argc, char** argv) {
         else if (arg == "--depth-refinement") depth_refinement = next_val();
         else if (arg == "--max-rel-diff") max_rel_diff = std::stof(next_val());
         else if (arg == "--mesh-smoothing") mesh_smoothing = next_val();
+        else if (arg == "--extractor") extractor_str = next_val();
         else if (arg == "--export-mode") export_mode_str = next_val();
         else if (arg == "--plane-cut-ratio") plane_cut_ratio = std::stof(next_val());
         else if (arg == "--max-hole-edges") max_hole_edges = std::stoi(next_val());
@@ -685,6 +687,11 @@ int main(int argc, char** argv) {
 
     auto& tsdf = pipeline.GetTsdfVolumeManager();
     tsdf.ConfigureVolume(voxel_size, sdf_trunc, 16, 4);
+    if (extractor_str == "marching_cubes" || extractor_str == "mc") {
+        tsdf.SetExtractionMethod(open3d::pipelines::integration::MeshExtractionMethod::MarchingCubes);
+    } else {
+        tsdf.SetExtractionMethod(open3d::pipelines::integration::MeshExtractionMethod::SurfaceNets);
+    }
     TsdfPostProcessConfig pp_cfg = tsdf.GetPostProcessConfig();
     if (mesh_smoothing == "taubin") {
         pp_cfg.smoothing_mode = MeshSmoothingMode::kTaubin;
@@ -1014,12 +1021,19 @@ int main(int argc, char** argv) {
         }
     }
 
+    const auto t_raw_extract_start = std::chrono::steady_clock::now();
     auto raw_mesh = tsdf.ExtractTriangleMesh();
+    const double raw_extract_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_raw_extract_start).count();
     if (raw_mesh) {
         auto [cids, ccnts, careas] = raw_mesh->ClusterConnectedTriangles();
-        std::cout << "Raw mesh: verts=" << raw_mesh->vertices_.size()
+        const MeshWatertightStats raw_topo = InspectMeshTopology(*raw_mesh);
+        std::cout << "Raw mesh (" << extractor_str << "): verts=" << raw_mesh->vertices_.size()
                   << " tris=" << raw_mesh->triangles_.size()
-                  << " clusters=" << ccnts.size() << "\n";
+                  << " clusters=" << ccnts.size()
+                  << " non_manifold=" << raw_topo.non_manifold_edge_count
+                  << " boundary=" << raw_topo.boundary_edge_count
+                  << " extract_ms=" << std::fixed << std::setprecision(1) << raw_extract_ms << "\n";
         open3d::io::WriteTriangleMesh((fs::path(out_dir) / "raw_mesh.obj").string(), *raw_mesh, true, false, true, true);
         SaveRawMeshBinary((fs::path(out_dir) / "raw_mesh.psms").string(), *raw_mesh);
     }

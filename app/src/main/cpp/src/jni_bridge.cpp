@@ -985,7 +985,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOpti
     jint max_hole_edges,
     jboolean force_watertight,
     jint poisson_depth,
-    jboolean poisson_flat_base_cut) {
+    jboolean poisson_flat_base_cut,
+    jint extraction_method) {
     auto* pipeline = pocketscan::FromHandle(handle);
     if (pipeline == nullptr) {
         return;
@@ -998,9 +999,13 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOpti
     opts.poisson_depth = std::clamp(static_cast<int>(poisson_depth), 5, 11);
     opts.poisson_flat_base_cut = (poisson_flat_base_cut == JNI_TRUE);
     pipeline->SetExportOptions(opts);
-    LOGI("nativeSetExportOptions: mode=%d, cut_ratio=%.3f, max_hole=%d, force_wt=%d, poisson_depth=%d, flat_base=%d",
+    const int clamped_extractor = std::clamp(static_cast<int>(extraction_method), 0, 1);
+    pipeline->SetMeshExtractionMethod(
+        static_cast<open3d::pipelines::integration::MeshExtractionMethod>(clamped_extractor));
+    LOGI("nativeSetExportOptions: mode=%d, cut_ratio=%.3f, max_hole=%d, force_wt=%d, poisson_depth=%d, flat_base=%d, extractor=%d",
          static_cast<int>(opts.mode), opts.plane_cut_height_ratio, opts.max_hole_boundary_edges,
-         opts.force_watertight ? 1 : 0, opts.poisson_depth, opts.poisson_flat_base_cut ? 1 : 0);
+         opts.force_watertight ? 1 : 0, opts.poisson_depth, opts.poisson_flat_base_cut ? 1 : 0,
+         clamped_extractor);
 }
 
 JNIEXPORT jobject JNICALL

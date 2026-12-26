@@ -20,6 +20,7 @@ import app.kiddos.pocketscan.MainActivity
 import app.kiddos.pocketscan.databinding.FragmentModelViewerBinding
 import app.kiddos.pocketscan.engine.MeshExportMode
 import app.kiddos.pocketscan.engine.MeshExportOptions
+import app.kiddos.pocketscan.engine.MeshExtractionMethod
 import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
 import app.kiddos.pocketscan.engine.PoissonQualityPreset
@@ -154,7 +155,8 @@ class ModelViewerFragment : Fragment() {
                 maxHoleBoundaryEdges = args.getInt(ARG_MAX_HOLE_EDGES, 500),
                 forceWatertight = args.getBoolean(ARG_FORCE_WATERTIGHT, false),
                 poissonQuality = PoissonQualityPreset.fromDepth(args.getInt(ARG_POISSON_DEPTH, 9)),
-                poissonFlatBaseCut = args.getBoolean(ARG_POISSON_FLAT_BASE, true)
+                poissonFlatBaseCut = args.getBoolean(ARG_POISSON_FLAT_BASE, true),
+                extractionMethod = MeshExtractionMethod.fromOrdinal(args.getInt(ARG_EXTRACTION_METHOD, 0))
             )
         }
     }
@@ -615,7 +617,8 @@ class ModelViewerFragment : Fragment() {
                 context = requireContext(),
                 initialOptions = currentExportOptions,
                 title = "Rebuild 3D Mesh",
-                confirmLabel = "Apply & Rebuild"
+                confirmLabel = "Apply & Rebuild",
+                showExtractionMethod = false
             ) { selectedOptions ->
                 reprocessMeshInViewer(rawFile, selectedOptions)
             }
@@ -1014,6 +1017,7 @@ class ModelViewerFragment : Fragment() {
         private const val ARG_FORCE_WATERTIGHT = "arg_force_watertight"
         private const val ARG_POISSON_DEPTH = "arg_poisson_depth"
         private const val ARG_POISSON_FLAT_BASE = "arg_poisson_flat_base"
+        private const val ARG_EXTRACTION_METHOD = "arg_extraction_method"
         private const val ARG_SMOOTHING_MODE = "arg_smoothing_mode"
         private const val ARG_IS_WATERTIGHT = "arg_is_watertight"
         private const val ARG_BOUNDARY_EDGE_COUNT = "arg_boundary_edge_count"
@@ -1059,6 +1063,7 @@ class ModelViewerFragment : Fragment() {
                     putBoolean(ARG_FORCE_WATERTIGHT, exportOptions.forceWatertight)
                     putInt(ARG_POISSON_DEPTH, exportOptions.poissonQuality.depth)
                     putBoolean(ARG_POISSON_FLAT_BASE, exportOptions.poissonFlatBaseCut)
+                    putInt(ARG_EXTRACTION_METHOD, exportOptions.extractionMethod.ordinal)
                     putInt(ARG_SMOOTHING_MODE, smoothingMode.ordinal)
                     putBoolean(ARG_IS_WATERTIGHT, isWatertight)
                     putInt(ARG_BOUNDARY_EDGE_COUNT, boundaryEdgeCount)

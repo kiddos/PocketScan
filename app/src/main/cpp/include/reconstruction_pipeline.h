@@ -218,6 +218,8 @@ public:
     void SetMeshSmoothingMode(MeshSmoothingMode mode);
     void SetExportOptions(const MeshExportOptions& options);
     MeshExportOptions GetExportOptions() const;
+    void SetMeshExtractionMethod(open3d::pipelines::integration::MeshExtractionMethod method);
+    open3d::pipelines::integration::MeshExtractionMethod GetMeshExtractionMethod() const;
 
     /**
      * Steps the ARCore session on the 60 FPS OpenGL render thread, enqueues a

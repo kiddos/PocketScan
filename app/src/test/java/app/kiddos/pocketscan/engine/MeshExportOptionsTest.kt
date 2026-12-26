@@ -20,6 +20,12 @@ class MeshExportOptionsTest {
         assertEquals(PoissonQualityPreset.BALANCED, PoissonQualityPreset.fromDepth(9))
         assertEquals(PoissonQualityPreset.HIGH, PoissonQualityPreset.fromDepth(11))
 
+        assertEquals(0, MeshExtractionMethod.SURFACE_NETS.ordinal)
+        assertEquals(1, MeshExtractionMethod.MARCHING_CUBES.ordinal)
+        assertEquals(MeshExtractionMethod.SURFACE_NETS, MeshExtractionMethod.fromOrdinal(-1))
+        assertEquals(MeshExtractionMethod.MARCHING_CUBES, MeshExtractionMethod.fromOrdinal(1))
+        assertEquals(MeshExtractionMethod.SURFACE_NETS, MeshExtractionMethod.fromOrdinal(99))
+
         val defaults = MeshExportOptions()
         assertEquals(MeshExportMode.STANDARD_TSDF, defaults.mode)
         assertEquals(0.01f, defaults.planeCutHeightRatio, 1e-6f)
@@ -27,6 +33,7 @@ class MeshExportOptionsTest {
         assertFalse(defaults.forceWatertight)
         assertEquals(PoissonQualityPreset.BALANCED, defaults.poissonQuality)
         assertTrue(defaults.poissonFlatBaseCut)
+        assertEquals(MeshExtractionMethod.SURFACE_NETS, defaults.extractionMethod)
     }
 
     @Test

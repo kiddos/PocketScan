@@ -105,6 +105,11 @@ enum class TSDFVolumeColorType {
     Gray32 = 2,
 };
 
+enum class MeshExtractionMethod {
+    SurfaceNets = 0,
+    MarchingCubes = 1,
+};
+
 class ScalableTSDFVolume {
 public:
     ScalableTSDFVolume(
@@ -124,7 +129,8 @@ public:
         const Eigen::Matrix4d& extrinsic,
         float frame_weight = 1.0f);
 
-    std::shared_ptr<geometry::TriangleMesh> ExtractTriangleMesh();
+    std::shared_ptr<geometry::TriangleMesh> ExtractTriangleMesh(
+        MeshExtractionMethod method = MeshExtractionMethod::SurfaceNets);
 
     std::shared_ptr<geometry::TriangleMesh> ExtractVoxelMesh(
         float min_weight = 0.0f) const;

@@ -336,6 +336,84 @@ TEST(TsdfVolumeManagerTest, SyntheticSphereIntegrationAndMarchingCubesSmokeTest)
     EXPECT_NEAR(mean_radius, kSphereRadiusM, 0.012);
 }
 
+TEST(TsdfVolumeManagerTest, SyntheticSphereMarchingCubesOutwardWindingAndTopology) {
+    TsdfVolumeManager manager(/*voxel_length=*/0.004f, /*sdf_trunc=*/0.016f);
+    manager.SetExtractionMethod(open3d::pipelines::integration::MeshExtractionMethod::MarchingCubes);
+    const Eigen::Vector3f sphere_center(0.0f, 0.0f, 0.0f);
+    constexpr float kSphereRadiusM = 0.10f;
+    constexpr float kOrbitRadiusM = 0.45f;
+
+    manager.SetRoiBoundingBox(-0.18f, -0.18f, -0.18f, 0.18f, 0.18f, 0.18f);
+
+    constexpr int kWidth = 96;
+    constexpr int kHeight = 96;
+    const Intrinsics K{110.0f, 110.0f, 48.0f, 48.0f, kWidth, kHeight};
+    std::vector<uint8_t> rgb(static_cast<size_t>(kWidth * kHeight * 3), 0);
+    for (size_t i = 0; i < static_cast<size_t>(kWidth * kHeight); ++i) {
+        rgb[i * 3 + 0] = 220;
+        rgb[i * 3 + 1] = 120;
+        rgb[i * 3 + 2] = 60;
+    }
+
+    constexpr int kNumViews = 12;
+    for (int i = 0; i < kNumViews; ++i) {
+        const float angle = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kNumViews);
+        const Eigen::Vector3f cam_pos(
+            kOrbitRadiusM * std::sin(angle),
+            0.05f * std::sin(2.0f * angle),
+            -kOrbitRadiusM * std::cos(angle));
+
+        const Eigen::Vector3f z_axis = (sphere_center - cam_pos).normalized();
+        const Eigen::Vector3f world_down(0.0f, 1.0f, 0.0f);
+        const Eigen::Vector3f x_axis = world_down.cross(z_axis).normalized();
+        const Eigen::Vector3f y_axis = z_axis.cross(x_axis).normalized();
+
+        Eigen::Matrix4f T_wc = Eigen::Matrix4f::Identity();
+        T_wc.block<3, 1>(0, 0) = x_axis;
+        T_wc.block<3, 1>(0, 1) = y_axis;
+        T_wc.block<3, 1>(0, 2) = z_axis;
+        T_wc.block<3, 1>(0, 3) = cam_pos;
+
+        const std::vector<float> depth = RenderSyntheticSphereDepth(
+            kWidth, kHeight, K, T_wc, sphere_center, kSphereRadiusM, /*background_depth_m=*/1.20f);
+
+        MetricKeyframe mkf;
+        mkf.frame_id = static_cast<uint64_t>(i);
+        mkf.timestamp_ns = static_cast<int64_t>(i) * 33'333'333LL;
+        mkf.T_wc = T_wc;
+        mkf.depth_intrinsics = K;
+        mkf.rgb_aligned = rgb;
+        mkf.metric_depth_m = depth;
+
+        manager.IntegrateKeyframe(mkf);
+    }
+
+    auto mc_mesh = manager.ExtractTriangleMesh();
+    ASSERT_NE(mc_mesh, nullptr);
+    EXPECT_GT(mc_mesh->vertices_.size(), 100u);
+    EXPECT_GT(mc_mesh->triangles_.size(), 100u);
+    EXPECT_EQ(mc_mesh->vertex_normals_.size(), mc_mesh->vertices_.size());
+    EXPECT_EQ(mc_mesh->vertex_colors_.size(), mc_mesh->vertices_.size());
+
+    double mean_radius = 0.0;
+    double mean_normal_dot = 0.0;
+    for (size_t i = 0; i < mc_mesh->vertices_.size(); ++i) {
+        const Eigen::Vector3d radial = mc_mesh->vertices_[i] - sphere_center.cast<double>();
+        mean_radius += radial.norm();
+        if (radial.norm() > 1e-6 && mc_mesh->vertex_normals_[i].norm() > 1e-6) {
+            mean_normal_dot += radial.normalized().dot(mc_mesh->vertex_normals_[i].normalized());
+        }
+    }
+    mean_radius /= static_cast<double>(mc_mesh->vertices_.size());
+    mean_normal_dot /= static_cast<double>(mc_mesh->vertices_.size());
+    EXPECT_NEAR(mean_radius, kSphereRadiusM, 0.012);
+    EXPECT_GT(mean_normal_dot, 0.80);
+
+    const MeshWatertightStats topo = InspectMeshTopology(*mc_mesh);
+    EXPECT_EQ(topo.non_manifold_edge_count, 0u);
+    EXPECT_GT(topo.signed_volume, 0.0);
+}
+
 // TC-P4-04, TC-P4-05 & TC-P4-06: Spatial Voxel Hashing Memory Bound, Latency & Volume Reset
 TEST(TsdfVolumeManagerTest, SpatialVoxelHashingMemoryBoundLatencyAndReset) {
     TsdfVolumeManager manager(/*voxel_length=*/0.0025f, /*sdf_trunc=*/0.010f);

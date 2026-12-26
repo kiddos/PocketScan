@@ -9,6 +9,7 @@ import app.kiddos.pocketscan.R
 import app.kiddos.pocketscan.databinding.BottomSheetExportMeshBinding
 import app.kiddos.pocketscan.engine.MeshExportMode
 import app.kiddos.pocketscan.engine.MeshExportOptions
+import app.kiddos.pocketscan.engine.MeshExtractionMethod
 import app.kiddos.pocketscan.engine.PoissonQualityPreset
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlin.math.roundToInt
@@ -26,6 +27,7 @@ object ExportMeshOptionsSheet {
         initialOptions: MeshExportOptions,
         title: String = "Export 3D Mesh",
         confirmLabel: String = "Reconstruct & Export",
+        showExtractionMethod: Boolean = true,
         onConfirm: (MeshExportOptions) -> Unit
     ) {
         val dialog = BottomSheetDialog(context)
@@ -45,6 +47,18 @@ object ExportMeshOptionsSheet {
         }
         sheet.spinnerPoissonDepth.adapter = depthAdapter
         sheet.spinnerPoissonDepth.setSelection(initialOptions.poissonQuality.ordinal)
+
+        val extractorLabels = MeshExtractionMethod.entries.map { it.displayName }
+        val extractorAdapter = ArrayAdapter(
+            context,
+            android.R.layout.simple_spinner_item,
+            extractorLabels
+        ).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        sheet.spinnerExtractionMethod.adapter = extractorAdapter
+        sheet.spinnerExtractionMethod.setSelection(initialOptions.extractionMethod.ordinal)
+        sheet.layoutExtractorSection.visibility = if (showExtractionMethod) View.VISIBLE else View.GONE
 
         when (initialOptions.mode) {
             MeshExportMode.STANDARD_TSDF -> sheet.rgExportMode.check(R.id.rbModeStandard)
@@ -114,7 +128,12 @@ object ExportMeshOptionsSheet {
                 maxHoleBoundaryEdges = 50 + sheet.seekMaxHoleEdges.progress,
                 forceWatertight = sheet.switchForceWatertight.isChecked,
                 poissonQuality = PoissonQualityPreset.fromOrdinal(sheet.spinnerPoissonDepth.selectedItemPosition),
-                poissonFlatBaseCut = sheet.switchPoissonFlatBase.isChecked
+                poissonFlatBaseCut = sheet.switchPoissonFlatBase.isChecked,
+                extractionMethod = if (showExtractionMethod) {
+                    MeshExtractionMethod.fromOrdinal(sheet.spinnerExtractionMethod.selectedItemPosition)
+                } else {
+                    initialOptions.extractionMethod
+                }
             )
             dialog.dismiss()
             onConfirm(opts)
