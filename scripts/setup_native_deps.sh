@@ -18,16 +18,6 @@ echo "==> [2/3] Extracting ARCore & LiteRT native libraries and headers from Gra
 echo "==> [3/3] Downloading ML depth estimation TFLite models..."
 mkdir -p "${ASSETS_MODELS_DIR}"
 
-if [ ! -f "${ASSETS_MODELS_DIR}/midas_v21_small_256_fp16.tflite" ]; then
-    TMP_MIDAS="$(mktemp -d)"
-    curl -fsSL "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/midas/releases/v0.65.0/midas-tflite-float.zip" \
-        -o "${TMP_MIDAS}/midas.zip"
-    unzip -q "${TMP_MIDAS}/midas.zip" -d "${TMP_MIDAS}"
-    TFLITE_FILE="$(fd -e tflite . "${TMP_MIDAS}" | head -n 1)"
-    xcp "${TFLITE_FILE}" "${ASSETS_MODELS_DIR}/midas_v21_small_256_fp16.tflite"
-    rm -rf "${TMP_MIDAS}"
-fi
-
 if [ ! -f "${ASSETS_MODELS_DIR}/depth_anything_v2_small_fp16.tflite" ]; then
     TMP_DA2="$(mktemp -d)"
     curl -fsSL "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/depth_anything_v2/releases/v0.65.0/depth_anything_v2-tflite-float.zip" \
@@ -44,12 +34,13 @@ if [ ! -f "${ASSETS_MODELS_DIR}/moge_2_vits_normal.tflite" ]; then
         -o "${ASSETS_MODELS_DIR}/moge_2_vits_normal.tflite"
 fi
 
-if [ ! -f "${ASSETS_MODELS_DIR}/distill_any_depth_small_336_fp16.tflite" ]; then
-    echo "==> Exporting Distill-Any-Depth Small (336px FP16) TFLite model..."
-    uv run --with litert-torch --with torch --with transformers --with ai-edge-litert \
-        python3 "${ROOT_DIR}/scripts/export_distill_any_depth.py" \
-        --size 336 \
-        --output "${ASSETS_MODELS_DIR}/distill_any_depth_small_336_fp16.tflite"
+if [ ! -f "${ASSETS_MODELS_DIR}/distill_any_depth_small_fp16.tflite" ]; then
+    echo "==> Exporting Distill-Any-Depth Small (518px GPU-friendly FP32) TFLite model..."
+    uv run --with litert-torch --with litert-quantizer --with torch --with transformers --with ai-edge-litert \
+        python3 "${ROOT_DIR}/scripts/quantize_depth_models.py" \
+        --targets distill_518 \
+        --mode fp32 \
+        --output-dir "${ASSETS_MODELS_DIR}"
 fi
 
 echo "==> Native dependencies and ML models setup complete."

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Export & quantize PocketScan depth models to dynamic-range INT8 (W8A32).
+"""Export & quantize PocketScan depth models to LiteRT/TFLite.
 
 Targets:
-  - depth_anything_v2_small_336  (depth-anything/Depth-Anything-V2-Small-hf @ 336x336)
-  - depth_anything_v2_small_518  (depth-anything/Depth-Anything-V2-Small-hf @ 518x518)
-  - distill_any_depth_small_336  (xingyang1/Distill-Any-Depth-Small-hf @ 336x336)
+  - da2_518      (depth-anything/Depth-Anything-V2-Small-hf @ 518x518)
+  - distill_518  (xingyang1/Distill-Any-Depth-Small-hf @ 518x518)
 
 Each exported model preserves PocketScan's exact DepthEstimator contract:
   - Input:  [1, H, W, 3] float32 NHWC, RGB in [0, 1] (ImageNet normalization baked in)
@@ -81,20 +80,15 @@ class DepthNhwcWrapper(nn.Module):
 
 
 TARGETS = {
-    "da2_336": {
-        "model_id": "depth-anything/Depth-Anything-V2-Small-hf",
-        "size": 336,
-        "filename": "depth_anything_v2_small_336_fp16.tflite",
-    },
     "da2_518": {
         "model_id": "depth-anything/Depth-Anything-V2-Small-hf",
         "size": 518,
         "filename": "depth_anything_v2_small_fp16.tflite",
     },
-    "distill_336": {
+    "distill_518": {
         "model_id": "xingyang1/Distill-Any-Depth-Small-hf",
-        "size": 336,
-        "filename": "distill_any_depth_small_336_fp16.tflite",
+        "size": 518,
+        "filename": "distill_any_depth_small_fp16.tflite",
     },
 }
 

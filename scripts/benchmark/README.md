@@ -22,13 +22,13 @@ ctest --test-dir build-host --output-on-failure
 ```
 
 ## 3. Run Benchmarks & Visualizations
-Run all 5 datasets (`phone`, `piano`, `table2`, `table_scene`, `office`) with both `da2_336` and `da2_518`:
+Run all 5 datasets (`phone`, `piano`, `table2`, `table_scene`, `office`) with both `da2_518` and `moge_2_vits`:
 ```bash
 uv run python scripts/benchmark/run_all_datasets.py
 ```
 Run a subset:
 ```bash
-uv run python scripts/benchmark/run_all_datasets.py --datasets phone table2 --models da2_336
+uv run python scripts/benchmark/run_all_datasets.py --datasets phone table2 --models da2_518
 ```
 Outputs are written to `test-result/pipeline_eval/<dataset>/<model>/` and `test-result/pipeline_eval/all_datasets_summary.png`.
 

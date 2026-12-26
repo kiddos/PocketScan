@@ -8,8 +8,8 @@ Matches PocketScan's Depth Anything V2 Small `.tflite` contract:
 Usage:
   uv run --with litert-torch --with torch --with transformers --with ai-edge-litert \
       python3 scripts/export_distill_any_depth.py \
-      --size 336 \
-      --output app/src/main/assets/models/distill_any_depth_small_336_fp16.tflite
+      --size 518 \
+      --output app/src/main/assets/models/distill_any_depth_small_fp16.tflite
 """
 
 import argparse
@@ -55,13 +55,13 @@ def main() -> None:
     parser.add_argument(
         "--size",
         type=int,
-        default=336,
-        help="Square input resolution (must be a multiple of 14, e.g. 252, 336, 518)",
+        default=518,
+        help="Square input resolution (must be a multiple of 14, e.g. 518)",
     )
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("app/src/main/assets/models/distill_any_depth_small_336_fp16.tflite"),
+        default=Path("app/src/main/assets/models/distill_any_depth_small_fp16.tflite"),
         help="Output .tflite file path",
     )
     args = parser.parse_args()

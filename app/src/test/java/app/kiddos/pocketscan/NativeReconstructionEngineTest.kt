@@ -15,28 +15,21 @@ class NativeReconstructionEngineTest {
     @Test
     fun testScanConfigDepthModelResolution() {
         val defaultConfig = ScanConfig()
-        assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL_336, defaultConfig.depthModel)
-        assertEquals("models/depth_anything_v2_small_336_fp16.tflite", defaultConfig.modelAssetPath)
+        assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL, defaultConfig.depthModel)
+        assertEquals("models/depth_anything_v2_small_fp16.tflite", defaultConfig.modelAssetPath)
+        assertEquals(518, defaultConfig.depthModel.inputResolution)
 
-        val da2Config = defaultConfig.copy(depthModel = DepthModelType.DEPTH_ANYTHING_V2_SMALL)
-        assertEquals("models/depth_anything_v2_small_fp16.tflite", da2Config.modelAssetPath)
-        assertEquals(518, da2Config.depthModel.inputResolution)
-
-        val da2Config336 = defaultConfig.copy(depthModel = DepthModelType.DEPTH_ANYTHING_V2_SMALL_336)
-        assertEquals("models/depth_anything_v2_small_336_fp16.tflite", da2Config336.modelAssetPath)
-        assertEquals(336, da2Config336.depthModel.inputResolution)
-
-        val da2Config252 = defaultConfig.copy(depthModel = DepthModelType.DEPTH_ANYTHING_V2_SMALL_252)
-        assertEquals("models/depth_anything_v2_small_252_fp16.tflite", da2Config252.modelAssetPath)
-        assertEquals(252, da2Config252.depthModel.inputResolution)
-
-        val dadConfig = defaultConfig.copy(depthModel = DepthModelType.DISTILL_ANY_DEPTH_SMALL_336)
-        assertEquals("models/distill_any_depth_small_336_fp16.tflite", dadConfig.modelAssetPath)
-        assertEquals(336, dadConfig.depthModel.inputResolution)
+        val dadConfig = defaultConfig.copy(depthModel = DepthModelType.DISTILL_ANY_DEPTH_SMALL)
+        assertEquals("models/distill_any_depth_small_fp16.tflite", dadConfig.modelAssetPath)
+        assertEquals(518, dadConfig.depthModel.inputResolution)
 
         val mogeConfig = defaultConfig.copy(depthModel = DepthModelType.MOGE_2_VITS)
         assertEquals("models/moge_2_vits_normal.tflite", mogeConfig.modelAssetPath)
         assertEquals(448, mogeConfig.depthModel.inputResolution)
+
+        val arcoreConfig = defaultConfig.copy(depthModel = DepthModelType.ARCORE_HARDWARE_DEPTH)
+        assertEquals("arcore_hardware_depth", arcoreConfig.modelAssetPath)
+        assertEquals(256, arcoreConfig.depthModel.inputResolution)
 
         val highDetailConfig = defaultConfig.copy(qualityPreset = VoxelQualityPreset.HIGH_DETAIL)
         assertEquals(0.0015f, highDetailConfig.voxelSizeMeters, 1e-6f)
@@ -46,13 +39,10 @@ class NativeReconstructionEngineTest {
     @Test
     fun testDepthModelFromOrdinalFallback() {
         assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL, DepthModelType.fromOrdinal(0))
-        assertEquals(DepthModelType.MIDAS_V21_SMALL, DepthModelType.fromOrdinal(1))
-        assertEquals(DepthModelType.ARCORE_HARDWARE_DEPTH, DepthModelType.fromOrdinal(2))
-        assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL_336, DepthModelType.fromOrdinal(3))
-        assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL_252, DepthModelType.fromOrdinal(4))
-        assertEquals(DepthModelType.DISTILL_ANY_DEPTH_SMALL_336, DepthModelType.fromOrdinal(5))
-        assertEquals(DepthModelType.MOGE_2_VITS, DepthModelType.fromOrdinal(6))
-        assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL_336, DepthModelType.fromOrdinal(999))
+        assertEquals(DepthModelType.DISTILL_ANY_DEPTH_SMALL, DepthModelType.fromOrdinal(1))
+        assertEquals(DepthModelType.MOGE_2_VITS, DepthModelType.fromOrdinal(2))
+        assertEquals(DepthModelType.ARCORE_HARDWARE_DEPTH, DepthModelType.fromOrdinal(3))
+        assertEquals(DepthModelType.DEPTH_ANYTHING_V2_SMALL, DepthModelType.fromOrdinal(999))
     }
 
     @Test
@@ -85,12 +75,8 @@ class NativeReconstructionEngineTest {
         val hardwareDepthTargetMs = 1.0f
         org.junit.Assert.assertTrue(hardwareDepthTargetMs < realTimeBudgetMs)
 
-        // 2. MiDaS v2.1 Small (256x256 CNN): target 15-25 ms GPU inference
-        val midasGpuTargetMs = 25.0f
-        org.junit.Assert.assertTrue(midasGpuTargetMs < realTimeBudgetMs)
-
-        // 3. Depth Anything V2 Small (518x518 ViT): offline high-detail mode (> 33 ms)
-        val da2TargetMs = 200.0f
+        // 2. Depth Anything V2 Small (518x518 ViT): high-detail mode (> 33 ms)
+        val da2TargetMs = 250.0f
         org.junit.Assert.assertTrue(da2TargetMs > realTimeBudgetMs)
     }
 

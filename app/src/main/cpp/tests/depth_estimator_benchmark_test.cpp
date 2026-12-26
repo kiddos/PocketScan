@@ -166,24 +166,24 @@ void RecordBenchmarkResult(const BenchmarkStats& s) {
 
     ofs << "\n## 2. Key Architecture Takeaways\n\n";
     ofs << "- **Native ARCore Hardware Depth:** Achieves sub-millisecond per-frame extraction and silhouette filtering with **0 neural compute overhead**, making it ideal for 30–60 FPS mobile scanning.\n";
-    ofs << "- **MiDaS v2.1 Small (256x256 FP16):** Offers optimal mobile CNN efficiency with balanced latency, multi-partition GPU delegation, and resilient multi-threaded CPU fallback.\n";
-    ofs << "- **Depth Anything V2 Small (518x518 FP16):** 25M-parameter Vision Transformer providing high-fidelity relative depth at higher computational cost, suitable for keyframe-only or offline reconstruction modes.\n";
+    ofs << "- **Depth Anything V2 Small (518x518 FP16):** 25M-parameter Vision Transformer providing high-fidelity relative depth (default neural model).\n";
+    ofs << "- **Distill-Any-Depth Small (518x518):** Distilled Vision Transformer with sharp object boundaries at 518x518 resolution.\n";
 }
 
 // ----------------------------------------------------------------------------
-// Benchmark 1: MiDaS v2.1 Small (256x256 FP16) Latency and Throughput
+// Benchmark 1: Distill-Any-Depth Small (518x518) Latency and Throughput
 // ----------------------------------------------------------------------------
-TEST(DepthEstimatorBenchmarkTest, BenchmarkMidasV21SmallLatencyAndThroughput) {
+TEST(DepthEstimatorBenchmarkTest, BenchmarkDistillAnyDepthSmallLatencyAndThroughput) {
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(models_dir.empty()) << "app/src/main/assets/models directory not found";
 
-    const std::string midas_path =
-        (models_dir / "midas_v21_small_256_fp16.tflite").string();
+    const std::string dad_path =
+        (models_dir / "distill_any_depth_small_fp16.tflite").string();
     DepthEstimator estimator;
-    ASSERT_TRUE(estimator.InitializeFromFile(midas_path, "/tmp/pocketscan_shader_cache"));
+    ASSERT_TRUE(estimator.InitializeFromFile(dad_path, "/tmp/pocketscan_shader_cache"));
     ASSERT_TRUE(estimator.IsInitialized());
-    EXPECT_EQ(estimator.GetInputWidth(), 256);
-    EXPECT_EQ(estimator.GetInputHeight(), 256);
+    EXPECT_EQ(estimator.GetInputWidth(), 518);
+    EXPECT_EQ(estimator.GetInputHeight(), 518);
 
     const int w = estimator.GetInputWidth();
     const int h = estimator.GetInputHeight();
@@ -196,13 +196,13 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkMidasV21SmallLatencyAndThroughput) {
     }
     std::vector<float> out_disparity(output_size, 0.0f);
 
-    // Warmup (3 iterations) to trigger GPU compilation/tensors allocation
-    for (int i = 0; i < 3; ++i) {
+    // Warmup (2 iterations) to trigger GPU compilation/tensors allocation
+    for (int i = 0; i < 2; ++i) {
         ASSERT_TRUE(estimator.PredictDisparity(input_tensor.data(), out_disparity.data()));
     }
 
-    // Benchmark 25 iterations
-    constexpr int kIterations = 25;
+    // Benchmark 10 iterations
+    constexpr int kIterations = 10;
     std::vector<double> timings_ms;
     timings_ms.reserve(kIterations);
 
@@ -223,9 +223,9 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkMidasV21SmallLatencyAndThroughput) {
     }
 
     const BenchmarkStats stats = ComputeBenchmarkStats(
-        "MiDaS v2.1 Small (256x256 FP16)",
+        "Distill-Any-Depth Small (518x518)",
         timings_ms,
-        "Mobile CNN architecture (default real-time neural model)");
+        "Distilled ViT architecture (518px)");
     RecordBenchmarkResult(stats);
 
     EXPECT_GT(stats.mean_ms, 0.0);
@@ -289,13 +289,13 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkDepthAnythingV2SmallLatencyAndThrough
 }
 
 // ----------------------------------------------------------------------------
-// Benchmark 3: CPU Multi-Threading Scaling (1 vs 2 vs 4 threads) on MiDaS
+// Benchmark 3: CPU Multi-Threading Scaling (1 vs 2 vs 4 threads) on DA2 518
 // ----------------------------------------------------------------------------
-TEST(DepthEstimatorBenchmarkTest, BenchmarkCpuThreadScalingMidas) {
+TEST(DepthEstimatorBenchmarkTest, BenchmarkCpuThreadScalingDa2) {
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(models_dir.empty());
-    const std::string midas_path =
-        (models_dir / "midas_v21_small_256_fp16.tflite").string();
+    const std::string da2_path =
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
 
     const std::vector<int> thread_counts = {1, 2, 4};
     double single_thread_mean_ms = 0.0;
@@ -306,7 +306,7 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkCpuThreadScalingMidas) {
         opts.simulate_gpu_delegate_failure = true;  // Force CPU / XNNPACK fallback
         opts.num_cpu_threads = threads;
 
-        ASSERT_TRUE(estimator.InitializeFromFile(midas_path, "", opts));
+        ASSERT_TRUE(estimator.InitializeFromFile(da2_path, "", opts));
         ASSERT_TRUE(estimator.IsInitialized());
 
         const int w = estimator.GetInputWidth();
@@ -314,12 +314,10 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkCpuThreadScalingMidas) {
         std::vector<float> input_tensor(static_cast<size_t>(w * h * 3), 0.35f);
         std::vector<float> out_disparity(static_cast<size_t>(w * h), 0.0f);
 
-        // Warmup (2 iterations)
-        for (int i = 0; i < 2; ++i) {
-            estimator.PredictDisparity(input_tensor.data(), out_disparity.data());
-        }
+        // Warmup (1 iteration)
+        estimator.PredictDisparity(input_tensor.data(), out_disparity.data());
 
-        constexpr int kIters = 12;
+        constexpr int kIters = 3;
         std::vector<double> timings_ms;
         timings_ms.reserve(kIters);
 
@@ -332,7 +330,7 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkCpuThreadScalingMidas) {
         }
 
         std::ostringstream name_ss;
-        name_ss << "MiDaS v2.1 CPU (" << threads << " thread" << (threads > 1 ? "s" : "") << ")";
+        name_ss << "DA2 518 CPU (" << threads << " thread" << (threads > 1 ? "s" : "") << ")";
         const BenchmarkStats stats = ComputeBenchmarkStats(name_ss.str(), timings_ms);
         RecordBenchmarkResult(stats);
 
@@ -431,9 +429,9 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkEndToEndDepthPipelineOnRealTableScene
     ASSERT_TRUE(LoadTableSceneCalibration(scene_dir, intrinsics));
 
     DepthEstimator estimator;
-    const std::string midas_path =
-        (models_dir / "midas_v21_small_256_fp16.tflite").string();
-    ASSERT_TRUE(estimator.InitializeFromFile(midas_path, "/tmp/pocketscan_shader_cache"));
+    const std::string da2_path =
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
+    ASSERT_TRUE(estimator.InitializeFromFile(da2_path, "/tmp/pocketscan_shader_cache"));
 
     MetricDepthAligner aligner;
     const auto sparse_points = CreateMockPointCloud(36, 0.90f);
@@ -454,14 +452,14 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkEndToEndDepthPipelineOnRealTableScene
 
         // Stage 1: Bilinear Resize and ImageNet Normalization
         const auto s1_t0 = std::chrono::high_resolution_clock::now();
-        std::vector<float> normalized_input(256 * 256 * 3);
-        std::vector<uint8_t> resized_rgb(256 * 256 * 3);
+        std::vector<float> normalized_input(518 * 518 * 3);
+        std::vector<uint8_t> resized_rgb(518 * 518 * 3);
         ResizeAndNormalizeRgbNeon(
             src_rgb.data(),
             src_w,
             src_h,
-            256,
-            256,
+            518,
+            518,
             normalized_input.data(),
             resized_rgb.data());
         const auto s1_t1 = std::chrono::high_resolution_clock::now();
@@ -470,7 +468,7 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkEndToEndDepthPipelineOnRealTableScene
 
         // Stage 2: TFLite Inference
         const auto s2_t0 = std::chrono::high_resolution_clock::now();
-        std::vector<float> predicted_disparity(256 * 256);
+        std::vector<float> predicted_disparity(518 * 518);
         ASSERT_TRUE(estimator.PredictDisparity(
             normalized_input.data(),
             predicted_disparity.data()));
@@ -480,13 +478,13 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkEndToEndDepthPipelineOnRealTableScene
 
         // Stage 3: Metric Depth Scale & Shift Alignment
         const auto s3_t0 = std::chrono::high_resolution_clock::now();
-        const Intrinsics scaled_K = intrinsics.ScaleTo(256, 256);
+        const Intrinsics scaled_K = intrinsics.ScaleTo(518, 518);
         const Eigen::Matrix4f T_wc = Eigen::Matrix4f::Identity();
-        std::vector<float> metric_depth(256 * 256);
+        std::vector<float> metric_depth(518 * 518);
         const auto scale_result = aligner.AlignDisparityToMetricDepth(
             predicted_disparity.data(),
-            256,
-            256,
+            518,
+            518,
             scaled_K,
             T_wc,
             sparse_points,
@@ -499,7 +497,7 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkEndToEndDepthPipelineOnRealTableScene
         // Stage 4: Turbo Colormap Colorization
         const auto s4_t0 = std::chrono::high_resolution_clock::now();
         std::vector<uint8_t> depth_rgb;
-        ColorizeDisparityTurbo(predicted_disparity.data(), 256, 256, depth_rgb);
+        ColorizeDisparityTurbo(predicted_disparity.data(), 518, 518, depth_rgb);
         const auto s4_t1 = std::chrono::high_resolution_clock::now();
         stage_turbo_color_ms.push_back(
             std::chrono::duration<double, std::milli>(s4_t1 - s4_t0).count());
@@ -509,7 +507,7 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkEndToEndDepthPipelineOnRealTableScene
             std::chrono::duration<double, std::milli>(total_t1 - total_t0).count());
 
         EXPECT_TRUE(scale_result.valid || scale_result.scale > 0.0f);
-        EXPECT_EQ(depth_rgb.size(), static_cast<size_t>(256 * 256 * 3));
+        EXPECT_EQ(depth_rgb.size(), static_cast<size_t>(518 * 518 * 3));
     }
 
     const auto s1_stats = ComputeBenchmarkStats("Pipeline Stage 1: Resize & Normalize", stage_resize_ms);
@@ -535,18 +533,18 @@ TEST(DepthEstimatorBenchmarkTest, BenchmarkEndToEndDepthPipelineOnRealTableScene
 TEST(DepthEstimatorBenchmarkTest, BenchmarkContinuousInferenceLatencyStability) {
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(models_dir.empty());
-    const std::string midas_path =
-        (models_dir / "midas_v21_small_256_fp16.tflite").string();
+    const std::string da2_path =
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
 
     DepthEstimator estimator;
-    ASSERT_TRUE(estimator.InitializeFromFile(midas_path, "/tmp/pocketscan_shader_cache"));
+    ASSERT_TRUE(estimator.InitializeFromFile(da2_path, "/tmp/pocketscan_shader_cache"));
 
-    const size_t input_size = static_cast<size_t>(256 * 256 * 3);
-    const size_t output_size = static_cast<size_t>(256 * 256);
+    const size_t input_size = static_cast<size_t>(518 * 518 * 3);
+    const size_t output_size = static_cast<size_t>(518 * 518);
     std::vector<float> input_tensor(input_size, 0.5f);
     std::vector<float> out_disparity(output_size, 0.0f);
 
-    constexpr int kContinuousRuns = 40;
+    constexpr int kContinuousRuns = 10;
     std::vector<double> timings_ms;
     timings_ms.reserve(kContinuousRuns);
 

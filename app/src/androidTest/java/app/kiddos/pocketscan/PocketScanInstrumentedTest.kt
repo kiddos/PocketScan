@@ -75,14 +75,14 @@ class PocketScanInstrumentedTest {
         )
         depthModelFd.close()
 
-        // 2. Verify MiDaS v2.1 Small FP16 model
-        val midasModelFd = assetManager.openFd("models/midas_v21_small_256_fp16.tflite")
-        assertNotNull("MiDaS model AssetFileDescriptor must not be null", midasModelFd)
+        // 2. Verify Distill-Any-Depth Small FP16 model
+        val dadModelFd = assetManager.openFd("models/distill_any_depth_small_fp16.tflite")
+        assertNotNull("Distill-Any-Depth model AssetFileDescriptor must not be null", dadModelFd)
         assertTrue(
-            "MiDaS model size must be > 10MB, was: ${midasModelFd.length}",
-            midasModelFd.length > 10_000_000
+            "Distill-Any-Depth model size must be > 10MB, was: ${dadModelFd.length}",
+            dadModelFd.length > 10_000_000
         )
-        midasModelFd.close()
+        dadModelFd.close()
     }
 
     @Test

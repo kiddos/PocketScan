@@ -169,7 +169,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Scale: 1.00x | Balanced (2.5 mm) | MiDaS v2.1 (Real-Time)"
+            android:text="Scale: 1.00x | Balanced (2.5 mm) | Depth Anything V2 (518px)"
             android:textColor="#9CA3AF"
             android:textSize="12sp" />
     </LinearLayout>

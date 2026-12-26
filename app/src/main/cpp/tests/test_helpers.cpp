@@ -77,7 +77,7 @@ std::filesystem::path GetTableSceneDir() {
 std::filesystem::path GetModelsDir() {
 #ifdef POCKETSCAN_MODELS_DIR
     std::filesystem::path configured(POCKETSCAN_MODELS_DIR);
-    if (std::filesystem::exists(configured / "midas_v21_small_256_fp16.tflite")) {
+    if (std::filesystem::exists(configured / "depth_anything_v2_small_fp16.tflite")) {
         return configured;
     }
 #endif
@@ -85,7 +85,7 @@ std::filesystem::path GetModelsDir() {
              std::filesystem::path("app/src/main/assets/models"),
              std::filesystem::path("../app/src/main/assets/models"),
              std::filesystem::path("../../../../app/src/main/assets/models")}) {
-        if (std::filesystem::exists(candidate / "midas_v21_small_256_fp16.tflite")) {
+        if (std::filesystem::exists(candidate / "depth_anything_v2_small_fp16.tflite")) {
             return std::filesystem::canonical(candidate);
         }
     }
@@ -388,7 +388,7 @@ float ComputeMedianSfmToMeshDistanceM(
 std::filesystem::path GetTableSceneDepthCacheDir() {
 #ifdef POCKETSCAN_TEST_DEPTH_CACHE_DIR
     std::filesystem::path configured(POCKETSCAN_TEST_DEPTH_CACHE_DIR);
-    if (std::filesystem::exists(configured / "da2_336" / "manifest.txt")) {
+    if (std::filesystem::exists(configured / "da2_518" / "manifest.txt")) {
         return configured;
     }
 #endif
@@ -396,7 +396,7 @@ std::filesystem::path GetTableSceneDepthCacheDir() {
              std::filesystem::path("build-host/test_depth_cache/table_scene"),
              std::filesystem::path("test_depth_cache/table_scene"),
              std::filesystem::path("../test_depth_cache/table_scene")}) {
-        if (std::filesystem::exists(candidate / "da2_336" / "manifest.txt")) {
+        if (std::filesystem::exists(candidate / "da2_518" / "manifest.txt")) {
             return std::filesystem::canonical(candidate);
         }
     }

@@ -63,12 +63,9 @@ The native pipeline (`ReconstructionPipeline`) runs across three threads connect
 
 | Model | Asset Path | Input | Notes |
 | :--- | :--- | :---: | :--- |
-| `DEPTH_ANYTHING_V2_SMALL_336` | `models/depth_anything_v2_small_336_fp16.tflite` | 336×336 | App default; balanced speed/detail, built-in ImageNet norm |
-| `DEPTH_ANYTHING_V2_SMALL` | `models/depth_anything_v2_small_fp16.tflite` | 518×518 | Highest detail DA2; built-in ImageNet norm |
-| `DEPTH_ANYTHING_V2_SMALL_252` | `models/depth_anything_v2_small_252_fp16.tflite` | 252×252 | Fast DA2 variant |
-| `DISTILL_ANY_DEPTH_SMALL_336` | `models/distill_any_depth_small_336_fp16.tflite` | 336×336 | NHWC FP16 with baked-in ImageNet norm |
+| `DEPTH_ANYTHING_V2_SMALL` | `models/depth_anything_v2_small_fp16.tflite` | 518×518 | App default; highest detail DA2, built-in ImageNet norm |
+| `DISTILL_ANY_DEPTH_SMALL` | `models/distill_any_depth_small_fp16.tflite` | 518×518 | NHWC FP32 with baked-in ImageNet norm & GPU-friendly eager attention |
 | `MOGE_2_VITS` | `models/moge_2_vits_normal.tflite` | multi-out | Outputs 3D points + normals + mask + scale (`IsMogeMultiOutput()`) |
-| `MIDAS_V21_SMALL` | `models/midas_v21_small_256_fp16.tflite` | 256×256 | Ultra-fast fallback; built-in ImageNet norm |
 | `ARCORE_HARDWARE_DEPTH` | `arcore_hardware_depth` | hardware | Uses ARCore dense depth when supported, else falls back |
 
 ---
@@ -139,18 +136,20 @@ cmake --build build-host -j && ctest --test-dir build-host --output-on-failure
 ### Step C: Verify Quantitative Quality Against Baseline
 Check `test-result/pipeline_eval/<dataset>/<model>/summary.json` and the summary table in `test-result/pipeline_eval/all_datasets_summary.png`.
 
-Reference baseline (`8769c12`, `da2_336` and `da2_518`):
+Reference baseline (`da2_518` and `moge_2_vits`):
 
 | Dataset | Model | KFs | Depth MAE | SfM→Mesh Med | F@30mm | F@50mm |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| `phone` | `da2_336` | 13/13 | 9.4 mm | 6.0 mm | 83.3% | 91.7% |
-| `phone` | `da2_518` | 13/13 | 8.8 mm | 4.9 mm | 91.1% | 96.3% |
-| `piano` | `da2_336` | 113/113 | 164.8 mm | 48.5 mm | 18.1% | 37.0% |
-| `piano` | `da2_518` | 113/113 | 151.5 mm | 32.5 mm | 28.1% | 49.8% |
-| `table2` | `da2_336` | 30/30 | 24.6 mm | 14.9 mm | 78.6% | 90.9% |
-| `table2` | `da2_518` | 30/30 | 21.8 mm | 10.6 mm | 80.7% | 92.1% |
-| `table_scene` | `da2_336` | 87/91 | 27.8 mm | 8.7 mm | 51.2% | 69.3% |
-| `table_scene` | `da2_518` | 85/91 | 19.5 mm | 6.4 mm | 59.3% | 80.4% |
+| `phone` | `da2_518` | 13/13 | 7.7 mm | 4.53 mm | 91.4% | 96.1% |
+| `phone` | `moge_2_vits` | 13/13 | 9.2 mm | 5.08 mm | 90.3% | 95.7% |
+| `piano` | `da2_518` | 113/113 | 128.93 mm | 28.36 mm | 32.7% | 54.6% |
+| `piano` | `moge_2_vits` | 113/113 | 131.95 mm | 39.22 mm | 28.8% | 50.4% |
+| `table2` | `da2_518` | 30/30 | 20.18 mm | 9.38 mm | 79.7% | 89.4% |
+| `table2` | `moge_2_vits` | 30/30 | 23.9 mm | 9.33 mm | 78.6% | 88.7% |
+| `table_scene` | `da2_518` | 85/91 | 15.27 mm | 6.27 mm | 60.2% | 80.7% |
+| `table_scene` | `moge_2_vits` | 89/91 | 20.49 mm | 8.16 mm | 55.4% | 74.3% |
+| `office` | `da2_518` | 105/112 | 70.42 mm | 27.72 mm | 37.8% | 60.0% |
+| `office` | `moge_2_vits` | 109/112 | 78.18 mm | 28.05 mm | 31.3% | 50.7% |
 
 Flag and investigate any regression such as:
 - Empty/failed mesh export or significant drop in `keyframes_aligned`.

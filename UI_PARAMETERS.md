@@ -25,12 +25,9 @@ The UI is organized into three screens/panels:
 ### 1.2 Depth Estimation Model
 - **UI Control:** Right dropdown (`Spinner`, `spinnerDepthModel`) at the top of the bottom controls panel.
 - **Options (`DepthModelType` in `ScanConfig.kt`):**
-  - `Depth Anything V2 Small (Balanced, 336px)` *(default)* — `models/depth_anything_v2_small_336_fp16.tflite`
-  - `Depth Anything V2 Small (High-Detail, 518px)` — `models/depth_anything_v2_small_fp16.tflite`
-  - `Depth Anything V2 Small (Fast, 252px)` — `models/depth_anything_v2_small_252_fp16.tflite`
-  - `Distill-Any-Depth Small (Sharp, 336px)` — `models/distill_any_depth_small_336_fp16.tflite`
+  - `Depth Anything V2 Small (High-Detail, 518px)` *(default)* — `models/depth_anything_v2_small_fp16.tflite`
+  - `Distill-Any-Depth Small (Sharp, 518px)` — `models/distill_any_depth_small_fp16.tflite`
   - `MoGe-2 ViT-S (Metric Geometry, 448px)` — `models/moge_2_vits_normal.tflite` (multi-output pointmap + normals + mask + scale)
-  - `MiDaS v2.1 Small (Real-Time Neural, 256px)` — `models/midas_v21_small_256_fp16.tflite`
   - `ARCore Native Depth (Hardware 30 FPS, ~0ms)` — `arcore_hardware_depth`
 - **Significance:** Chooses the depth backend used for every keyframe. Higher-resolution neural models improve geometric detail and surface sharpness at the cost of inference latency; `ARCore Native Depth` uses hardware depth when supported by the device for near-zero CPU latency.
 - **How to Change:** Tap the right dropdown in the bottom panel and select a model. Switching reconfigures the native engine on `Dispatchers.IO`.

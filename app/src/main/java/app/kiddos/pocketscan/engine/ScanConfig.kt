@@ -50,40 +50,25 @@ enum class DepthModelType(
         assetPath = "models/depth_anything_v2_small_fp16.tflite",
         inputResolution = 518
     ),
-    MIDAS_V21_SMALL(
-        displayName = "MiDaS v2.1 Small (Real-Time Neural, 256px)",
-        assetPath = "models/midas_v21_small_256_fp16.tflite",
-        inputResolution = 256
-    ),
-    ARCORE_HARDWARE_DEPTH(
-        displayName = "ARCore Native Depth (Hardware 30 FPS, ~0ms)",
-        assetPath = "arcore_hardware_depth",
-        inputResolution = 256
-    ),
-    DEPTH_ANYTHING_V2_SMALL_336(
-        displayName = "Depth Anything V2 Small (Balanced, 336px)",
-        assetPath = "models/depth_anything_v2_small_336_fp16.tflite",
-        inputResolution = 336
-    ),
-    DEPTH_ANYTHING_V2_SMALL_252(
-        displayName = "Depth Anything V2 Small (Fast, 252px)",
-        assetPath = "models/depth_anything_v2_small_252_fp16.tflite",
-        inputResolution = 252
-    ),
-    DISTILL_ANY_DEPTH_SMALL_336(
-        displayName = "Distill-Any-Depth Small (Sharp, 336px)",
-        assetPath = "models/distill_any_depth_small_336_fp16.tflite",
-        inputResolution = 336
+    DISTILL_ANY_DEPTH_SMALL(
+        displayName = "Distill-Any-Depth Small (Sharp, 518px)",
+        assetPath = "models/distill_any_depth_small_fp16.tflite",
+        inputResolution = 518
     ),
     MOGE_2_VITS(
         displayName = "MoGe-2 ViT-S (Metric Geometry, 448px)",
         assetPath = "models/moge_2_vits_normal.tflite",
         inputResolution = 448
+    ),
+    ARCORE_HARDWARE_DEPTH(
+        displayName = "ARCore Native Depth (Hardware 30 FPS, ~0ms)",
+        assetPath = "arcore_hardware_depth",
+        inputResolution = 256
     );
 
     companion object {
         fun fromOrdinal(index: Int): DepthModelType =
-            entries.getOrElse(index) { DEPTH_ANYTHING_V2_SMALL_336 }
+            entries.getOrElse(index) { DEPTH_ANYTHING_V2_SMALL }
     }
 }
 
@@ -255,7 +240,7 @@ data class SequentialIcpSettings(
  */
 data class ScanConfig(
     val qualityPreset: VoxelQualityPreset = VoxelQualityPreset.BALANCED,
-    val depthModel: DepthModelType = DepthModelType.DEPTH_ANYTHING_V2_SMALL_336,
+    val depthModel: DepthModelType = DepthModelType.DEPTH_ANYTHING_V2_SMALL,
     val maxDepthMeters: Float = 3.50f,
     val roiBox: RoiBoundingBox = RoiBoundingBox(),
     val showDepthPip: Boolean = true,

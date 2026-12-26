@@ -249,9 +249,9 @@ DepthEvalMetrics EvaluateDepthAgainstPoints(
 int main(int argc, char** argv) {
     std::string mode = "dump";
     std::string data_dir = "data/table2";
-    std::string cache_dir = "build-host/pipeline_cache/table2_da2_336";
-    std::string out_dir = "test-result/pipeline_eval/table2/da2_336";
-    std::string model_path = "app/src/main/assets/models/depth_anything_v2_small_336_fp16.tflite";
+    std::string cache_dir = "build-host/pipeline_cache/table2_da2_518";
+    std::string out_dir = "test-result/pipeline_eval/table2/da2_518";
+    std::string model_path = "app/src/main/assets/models/depth_anything_v2_small_fp16.tflite";
     int model_dim = 0;
     int target_w = 0;
     int target_h = 0;

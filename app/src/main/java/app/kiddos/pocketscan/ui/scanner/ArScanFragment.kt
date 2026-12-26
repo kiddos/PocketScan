@@ -64,7 +64,7 @@ class ArScanFragment : Fragment() {
 
     private val engine = NativeReconstructionEngine()
     // Default to Depth Anything V2 Small (336px) for balanced 3D scanning
-    private var scanConfig = ScanConfig(depthModel = DepthModelType.DEPTH_ANYTHING_V2_SMALL_336)
+    private var scanConfig = ScanConfig(depthModel = DepthModelType.DEPTH_ANYTHING_V2_SMALL)
     private var overlayRenderer: ScanOverlayRenderer? = null
     private var isHardwareArSessionActive = false
     private var suppressSpinnerCallback = false
@@ -800,13 +800,10 @@ class ArScanFragment : Fragment() {
             scaleStr,
             scanConfig.qualityPreset.displayName,
             when (scanConfig.depthModel) {
-                DepthModelType.ARCORE_HARDWARE_DEPTH -> "ARCore Hardware Depth (30 FPS)"
-                DepthModelType.MIDAS_V21_SMALL -> "MiDaS v2.1 (Real-Time)"
                 DepthModelType.DEPTH_ANYTHING_V2_SMALL -> "Depth Anything V2 (518px)"
-                DepthModelType.DEPTH_ANYTHING_V2_SMALL_336 -> "Depth Anything V2 (336px)"
-                DepthModelType.DEPTH_ANYTHING_V2_SMALL_252 -> "Depth Anything V2 (252px)"
-                DepthModelType.DISTILL_ANY_DEPTH_SMALL_336 -> "Distill-Any-Depth (336px)"
+                DepthModelType.DISTILL_ANY_DEPTH_SMALL -> "Distill-Any-Depth (518px)"
                 DepthModelType.MOGE_2_VITS -> "MoGe-2 ViT-S (448px)"
+                DepthModelType.ARCORE_HARDWARE_DEPTH -> "ARCore Hardware Depth (30 FPS)"
             }
         )
 

@@ -76,9 +76,9 @@ struct PipelineConfig {
     AAssetManager* asset_manager = nullptr;
     std::string cache_dir;
     std::string model_asset_path =
-        ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small);
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small);
     std::string hardware_depth_fallback_model_path =
-        ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small);
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small);
     float voxel_size_meters = TsdfVolumeManager::kDefaultVoxelLengthM;
     float sdf_trunc_meters = TsdfVolumeManager::kDefaultSdfTruncM;
     int volume_unit_resolution = TsdfVolumeManager::kDefaultVolumeUnitResolution;
@@ -132,7 +132,7 @@ public:
         float sdf_trunc_meters = TsdfVolumeManager::kDefaultSdfTruncM,
         const DepthEstimatorOptions& depth_options = {},
         const std::string& hardware_depth_fallback_model_path =
-            ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small));
+            ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small));
 
     /**
      * Overload accepting a full `PipelineConfig` struct.
@@ -154,7 +154,7 @@ public:
         float sdf_trunc_meters = TsdfVolumeManager::kDefaultSdfTruncM,
         const DepthEstimatorOptions& depth_options = {},
         const std::string& hardware_depth_fallback_model_path =
-            ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small));
+            ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small));
 
     bool Reconfigure(const PipelineConfig& config);
 

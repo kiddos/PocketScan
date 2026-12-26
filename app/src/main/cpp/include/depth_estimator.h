@@ -177,8 +177,9 @@ struct DepthEstimatorOptions {
 /**
  * Step 2: On-Device Monocular Depth Estimation Engine via LiteRT (TFLite C API).
  *
- * Supports Depth Anything V2 Small (FP16) and MiDaS v2.1 Small (FP16) .tflite
- * models with an automatic hardware delegate fallback chain:
+ * Supports Depth Anything V2 Small (518px), Distill-Any-Depth Small (518px),
+ * and MoGe-2 ViT-S (448px) .tflite models with an automatic hardware delegate
+ * fallback chain:
  *   1. LiteRT GPU Delegate V2 (FP16, MIN_LATENCY, kernel serialization cache)
  *   2. XNNPACK Multi-Threaded CPU Delegate (4 threads)
  *   3. Multi-Threaded Default CPU Interpreter (4 threads)

@@ -186,8 +186,8 @@ def main():
     multi_model_indices = [i for i in [0, 40, 80] if i < n_poses]
 
     model_specs = [
-        ("da2_336", "depth_anything_v2_small_336_fp16.tflite", da2_indices),
-        ("distill_any_depth_336", "distill_any_depth_small_336_fp16.tflite", multi_model_indices),
+        ("da2_518", "depth_anything_v2_small_fp16.tflite", da2_indices),
+        ("distill_any_depth_518", "distill_any_depth_small_fp16.tflite", multi_model_indices),
         ("moge_2_vits", "moge_2_vits_normal.tflite", multi_model_indices),
     ]
 

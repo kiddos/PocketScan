@@ -36,7 +36,7 @@ TEST(TsdfPoseGraphIntegrationTest, MultiViewConsistencyAndRoiTsdfIntegrationOnRe
 
     DepthEstimator estimator;
     ASSERT_TRUE(estimator.InitializeFromFile(
-        (models_dir / "midas_v21_small_256_fp16.tflite").string(),
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string(),
         "/tmp/pocketscan_cache"));
 
     MetricDepthAligner aligner;
@@ -47,7 +47,7 @@ TEST(TsdfPoseGraphIntegrationTest, MultiViewConsistencyAndRoiTsdfIntegrationOnRe
     tsdf_manager.SetConsistencyWindowSize(2);
     tsdf_manager.SetMaxRelativeDepthDiff(0.05f);
 
-    constexpr int kDepthDim = 256;
+    constexpr int kDepthDim = 518;
     constexpr float kSimScale = 1.25f;
     constexpr float kSimShift = 0.35f;
 
@@ -193,7 +193,7 @@ TEST(TsdfPoseGraphIntegrationTest, EndToEndMultiThreadCaptureToDepthToPoseGraphA
     ArCoreTracker tracker;
     DepthEstimator depth_estimator;
     ASSERT_TRUE(depth_estimator.InitializeFromFile(
-        (models_dir / "midas_v21_small_256_fp16.tflite").string()));
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string()));
     MetricDepthAligner aligner;
     PoseGraphOptimizer pose_graph;
     TsdfVolumeManager tsdf_manager(/*voxel_length=*/0.005f, /*sdf_trunc=*/0.020f);

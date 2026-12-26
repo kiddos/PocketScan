@@ -325,20 +325,14 @@ TEST(ScanConfigEngineTest, ScanConfigPresetsAndModelSelectionContract) {
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small),
         "models/depth_anything_v2_small_fp16.tflite");
     EXPECT_STREQ(
-        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small336),
-        "models/depth_anything_v2_small_336_fp16.tflite");
-    EXPECT_STREQ(
-        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small252),
-        "models/depth_anything_v2_small_252_fp16.tflite");
-    EXPECT_STREQ(
-        ScanConfigSpec::GetModelAssetPath(DepthModelType::kMidasV21Small),
-        "models/midas_v21_small_256_fp16.tflite");
-    EXPECT_STREQ(
-        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDistillAnyDepthSmall336),
-        "models/distill_any_depth_small_336_fp16.tflite");
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDistillAnyDepthSmall),
+        "models/distill_any_depth_small_fp16.tflite");
     EXPECT_STREQ(
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kMoGe2VitS),
         "models/moge_2_vits_normal.tflite");
+    EXPECT_STREQ(
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kArcoreHardwareDepth),
+        "arcore_hardware_depth");
 
     // 2. Verify NativeReconstructionEngine initializes cleanly with each preset and model
     const auto models_dir = GetModelsDir();
@@ -351,10 +345,7 @@ TEST(ScanConfigEngineTest, ScanConfigPresetsAndModelSelectionContract) {
     };
     const DepthModelType models[] = {
         DepthModelType::kDepthAnythingV2Small,
-        DepthModelType::kDepthAnythingV2Small336,
-        DepthModelType::kDepthAnythingV2Small252,
-        DepthModelType::kMidasV21Small,
-        DepthModelType::kDistillAnyDepthSmall336,
+        DepthModelType::kDistillAnyDepthSmall,
         DepthModelType::kMoGe2VitS,
     };
 
@@ -826,12 +817,12 @@ TEST(ScanConfigEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
     ASSERT_FALSE(models_dir.empty());
     const std::string da2_path =
         (models_dir / "depth_anything_v2_small_fp16.tflite").string();
-    const std::string midas_path =
-        (models_dir / "midas_v21_small_256_fp16.tflite").string();
+    const std::string moge_path =
+        (models_dir / "moge_2_vits_normal.tflite").string();
 
     jstring j_cache_dir = mock_jni.MakeJString("/tmp/pocketscan_reconfig_cache");
     jstring j_da2_path = mock_jni.MakeJString(da2_path);
-    jstring j_midas_path = mock_jni.MakeJString(midas_path);
+    jstring j_moge_path = mock_jni.MakeJString(moge_path);
 
     // 1. Initialize engine with Depth Anything V2 Small & Balanced preset
     const jlong handle =
@@ -858,7 +849,7 @@ TEST(ScanConfigEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
     ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
     EXPECT_GE(pipeline->GetKeyframeCount(), 2);
 
-    // 2. Dynamically switch to MiDaS v2.1 Small & High Detail preset while pipeline is running
+    // 2. Dynamically switch to MoGe-2 ViT-S & High Detail preset while pipeline is running
     const jboolean reconfig1_ok =
         Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReconfigure(
             env,
@@ -866,16 +857,16 @@ TEST(ScanConfigEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
             handle,
             nullptr,
             j_cache_dir,
-            j_midas_path,
+            j_moge_path,
             ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kHighDetail),
             ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kHighDetail));
     EXPECT_EQ(reconfig1_ok, JNI_TRUE);
 
-    // Verify model input resolution changed to MiDaS 256x256 and voxel size updated
+    // Verify model input resolution changed to MoGe-2 448x448 and voxel size updated
     EXPECT_TRUE(pipeline->IsRunning());
     EXPECT_TRUE(pipeline->GetDepthEstimator().IsInitialized());
-    EXPECT_EQ(pipeline->GetDepthEstimator().GetInputWidth(), 256);
-    EXPECT_EQ(pipeline->GetDepthEstimator().GetInputHeight(), 256);
+    EXPECT_EQ(pipeline->GetDepthEstimator().GetInputWidth(), 448);
+    EXPECT_EQ(pipeline->GetDepthEstimator().GetInputHeight(), 448);
     EXPECT_FLOAT_EQ(
         pipeline->GetTsdfVolumeManager().GetVoxelLength(),
         ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kHighDetail));
@@ -883,7 +874,7 @@ TEST(ScanConfigEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
         pipeline->GetTsdfVolumeManager().GetSdfTrunc(),
         ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kHighDetail));
 
-    // Feed 2 more mock frames with the new MiDaS model
+    // Feed 2 more mock frames with the new MoGe-2 model
     EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 2));
     EXPECT_TRUE(FeedMockTestKeyframe(pipeline, 3));
     ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
@@ -926,7 +917,7 @@ TEST(ScanConfigEngineTest, ReconfigureDepthModelWhileRunningSeamlessly) {
             handle,
             nullptr,
             j_cache_dir,
-            j_midas_path,
+            j_moge_path,
             ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kBalanced),
             ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kBalanced));
     EXPECT_EQ(reconfig3_ok, JNI_TRUE);
@@ -951,7 +942,7 @@ TEST(ScanConfigEngineTest, StopCaptureOnFinishReconstructsExistingKeyframes) {
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(models_dir.empty());
     const std::string model_path =
-        (models_dir / "midas_v21_small_256_fp16.tflite").string();
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
 
     const std::filesystem::path cache_dir =
         std::filesystem::temp_directory_path() / "pocketscan_phase5_3_capture_toggle_cache";
@@ -1038,7 +1029,7 @@ TEST(ScanConfigEngineTest, DisableRoiClippingAndSetMaxDepthMeters) {
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(models_dir.empty());
     const std::string model_path =
-        (models_dir / "midas_v21_small_256_fp16.tflite").string();
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
 
     const std::filesystem::path cache_dir =
         std::filesystem::temp_directory_path() / "pocketscan_phase5_3_no_roi_cache";

@@ -174,7 +174,7 @@ TEST(TableSceneIntegrationTest, FullLoopRealTrajectoryBaLoopClosureAndTsdfAccura
         int target_h = 0;
         std::vector<float> pred_disp;
         ASSERT_TRUE(LoadCachedTableSceneDisparity(
-            cache_dir, "da2_336", pose_idx, target_w, target_h, pred_disp));
+            cache_dir, "da2_518", pose_idx, target_w, target_h, pred_disp));
 
         std::vector<uint8_t> resized_rgb;
         ResizeRgb888Bilinear(pkt.rgb_full.data(), src_w, src_h, target_w, target_h, resized_rgb);
@@ -278,7 +278,7 @@ TEST(TableSceneIntegrationTest, SequentialGicpAndHybridRootSiftRecoversPosePertu
         const size_t pose_idx = indices[i];
         const auto& pose = poses[pose_idx];
         ASSERT_TRUE(LoadAlignedTableSceneKeyframeFromCache(
-            scene_dir, cache_dir, "da2_336", calib, pose, pose_idx,
+            scene_dir, cache_dir, "da2_518", calib, pose, pose_idx,
             static_cast<uint64_t>(i), pose.timestamp_ns, aligner, pkt, mkf, align_res));
         ASSERT_TRUE(align_res.valid);
 
@@ -380,7 +380,7 @@ TEST(TableSceneIntegrationTest, ZeroArCoreSiftBootstrappingAndTrackingOnRealRgbF
         int target_h = 0;
         std::vector<float> pred_disp;
         ASSERT_TRUE(LoadCachedTableSceneDisparity(
-            cache_dir, "da2_336", pose_idx, target_w, target_h, pred_disp));
+            cache_dir, "da2_518", pose_idx, target_w, target_h, pred_disp));
 
         std::vector<uint8_t> resized_rgb;
         ResizeRgb888Bilinear(rgb_full.data(), src_w, src_h, target_w, target_h, resized_rgb);
@@ -482,8 +482,8 @@ TEST(TableSceneIntegrationTest, MultiModelLiteRtInferenceAndAlignmentConsistency
     }
 
     const std::vector<const char*> model_keys = {
-        "da2_336",
-        "distill_any_depth_336",
+        "da2_518",
+        "distill_any_depth_518",
         "moge_2_vits",
     };
     const std::vector<size_t> frame_indices = {0, 40, 80};
@@ -598,7 +598,7 @@ TEST(TableSceneIntegrationTest, MeshPostProcessingAndReconstructionModesOnTableS
         ScaleShiftResult align_res;
         const auto& pose = poses[i];
         ASSERT_TRUE(LoadAlignedTableSceneKeyframeFromCache(
-            scene_dir, cache_dir, "da2_336", calib, pose, i,
+            scene_dir, cache_dir, "da2_518", calib, pose, i,
             static_cast<uint64_t>(integrated), pose.timestamp_ns, aligner, pkt, mkf, align_res));
         if (align_res.valid) {
             tsdf.IntegrateKeyframe(mkf);

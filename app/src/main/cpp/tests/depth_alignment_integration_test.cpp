@@ -32,11 +32,11 @@ TEST(DepthAlignmentIntegrationTest, DepthInferenceAndMetricAlignmentOnRealTableS
 
     DepthEstimator estimator;
     ASSERT_TRUE(estimator.InitializeFromFile(
-        (models_dir / "midas_v21_small_256_fp16.tflite").string(),
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string(),
         "/tmp/pocketscan_cache"));
 
     MetricDepthAligner aligner;
-    constexpr int kDepthDim = 256;
+    constexpr int kDepthDim = 518;
     constexpr float kSimScale = 1.25f;
     constexpr float kSimShift = 0.30f;
 

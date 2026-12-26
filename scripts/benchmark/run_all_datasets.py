@@ -48,8 +48,8 @@ DATASETS = [
 ]
 
 MODELS = [
-    ("da2_336", "app/src/main/assets/models/depth_anything_v2_small_336_fp16.tflite"),
     ("da2_518", "app/src/main/assets/models/depth_anything_v2_small_fp16.tflite"),
+    ("moge_2_vits", "app/src/main/assets/models/moge_2_vits_normal.tflite"),
 ]
 
 
@@ -158,7 +158,7 @@ def main() -> int:
     parser.add_argument("--build-dir", default="build-host", help="Host CMake build directory.")
     parser.add_argument("--runner", default=None, help="Path to pocketscan_pipeline_runner binary.")
     parser.add_argument("--datasets", nargs="+", default=None, help="Subset of datasets (e.g. phone table2).")
-    parser.add_argument("--models", nargs="+", default=None, help="Subset of models (e.g. da2_336 da2_518).")
+    parser.add_argument("--models", nargs="+", default=None, help="Subset of models (e.g. da2_518 moge_2_vits).")
     parser.add_argument("--out-root", default="test-result/pipeline_eval", help="Output directory for renders and summaries.")
     parser.add_argument("--force-dump", action="store_true", help="Re-dump and re-run TFLite inference even if cached.")
     parser.add_argument("--icp-gicp", type=int, default=1, choices=[0, 1], help="Use Plane-to-Plane GICP (1) or Point-to-Plane (0).")

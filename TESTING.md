@@ -14,7 +14,7 @@ This document describes how to run all native C++, Python benchmark, and Android
    (Installs `ai-edge-litert`, `numpy`, `Pillow`, `matplotlib`, etc. into `.venv/`.)
 3. **Local Assets (gitignored)**:
    - Depth models in `app/src/main/assets/models/`:
-     `depth_anything_v2_small_336_fp16.tflite`, `depth_anything_v2_small_fp16.tflite`, `distill_any_depth_small_336_fp16.tflite`, `moge_2_vits_normal.tflite`, `midas_v21_small_256_fp16.tflite`.
+     `depth_anything_v2_small_fp16.tflite`, `distill_any_depth_small_fp16.tflite`, `moge_2_vits_normal.tflite`.
    - Datasets in `data/`: `phone`, `piano`, `table2`, `table_scene`, `office`.
 4. **Android SDK & NDK**: Required for Gradle JVM unit tests, APK builds, and on-device instrumented tests (`./gradlew`).
 
@@ -64,7 +64,7 @@ ctest --test-dir build-host -R TableSceneIntegrationTest --output-on-failure
 
 ## 3. End-to-End Multi-Dataset Benchmark & Evaluation
 
-Runs `pocketscan_pipeline_runner`, Python `ai_edge_litert` inference (`run_tflite_batch.py`), and quantitative SfM evaluation + multi-view renders (`eval_dataset_result.py`) across `phone`, `piano`, `table2`, `table_scene`, and `office` for `da2_336` and `da2_518`:
+Runs `pocketscan_pipeline_runner`, Python `ai_edge_litert` inference (`run_tflite_batch.py`), and quantitative SfM evaluation + multi-view renders (`eval_dataset_result.py`) across `phone`, `piano`, `table2`, `table_scene`, and `office` for `da2_518` and `moge_2_vits`:
 
 ```bash
 uv run python scripts/benchmark/run_all_datasets.py
@@ -76,7 +76,7 @@ Common options:
 uv run python scripts/benchmark/run_all_datasets.py --force-dump
 
 # Target a subset of datasets or models
-uv run python scripts/benchmark/run_all_datasets.py --datasets piano table_scene --models da2_336
+uv run python scripts/benchmark/run_all_datasets.py --datasets piano table_scene --models da2_518
 ```
 
 - `build-host/pocketscan_pipeline_runner` also supports `--mode eval_icp` and CLI ablation flags (`--voxel`, `--trunc`, `--max-depth`, `--roi-clipping`, `--enable-tilt`, `--ba-enabled`, `--icp-gicp`, `--icp-rel-scale`, `--icp-sift-weight`, `--sift-ransac`, etc.).
