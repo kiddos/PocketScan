@@ -113,6 +113,9 @@ class ArScanFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        if (isReconstructing) {
+            return
+        }
         val ctx = context ?: return
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -375,11 +378,18 @@ class ArScanFragment : Fragment() {
 
         binding.btnFinishReconstruct.setOnClickListener {
             if (isReconstructing || latestKeyframeCount <= 0) return@setOnClickListener
+            val wasScanning = isScanning
+            engine.setCaptureEnabled(false)
             ExportMeshOptionsSheet.show(
                 context = requireContext(),
                 initialOptions = scanConfig.exportOptions,
                 title = "Export 3D Mesh",
-                confirmLabel = "Reconstruct & Export"
+                confirmLabel = "Reconstruct & Export",
+                onCancel = {
+                    if (!isReconstructing && wasScanning && isScanning) {
+                        engine.setCaptureEnabled(true)
+                    }
+                }
             ) { selectedOptions ->
                 scanConfig = scanConfig.copy(exportOptions = selectedOptions)
                 finishAndReconstructMesh(selectedOptions)
@@ -693,9 +703,11 @@ class ArScanFragment : Fragment() {
         if (isReconstructing || latestKeyframeCount <= 0) return
         isReconstructing = true
         isScanning = false
-        // Immediately stop capturing new keyframes and reconstruct from already-captured keyframes.
+        // Immediately stop capturing and pause GL/ARCore so all compute focuses on reconstruction.
         engine.setCaptureEnabled(false)
         engine.setExportOptions(exportOptions)
+        binding.glSurfaceView.onPause()
+        engine.onPause()
         updateScanningUi()
 
         binding.progressOverlay.visibility = View.VISIBLE
@@ -703,12 +715,13 @@ class ArScanFragment : Fragment() {
             MeshExportMode.CUTAWAY_SOLID -> "Building Cutaway Solid Mesh..."
             MeshExportMode.SOLIDIFIED_SHELL -> "Building Solidified Shell Mesh..."
             MeshExportMode.TABLETOP_SOLID -> "Building Tabletop Solid Mesh..."
-            MeshExportMode.STANDARD_TSDF -> "Stopping Capture & Reconstructing 3D Mesh..."
+            MeshExportMode.STANDARD_TSDF -> "Stopping Depth & Reconstructing 3D Mesh..."
         }
         binding.btnFinishReconstruct.isEnabled = false
         binding.btnStartResetScan.isEnabled = false
 
         val ctx = requireContext().applicationContext
+        val configSnapshot = scanConfig
         val scanId = "scan_" + UUID.randomUUID().toString().take(8)
         val scanDir = File(ctx.filesDir, "scans/$scanId")
         scanDir.mkdirs()
@@ -717,11 +730,29 @@ class ArScanFragment : Fragment() {
         val rawMeshFile = File(scanDir, "raw_mesh.bin")
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+            engine.stopDepthInferenceForReconstruction()
             val summary: MeshExportSummary = engine.extractAndExportMeshWithCache(
                 outputGlbPath = glbFile.absolutePath,
                 outputObjPath = objFile.absolutePath,
                 rawMeshCachePath = rawMeshFile.absolutePath
             )
+            val succeeded = summary.success && glbFile.exists()
+            if (!succeeded) {
+                // Full engine reset so the user can start fresh after a failed export.
+                val resetOk = engine.init(
+                    assetManager = ctx.assets,
+                    cacheDir = ctx.cacheDir.absolutePath,
+                    config = configSnapshot
+                )
+                if (resetOk) {
+                    engine.setMeshPreviewEnabled(configSnapshot.showMeshPreview)
+                    engine.setCaptureEnabled(false)
+                    engine.setBaConfig(configSnapshot.baSettings)
+                    engine.setSequentialIcpConfig(configSnapshot.sequentialIcpSettings)
+                    engine.setDepthRefinementMode(configSnapshot.depthRefinementMode)
+                    engine.setMeshSmoothingMode(configSnapshot.meshSmoothingMode)
+                }
+            }
 
             withContext(Dispatchers.Main) {
                 isReconstructing = false
@@ -730,17 +761,20 @@ class ArScanFragment : Fragment() {
                 }
                 binding.progressOverlay.visibility = View.GONE
                 binding.btnStartResetScan.isEnabled = true
-                updateScanningUi()
 
-                if (summary.success && glbFile.exists()) {
+                if (succeeded) {
+                    updateScanningUi()
                     (activity as? MainActivity)?.navigateToModelViewer(
                         scanId = scanId,
                         summary = summary,
                         rawMeshPath = rawMeshFile.absolutePath,
                         exportOptions = exportOptions,
-                        smoothingMode = scanConfig.meshSmoothingMode
+                        smoothingMode = configSnapshot.meshSmoothingMode
                     )
                 } else {
+                    latestKeyframeCount = 0
+                    updateScanningUi()
+                    resumeEngineAndGlView()
                     Toast.makeText(
                         requireContext(),
                         "Reconstruction failed: ${summary.errorMessage.ifEmpty { "Capture more keyframes before reconstructing" }}",

@@ -249,6 +249,18 @@ public:
     void ResetVolume();
 
     /**
+     * Stops capturing and depth inference immediately, drops queued un-inferred raw
+     * keyframes, unloads the LiteRT model/delegate to free RAM/VRAM, and drains only
+     * already-inferred keyframes in `depth_to_tsdf_queue_` (skipping live preview mesh
+     * updates) so reconstruction can use all available compute and memory.
+     */
+    void StopDepthInferenceForReconstruction(int tsdf_drain_timeout_ms = 10000);
+
+    bool IsDepthInferenceStopped() const noexcept {
+        return depth_stopped_.load(std::memory_order_acquire);
+    }
+
+    /**
      * Flushes all in-flight keyframes in `capture_to_depth_queue_` and
      * `depth_to_tsdf_queue_`, runs Marching Cubes + 4-stage mesh cleanup,
      * exports `.glb` and `.obj` files, and returns a `MeshExportSummary`.
@@ -383,6 +395,7 @@ private:
     std::thread tsdf_worker_;
 
     std::atomic<bool> running_{false};
+    std::atomic<bool> depth_stopped_{false};
     std::atomic<bool> pausing_workers_{false};
     std::atomic<bool> depth_in_flight_{false};
     std::atomic<bool> tsdf_in_flight_{false};

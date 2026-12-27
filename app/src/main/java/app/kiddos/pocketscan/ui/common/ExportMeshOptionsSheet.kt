@@ -29,6 +29,7 @@ object ExportMeshOptionsSheet {
         title: String = "Export 3D Mesh",
         confirmLabel: String = "Reconstruct & Export",
         showExtractionMethod: Boolean = true,
+        onCancel: (() -> Unit)? = null,
         onConfirm: (MeshExportOptions) -> Unit
     ) {
         val dialog = BottomSheetDialog(context)
@@ -143,6 +144,13 @@ object ExportMeshOptionsSheet {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
+        var confirmed = false
+        dialog.setOnDismissListener {
+            if (!confirmed) {
+                onCancel?.invoke()
+            }
+        }
+
         sheet.btnCancelExport.setOnClickListener { dialog.dismiss() }
 
         sheet.btnConfirmExport.setOnClickListener {
@@ -161,6 +169,7 @@ object ExportMeshOptionsSheet {
                 cutawayPaddingMm = sheet.seekCutawayPadding.progress.toFloat(),
                 cutawaySealPinholes = sheet.switchCutawaySealPinholes.isChecked
             )
+            confirmed = true
             dialog.dismiss()
             onConfirm(opts)
         }

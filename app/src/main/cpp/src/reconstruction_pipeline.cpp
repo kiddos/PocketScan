@@ -202,6 +202,7 @@ bool ReconstructionPipeline::Init(const PipelineConfig& config) {
     }
 
     capture_enabled_.store(true, std::memory_order_release);
+    depth_stopped_.store(false, std::memory_order_release);
     pausing_workers_.store(false, std::memory_order_release);
     depth_in_flight_.store(false, std::memory_order_release);
     tsdf_in_flight_.store(false, std::memory_order_release);
@@ -280,7 +281,10 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
                 depth_opts)) {
             LOGE("ReconstructionPipeline::Reconfigure failed to load DepthEstimator (%s)",
                  actual_model_path.c_str());
-            pausing_workers_.store(false, std::memory_order_seq_cst);
+            {
+                std::lock_guard<std::mutex> lock(worker_mutex_);
+                pausing_workers_.store(false, std::memory_order_seq_cst);
+            }
             depth_cv_.notify_all();
             tsdf_cv_.notify_all();
             return false;
@@ -324,7 +328,14 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
     ClearPreviewMesh();
 
     // 5. Unpause workers while preserving the caller's capture_enabled_ state
-    pausing_workers_.store(false, std::memory_order_seq_cst);
+    {
+        std::lock_guard<std::mutex> lock(worker_mutex_);
+        depth_stopped_.store(false, std::memory_order_seq_cst);
+        pausing_workers_.store(false, std::memory_order_seq_cst);
+    }
+    if (running_.load(std::memory_order_acquire) && !depth_worker_.joinable()) {
+        depth_worker_ = std::thread(&ReconstructionPipeline::DepthWorkerLoop, this);
+    }
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();
 
@@ -343,9 +354,13 @@ void ReconstructionPipeline::ClearCachedKeyframes() {
 }
 
 void ReconstructionPipeline::Shutdown() {
-    running_.store(false, std::memory_order_release);
-    capture_enabled_.store(true, std::memory_order_release);
-    pausing_workers_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(worker_mutex_);
+        running_.store(false, std::memory_order_release);
+        depth_stopped_.store(false, std::memory_order_release);
+        capture_enabled_.store(true, std::memory_order_release);
+        pausing_workers_.store(false, std::memory_order_release);
+    }
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();
     idle_cv_.notify_all();
@@ -543,6 +558,9 @@ ScanProgress ReconstructionPipeline::OnDrawFrame(uint32_t camera_texture_id) {
 }
 
 bool ReconstructionPipeline::EnqueueKeyframePacket(KeyframePacket&& packet) {
+    if (depth_stopped_.load(std::memory_order_acquire)) {
+        return false;
+    }
     const bool inserted_without_drop =
         capture_to_depth_queue_.PushDropOldest(std::move(packet));
     depth_cv_.notify_one();
@@ -642,10 +660,81 @@ void ReconstructionPipeline::ResetVolume() {
     ClearPreviewMesh();
 
     capture_enabled_.store(true, std::memory_order_release);
-    pausing_workers_.store(false, std::memory_order_seq_cst);
+    {
+        std::lock_guard<std::mutex> lock(worker_mutex_);
+        pausing_workers_.store(false, std::memory_order_seq_cst);
+    }
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();
     LOGI("ResetVolume: cleared queues, tracker, aligner, pose graph, and TSDF volume");
+}
+
+void ReconstructionPipeline::StopDepthInferenceForReconstruction(int tsdf_drain_timeout_ms) {
+    const auto t_start = std::chrono::steady_clock::now();
+
+    // 1. Stop accepting new captures and discard all queued un-inferred raw keyframes.
+    capture_enabled_.store(false, std::memory_order_seq_cst);
+    {
+        std::lock_guard<std::mutex> lock(worker_mutex_);
+        depth_stopped_.store(true, std::memory_order_seq_cst);
+    }
+    capture_to_depth_queue_.Clear();
+    depth_cv_.notify_all();
+
+    // 2. Wait for any single active depth inference to exit cleanly, then stop depth_worker_.
+    if (depth_worker_.joinable()) {
+        depth_worker_.join();
+    }
+    depth_in_flight_.store(false, std::memory_order_seq_cst);
+    capture_to_depth_queue_.Clear();
+
+    // 3. Unload LiteRT model, delegate, and tensor buffers to free RAM/VRAM.
+    {
+        std::lock_guard<std::mutex> depth_lock(depth_estimator_mutex_);
+        depth_estimator_.Shutdown();
+    }
+
+    // 4. Drain only already-inferred keyframes in depth_to_tsdf_queue_ without live preview work.
+    const bool prev_preview = mesh_preview_enabled_.exchange(false, std::memory_order_seq_cst);
+    if (!running_.load(std::memory_order_acquire)) {
+        MetricKeyframe mkf;
+        while (depth_to_tsdf_queue_.TryPop(mkf)) {
+            ProcessMetricKeyframeOnTsdfWorker(mkf);
+        }
+    } else {
+        tsdf_cv_.notify_all();
+        const auto deadline =
+            std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(std::max(1, tsdf_drain_timeout_ms));
+        std::unique_lock<std::mutex> lock(worker_mutex_);
+        while (!(depth_to_tsdf_queue_.Empty() &&
+                 !tsdf_in_flight_.load(std::memory_order_seq_cst)) &&
+               running_.load(std::memory_order_acquire)) {
+            tsdf_cv_.notify_all();
+            if (idle_cv_.wait_until(
+                    lock,
+                    std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(5)),
+                    [this]() {
+                        return (depth_to_tsdf_queue_.Empty() &&
+                                !tsdf_in_flight_.load(std::memory_order_seq_cst)) ||
+                               !running_.load(std::memory_order_acquire);
+                    })) {
+                break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                LOGW("StopDepthInferenceForReconstruction: timed out draining depth_to_tsdf_queue_");
+                break;
+            }
+        }
+    }
+    mesh_preview_enabled_.store(prev_preview, std::memory_order_release);
+
+    const float elapsed_ms =
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+    LOGI("StopDepthInferenceForReconstruction complete in %.1fms (integrated_kfs=%d, depth_init=%d)",
+         elapsed_ms,
+         keyframe_count_.load(std::memory_order_relaxed),
+         depth_estimator_.IsInitialized() ? 1 : 0);
 }
 
 MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
@@ -753,7 +842,10 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
          summary.is_watertight ? 1 : 0, summary.boundary_edge_count,
          summary.error_message.c_str());
 
-    pausing_workers_.store(false, std::memory_order_seq_cst);
+    {
+        std::lock_guard<std::mutex> lock(worker_mutex_);
+        pausing_workers_.store(false, std::memory_order_seq_cst);
+    }
     capture_enabled_.store(prev_capture_enabled, std::memory_order_release);
     depth_cv_.notify_all();
     tsdf_cv_.notify_all();
@@ -1099,6 +1191,9 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
 }
 
 void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packet) {
+    if (depth_stopped_.load(std::memory_order_acquire)) {
+        return;
+    }
     const auto t_start = std::chrono::steady_clock::now();
 
     const bool has_dense =
@@ -1176,6 +1271,9 @@ void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packe
 }
 
 void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packet) {
+    if (depth_stopped_.load(std::memory_order_acquire)) {
+        return;
+    }
     if (packet.rgb_full.empty() ||
         packet.cpu_intrinsics.width <= 0 ||
         packet.cpu_intrinsics.height <= 0) {
@@ -1270,6 +1368,10 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
             }
         }
         invoke_ms = depth_estimator_.GetLastInferenceMs();
+    }
+
+    if (depth_stopped_.load(std::memory_order_acquire)) {
+        return;
     }
 
     const auto t_after_depth = std::chrono::steady_clock::now();
@@ -1443,24 +1545,31 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
 }
 
 void ReconstructionPipeline::DepthWorkerLoop() {
-    while (running_.load(std::memory_order_acquire)) {
+    while (running_.load(std::memory_order_acquire) &&
+           !depth_stopped_.load(std::memory_order_acquire)) {
         if (pausing_workers_.load(std::memory_order_acquire)) {
             depth_in_flight_.store(false, std::memory_order_seq_cst);
             idle_cv_.notify_all();
             std::unique_lock<std::mutex> lock(worker_mutex_);
-            depth_cv_.wait_for(lock, std::chrono::milliseconds(1));
+            depth_cv_.wait(lock, [this]() {
+                return !pausing_workers_.load(std::memory_order_acquire) ||
+                       !running_.load(std::memory_order_acquire) ||
+                       depth_stopped_.load(std::memory_order_acquire);
+            });
             continue;
         }
 
         depth_in_flight_.store(true, std::memory_order_seq_cst);
         KeyframePacket packet;
         if (pausing_workers_.load(std::memory_order_acquire) ||
+            depth_stopped_.load(std::memory_order_acquire) ||
             !capture_to_depth_queue_.TryPop(packet)) {
             depth_in_flight_.store(false, std::memory_order_seq_cst);
             idle_cv_.notify_all();
 
             std::unique_lock<std::mutex> lock(worker_mutex_);
-            if (!running_.load(std::memory_order_acquire)) {
+            if (!running_.load(std::memory_order_acquire) ||
+                depth_stopped_.load(std::memory_order_acquire)) {
                 break;
             }
             if (capture_to_depth_queue_.Empty() ||
@@ -1486,7 +1595,10 @@ void ReconstructionPipeline::TsdfWorkerLoop() {
             tsdf_in_flight_.store(false, std::memory_order_seq_cst);
             idle_cv_.notify_all();
             std::unique_lock<std::mutex> lock(worker_mutex_);
-            tsdf_cv_.wait_for(lock, std::chrono::milliseconds(1));
+            tsdf_cv_.wait(lock, [this]() {
+                return !pausing_workers_.load(std::memory_order_acquire) ||
+                       !running_.load(std::memory_order_acquire);
+            });
             continue;
         }
 

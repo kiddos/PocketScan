@@ -336,6 +336,14 @@ class NativeReconstructionEngine {
         }
     }
 
+    fun stopDepthInferenceForReconstruction() {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeStopDepthInferenceForReconstruction(nativeHandle)
+            }
+        }
+    }
+
     fun setRoiClippingEnabled(enabled: Boolean) {
         readLock.withLock {
             if (nativeHandle != 0L) {
@@ -517,6 +525,7 @@ class NativeReconstructionEngine {
     external fun nativeGetCameraViewProjectionMatrix(handle: Long, outMatrix: FloatArray): Boolean
     external fun nativeSetMeshPreviewEnabled(handle: Long, enabled: Boolean)
     external fun nativeSetCaptureEnabled(handle: Long, enabled: Boolean)
+    external fun nativeStopDepthInferenceForReconstruction(handle: Long)
     external fun nativeSetRoiClippingEnabled(handle: Long, enabled: Boolean)
     external fun nativeSetMaxDepthMeters(handle: Long, maxDepthMeters: Float)
     external fun nativeGetPreviewMeshVersion(handle: Long): Long

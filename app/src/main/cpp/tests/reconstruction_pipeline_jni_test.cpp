@@ -850,5 +850,114 @@ TEST(ReconstructionPipelineJniTest, ZeroArCoreScanBootstrapsAndReconstructsUsing
     pipeline.Shutdown();
 }
 
+TEST(ReconstructionPipelineJniTest, StopDepthInferenceForReconstructionReleasesDepthAndExportsMesh) {
+    ScopedMockJniEnv mock_jni;
+    JNIEnv* env = &mock_jni.env;
+    ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
+
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(models_dir.empty());
+    const std::string model_path =
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
+    jstring j_cache_dir = mock_jni.MakeJString("/tmp/pocketscan_jni_stop_depth_cache");
+    jstring j_model_path = mock_jni.MakeJString(model_path);
+
+    const jlong handle =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeCreateEngine(
+            env,
+            /*thiz=*/nullptr,
+            /*asset_manager=*/nullptr,
+            j_cache_dir,
+            j_model_path,
+            /*voxel_size_meters=*/0.005f,
+            /*sdf_trunc_meters=*/0.020f);
+    ASSERT_NE(handle, 0L);
+
+    auto* pipeline = reinterpret_cast<ReconstructionPipeline*>(static_cast<intptr_t>(handle));
+    pipeline->SetTargetDepthResolution(64, 64);
+
+    constexpr int kW = 64;
+    constexpr int kH = 64;
+    std::vector<uint8_t> y_plane(static_cast<size_t>(kW * kH), 155);
+    std::vector<uint8_t> u_plane(static_cast<size_t>((kW / 2) * (kH / 2)), 120);
+    std::vector<uint8_t> v_plane(static_cast<size_t>((kW / 2) * (kH / 2)), 135);
+
+    BenchmarkArCoreTracker mock_tracker;
+    mock_tracker.SetGatekeeperConfig(pipeline->GetArCoreTracker().GetGatekeeperConfig());
+    for (int i = 0; i < 3; ++i) {
+        KeyframePacket captured;
+        LockFreeRingBuffer<KeyframePacket, 4> tmp_queue;
+        const bool ok = mock_tracker.ProcessMockFrame(
+            BuildSyntheticMockArFrame(
+                static_cast<uint64_t>(i),
+                1'000'000'000LL + static_cast<int64_t>(i) * 100'000'000LL,
+                0.06f * static_cast<float>(i),
+                y_plane,
+                u_plane,
+                v_plane,
+                kW,
+                kH),
+            tmp_queue,
+            &captured,
+            pipeline->IsCaptureEnabled());
+        if (ok) {
+            ASSERT_TRUE(pipeline->EnqueueKeyframePacket(std::move(captured)));
+        }
+    }
+    ASSERT_TRUE(pipeline->FlushInFlightQueues(10000));
+    ASSERT_GE(pipeline->GetKeyframeCount(), 1);
+    ASSERT_TRUE(pipeline->GetDepthEstimator().IsInitialized());
+
+    // Push an already-inferred MetricKeyframe into depth_to_tsdf_queue_ and confirm
+    // StopDepthInferenceForReconstruction drains it into the TSDF volume.
+    MetricKeyframe queued_mkf;
+    queued_mkf.frame_id = 999;
+    queued_mkf.timestamp_ns = 2'000'000'000LL;
+    queued_mkf.T_wc = Eigen::Matrix4f::Identity();
+    queued_mkf.depth_intrinsics = Intrinsics{55.0f, 55.0f, 32.0f, 32.0f, kW, kH};
+    queued_mkf.metric_depth_m.assign(static_cast<size_t>(kW * kH), 1.0f);
+    queued_mkf.rgb_aligned.assign(static_cast<size_t>(kW * kH * 3), 180);
+    const int kfs_before_stop = pipeline->GetKeyframeCount();
+    ASSERT_TRUE(pipeline->GetDepthToTsdfQueue().PushDropOldest(std::move(queued_mkf)));
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeStopDepthInferenceForReconstruction(
+        env, nullptr, handle);
+
+    EXPECT_TRUE(pipeline->IsDepthInferenceStopped());
+    EXPECT_FALSE(pipeline->GetDepthEstimator().IsInitialized());
+    EXPECT_TRUE(pipeline->GetCaptureToDepthQueue().Empty());
+    EXPECT_TRUE(pipeline->GetDepthToTsdfQueue().Empty());
+    EXPECT_EQ(pipeline->GetKeyframeCount(), kfs_before_stop + 1);
+
+    // Enqueuing raw keyframes while depth inference is stopped must be rejected.
+    KeyframePacket late_pkt;
+    late_pkt.frame_id = 1000;
+    EXPECT_FALSE(pipeline->EnqueueKeyframePacket(std::move(late_pkt)));
+
+    // Export must still succeed using the integrated keyframes.
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / "pocketscan_stop_depth_export_test";
+    std::filesystem::remove_all(tmp_dir);
+    const std::string glb_path = (tmp_dir / "stopped_depth_model.glb").string();
+    const std::string obj_path = (tmp_dir / "stopped_depth_model.obj").string();
+
+    jstring j_glb_path = mock_jni.MakeJString(glb_path);
+    jstring j_obj_path = mock_jni.MakeJString(obj_path);
+    jobject summary_obj =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMesh(
+            env, nullptr, handle, j_glb_path, j_obj_path);
+    ASSERT_NE(summary_obj, nullptr);
+    const auto* summary = static_cast<MockCreatedObject*>(summary_obj);
+    EXPECT_TRUE(summary->success) << summary->error_message;
+    EXPECT_GT(summary->vertex_count, 0);
+    EXPECT_GT(summary->triangle_count, 0);
+    EXPECT_TRUE(std::filesystem::exists(glb_path));
+    EXPECT_TRUE(std::filesystem::exists(obj_path));
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
+        env, nullptr, handle);
+    JNI_OnUnload(&mock_jni.vm, nullptr);
+}
+
 }  // namespace
 }  // namespace pocketscan

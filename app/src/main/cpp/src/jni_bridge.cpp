@@ -771,6 +771,17 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetCaptureEna
 }
 
 JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeStopDepthInferenceForReconstruction(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->StopDepthInferenceForReconstruction();
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetRoiClippingEnabled(
     JNIEnv* /*env*/,
     jobject /*thiz*/,

@@ -367,6 +367,12 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetCaptureEna
     jboolean enabled);
 
 JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeStopDepthInferenceForReconstruction(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle);
+
+JNIEXPORT void JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetRoiClippingEnabled(
     JNIEnv* env,
     jobject thiz,
