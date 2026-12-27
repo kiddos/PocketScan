@@ -107,11 +107,11 @@ class ScanOverlayRenderer(
 
     private val pipQuadVertices: FloatBuffer = createFloatBuffer(
         floatArrayOf(
-            // Upper-right corner PiP quad below top HUD in NDC: x in [0.40, 0.92], y in [0.28, 0.62]
-            0.40f, 0.28f, 0f, 1f,
-            0.92f, 0.28f, 1f, 1f,
-            0.40f, 0.62f, 0f, 0f,
-            0.92f, 0.62f, 1f, 0f
+            // Upper-right corner PiP quad below top HUD in NDC: x in [0.40, 0.92], y in [0.14, 0.48]
+            0.40f, 0.14f, 0f, 1f,
+            0.92f, 0.14f, 1f, 1f,
+            0.40f, 0.48f, 0f, 0f,
+            0.92f, 0.48f, 1f, 0f
         )
     )
 
