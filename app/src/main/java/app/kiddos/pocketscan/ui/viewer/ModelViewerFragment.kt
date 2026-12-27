@@ -6,13 +6,18 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.Choreographer
 import android.view.GestureDetector
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
@@ -37,6 +42,9 @@ import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Skybox
 import com.google.android.filament.VertexBuffer
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import io.github.sceneview.SceneView
 import io.github.sceneview.math.Direction
 import io.github.sceneview.math.Position
@@ -87,6 +95,7 @@ class ModelViewerFragment : Fragment() {
     private var isWatertight: Boolean = false
     private var boundaryEdgeCount: Int = 0
     private var isReprocessing: Boolean = false
+    private var lastShareBaseName: String = DEFAULT_SHARE_BASE_NAME
 
     private var shadingMode: ViewerShadingMode = ViewerShadingMode.SHADED
     private var isGridVisible: Boolean = true
@@ -630,11 +639,21 @@ class ModelViewerFragment : Fragment() {
         }
 
         binding.btnShareGlb.setOnClickListener {
-            shareModelFile(resolveGlbFile(), "model/gltf-binary", "Share 3D Model (.GLB)", "model.glb")
+            showShareFileNameDialog(
+                file = resolveGlbFile(),
+                mimeType = "model/gltf-binary",
+                chooserTitle = "Share 3D Model (.GLB)",
+                extension = ".glb"
+            )
         }
 
         binding.btnShareObj.setOnClickListener {
-            shareModelFile(resolveObjFile(), "model/obj", "Share 3D Mesh (.OBJ)", "model.obj")
+            showShareFileNameDialog(
+                file = resolveObjFile(),
+                mimeType = "model/obj",
+                chooserTitle = "Share 3D Mesh (.OBJ)",
+                extension = ".obj"
+            )
         }
     }
 
@@ -965,6 +984,76 @@ class ModelViewerFragment : Fragment() {
         customSkybox = null
     }
 
+    private fun showShareFileNameDialog(
+        file: File,
+        mimeType: String,
+        chooserTitle: String,
+        extension: String
+    ) {
+        if (!file.exists()) {
+            Toast.makeText(
+                requireContext(),
+                "Exported file not found: ${file.name}",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        val ctx = requireContext()
+        val horizontalMarginPx = (24 * resources.displayMetrics.density).toInt()
+        val topMarginPx = (8 * resources.displayMetrics.density).toInt()
+
+        val editText = TextInputEditText(ctx).apply {
+            setText(lastShareBaseName)
+            setSelection(0, lastShareBaseName.length)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        val inputLayout = TextInputLayout(ctx).apply {
+            hint = "File name"
+            suffixText = extension
+            isErrorEnabled = true
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            addView(editText)
+        }
+        val container = FrameLayout(ctx).apply {
+            setPadding(horizontalMarginPx, topMarginPx, horizontalMarginPx, 0)
+            addView(inputLayout)
+        }
+
+        val dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle(chooserTitle)
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Share") { _, _ ->
+                val baseName = editText.text?.toString()?.trim().orEmpty()
+                if (validateShareBaseName(baseName) == null) {
+                    lastShareBaseName = baseName
+                    shareModelFile(file, mimeType, chooserTitle, "$baseName$extension")
+                }
+            }
+            .create()
+
+        dialog.setOnShowListener {
+            val positiveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            fun updateValidationState(text: CharSequence?) {
+                val error = validateShareBaseName(text?.toString().orEmpty())
+                inputLayout.error = error
+                positiveButton.isEnabled = (error == null)
+            }
+            updateValidationState(editText.text)
+            editText.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    updateValidationState(s)
+                }
+            })
+        }
+
+        dialog.show()
+    }
+
     private fun shareModelFile(
         file: File,
         mimeType: String,
@@ -1033,6 +1122,18 @@ class ModelViewerFragment : Fragment() {
         private const val ARG_IS_WATERTIGHT = "arg_is_watertight"
         private const val ARG_BOUNDARY_EDGE_COUNT = "arg_boundary_edge_count"
         private const val TARGET_NORMALIZED_EXTENT = 0.95f
+        internal const val DEFAULT_SHARE_BASE_NAME = "model"
+        private val INVALID_FILE_NAME_CHARS = Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]")
+
+        internal fun validateShareBaseName(rawInput: String): String? {
+            val trimmed = rawInput.trim()
+            if (trimmed.isEmpty()) return "Filename cannot be empty"
+            if (trimmed == "." || trimmed == "..") return "Invalid filename"
+            if (INVALID_FILE_NAME_CHARS.containsMatchIn(trimmed)) {
+                return "Cannot contain / \\ : * ? \" < > |"
+            }
+            return null
+        }
 
         internal fun prepareFileForShare(
             sourceFile: File,

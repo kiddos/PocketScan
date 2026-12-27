@@ -4,6 +4,7 @@ import app.kiddos.pocketscan.provider.ModelFileProvider
 import app.kiddos.pocketscan.ui.viewer.ModelViewerFragment
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -48,5 +49,44 @@ class ModelShareTest {
         assertEquals("model.glb", prepared.name)
         assertEquals(File(cacheDir, "share/model.glb").absolutePath, prepared.absolutePath)
         assertArrayEquals(payload, prepared.readBytes())
+    }
+
+    @Test
+    fun prepareFileForShare_supportsCustomFileName() {
+        val scanDir = tempFolder.newFolder("scans", "scan_456")
+        val cacheDir = tempFolder.newFolder("cache")
+        val payload = byteArrayOf(0x76, 0x20, 0x31, 0x20, 0x32)
+        val source = File(scanDir, "model.obj").apply { writeBytes(payload) }
+
+        val prepared = ModelViewerFragment.prepareFileForShare(source, cacheDir, "desk_lamp.obj")
+
+        assertEquals("desk_lamp.obj", prepared.name)
+        assertEquals(File(cacheDir, "share/desk_lamp.obj").absolutePath, prepared.absolutePath)
+        assertArrayEquals(payload, prepared.readBytes())
+    }
+
+    @Test
+    fun validateShareBaseName_acceptsValidNames() {
+        assertNull(ModelViewerFragment.validateShareBaseName("model"))
+        assertNull(ModelViewerFragment.validateShareBaseName("desk_lamp-01"))
+        assertNull(ModelViewerFragment.validateShareBaseName("  living room table  "))
+        assertNull(ModelViewerFragment.validateShareBaseName("scan.v2"))
+    }
+
+    @Test
+    fun validateShareBaseName_rejectsBlankReservedAndInvalidChars() {
+        assertNotNull(ModelViewerFragment.validateShareBaseName(""))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("   "))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("."))
+        assertNotNull(ModelViewerFragment.validateShareBaseName(".."))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("a/b"))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("a\\b"))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("a:b"))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("a*b"))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("a?b"))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("a\"b"))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("a<b>c"))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("a|b"))
+        assertNotNull(ModelViewerFragment.validateShareBaseName("a\nb"))
     }
 }
