@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.util.Log
 import android.view.Choreographer
 import android.view.GestureDetector
 import android.view.LayoutInflater
@@ -677,6 +678,9 @@ class ModelViewerFragment : Fragment() {
         val objFile = resolveObjFile()
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+            val tStart = System.nanoTime()
+            val rawBytes = if (rawFile.exists()) rawFile.length() else -1L
+            Log.i("PocketScanViewer", "reprocessMeshInViewer start: raw=${rawFile.absolutePath} (${rawBytes}B), mode=${options.mode}, smooth=$currentSmoothingMode")
             val summary = NativeReconstructionEngine.reprocessMesh(
                 rawMeshPath = rawFile.absolutePath,
                 outputGlbPath = glbFile.absolutePath,
@@ -684,6 +688,10 @@ class ModelViewerFragment : Fragment() {
                 smoothingMode = currentSmoothingMode,
                 options = options
             )
+            val elapsedMs = (System.nanoTime() - tStart) / 1_000_000.0
+            val glbExists = glbFile.exists()
+            val glbBytes = if (glbExists) glbFile.length() else 0L
+            Log.i("PocketScanViewer", "reprocessMeshInViewer done in %.1fms: success=${summary.success}, glbExists=$glbExists (${glbBytes}B), verts=${summary.vertexCount}, tris=${summary.triangleCount}, wt=${summary.isWatertight}, boundary=${summary.boundaryEdgeCount}, err=\"${summary.errorMessage}\"".format(elapsedMs))
 
             withContext(Dispatchers.Main) {
                 isReprocessing = false
@@ -707,9 +715,12 @@ class ModelViewerFragment : Fragment() {
                         runCatching {
                             loadModelIntoRoot(binding.sceneView, root, glbFile)
                             applyBackdropTheme(isLightTheme)
+                        }.onFailure { err ->
+                            Log.e("PocketScanViewer", "Failed to reload reprocessed GLB: ${glbFile.absolutePath}", err)
                         }
                     }
                 } else {
+                    Log.w("PocketScanViewer", "reprocessMeshInViewer failed: ${summary.errorMessage}")
                     Toast.makeText(
                         requireContext(),
                         "Rebuild failed: ${summary.errorMessage}",

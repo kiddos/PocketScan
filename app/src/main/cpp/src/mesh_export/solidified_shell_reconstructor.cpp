@@ -57,6 +57,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
     const float inv_h = 1.0f / h;
     const float band = R + 2.0f * h;
     const bool has_colors = (raw_mesh->vertex_colors_.size() == raw_mesh->vertices_.size());
+    POCKETSCAN_MESH_LOGI("ReconstructSolidifiedShell start: in=(%zu verts, %zu tris), h=%.4fm, thickness=%.1fmm, closing=%.1fmm, band=%.4fm, max_tris=%zu",
+         raw_mesh->vertices_.size(), raw_mesh->triangles_.size(), h,
+         options.shell_thickness_mm, options.shell_closing_radius_mm, band, max_triangles);
 
     // Sparse 8^3 block-hashed narrow-band UDF grid
     constexpr int kBlk = 8;
@@ -167,6 +170,10 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
     }
 
     // Pass 2: 26-neighbor Euclidean wavefront propagation out to band = R + 2h
+    const auto t_p1_end = std::chrono::steady_clock::now();
+    POCKETSCAN_MESH_LOGI("ReconstructSolidifiedShell pass1 raster: seeds=%zu, blks=%zu, %.1fms",
+         queue_a.size(), blocks.size(),
+         std::chrono::duration<double, std::milli>(t_p1_end - t_start).count());
     std::vector<SeedCoord> queue_b;
     queue_b.reserve(queue_a.size());
     const int max_rings = std::min(16, static_cast<int>(std::ceil(band * inv_h)) + 2);
@@ -363,25 +370,41 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
         return raw_mesh;
     }
 
+    const size_t extracted_verts = out_mesh->vertices_.size();
+    const size_t extracted_tris = out_mesh->triangles_.size();
     out_mesh->RemoveDuplicatedVertices();
     out_mesh->RemoveDegenerateTriangles();
     out_mesh->RemoveUnreferencedVertices();
     out_mesh = out_mesh->FilterSmoothTaubin(3, 0.5, -0.53);
     RepairNonManifoldEdges(*out_mesh);
-    if (InspectMeshTopology(*out_mesh).boundary_edge_count > 0) {
+    const size_t b_before = InspectMeshTopology(*out_mesh).boundary_edge_count;
+    if (b_before > 0) {
         FillMeshHoles(*out_mesh, 100000, /*force_watertight=*/true, /*fairing_iterations=*/1);
         RepairNonManifoldEdges(*out_mesh);
+        POCKETSCAN_MESH_LOGI("ReconstructSolidifiedShell hole-fill: boundary %zu -> %zu",
+             b_before, InspectMeshTopology(*out_mesh).boundary_edge_count);
     }
     if (max_triangles > 0 && out_mesh->triangles_.size() > max_triangles) {
+        const size_t pre_dec = out_mesh->triangles_.size();
+        const auto t_dec = std::chrono::steady_clock::now();
         out_mesh = out_mesh->SimplifyQuadricDecimation(static_cast<int>(max_triangles));
+        POCKETSCAN_MESH_LOGI("ReconstructSolidifiedShell decimate: %zu -> %zu tris in %.1fms",
+             pre_dec, out_mesh->triangles_.size(),
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dec).count());
     }
     EnsureOutwardWinding(*out_mesh);
     out_mesh->ComputeVertexNormals(true);
 
-    POCKETSCAN_MESH_LOGI("ReconstructSolidifiedShell done in %.1fms: h=%.4fm t=%.1fmm close=%.1fmm blks=%zu -> (%zu verts, %zu tris)",
+    const double blk_mb = (static_cast<double>(blocks.size()) * static_cast<double>(kBlkVol) *
+                           static_cast<double>(sizeof(UdfVoxel))) / (1024.0 * 1024.0);
+    const MeshWatertightStats final_topo = InspectMeshTopology(*out_mesh);
+    POCKETSCAN_MESH_LOGI("ReconstructSolidifiedShell done in %.1fms: h=%.4fm t=%.1fmm close=%.1fmm blks=%zu(%.1fMB) extracted=(%zu,%zu) -> (%zu verts, %zu tris), watertight=%d, boundary=%zu, non_manifold=%zu, rss=%.1fMB",
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count(),
          h, options.shell_thickness_mm, options.shell_closing_radius_mm,
-         blocks.size(), out_mesh->vertices_.size(), out_mesh->triangles_.size());
+         blocks.size(), blk_mb, extracted_verts, extracted_tris,
+         out_mesh->vertices_.size(), out_mesh->triangles_.size(),
+         final_topo.is_watertight ? 1 : 0, final_topo.boundary_edge_count,
+         final_topo.non_manifold_edge_count, pocketscan::log::GetProcessRssMb());
     return out_mesh;
 }
 

@@ -12,18 +12,14 @@
 
 #include "image_preprocess_neon.h"
 
+#include "pocketscan_log.h"
 #ifdef __ANDROID__
 #include <android/asset_manager.h>
-#include <android/log.h>
 #include <dlfcn.h>
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanDepth", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanDepth", __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketScanDepth", __VA_ARGS__)
-#else
-#define LOGI(...)
-#define LOGW(...)
-#define LOGE(...)
 #endif
+#define LOGI(...) POCKETSCAN_LOGI("PocketScanDepth", __VA_ARGS__)
+#define LOGW(...) POCKETSCAN_LOGW("PocketScanDepth", __VA_ARGS__)
+#define LOGE(...) POCKETSCAN_LOGE("PocketScanDepth", __VA_ARGS__)
 
 // ============================================================================
 // Portable TFL3 FlatBuffer Helpers (Available on Both Android & Host)

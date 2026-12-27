@@ -27,6 +27,7 @@
 #include "keyframe_packet.h"
 #include "lock_free_ring_buffer.h"
 #include "metric_depth_aligner.h"
+#include "pocketscan_log.h"
 #include "pose_graph_optimizer.h"
 #include "projective_icp.h"
 #include "reconstruction_pipeline.h"
@@ -314,6 +315,7 @@ int main(int argc, char** argv) {
             return (i + 1 < argc) ? std::string(argv[++i]) : "";
         };
         if (arg == "--mode") mode = next_val();
+        else if (arg == "--verbose" || arg == "-v") pocketscan::log::SetHostLoggingEnabled(true);
         else if (arg == "--data-dir") data_dir = next_val();
         else if (arg == "--cache-dir") cache_dir = next_val();
         else if (arg == "--out-dir") out_dir = next_val();

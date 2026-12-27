@@ -1,6 +1,7 @@
 package app.kiddos.pocketscan.engine
 
 import android.content.res.AssetManager
+import android.util.Log
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.withLock
 
@@ -217,6 +218,7 @@ class NativeReconstructionEngine {
     fun extractAndExportMesh(outputGlbPath: String, outputObjPath: String): MeshExportSummary {
         readLock.withLock {
             if (nativeHandle == 0L) {
+                Log.e(TAG, "extractAndExportMesh: engine not initialized (glb=$outputGlbPath)")
                 return MeshExportSummary(
                     success = false,
                     vertexCount = 0,
@@ -226,7 +228,12 @@ class NativeReconstructionEngine {
                     errorMessage = "Engine not initialized"
                 )
             }
-            return nativeExtractAndExportMesh(nativeHandle, outputGlbPath, outputObjPath)
+            val t0 = System.nanoTime()
+            Log.i(TAG, "extractAndExportMesh start: glb=$outputGlbPath, obj=$outputObjPath")
+            val summary = nativeExtractAndExportMesh(nativeHandle, outputGlbPath, outputObjPath)
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+            Log.i(TAG, "extractAndExportMesh done in %.1fms: success=${summary.success}, verts=${summary.vertexCount}, tris=${summary.triangleCount}, wt=${summary.isWatertight}, boundary=${summary.boundaryEdgeCount}, err=\"${summary.errorMessage}\"".format(elapsedMs))
+            return summary
         }
     }
 
@@ -237,6 +244,7 @@ class NativeReconstructionEngine {
     ): MeshExportSummary {
         readLock.withLock {
             if (nativeHandle == 0L) {
+                Log.e(TAG, "extractAndExportMeshWithCache: engine not initialized (glb=$outputGlbPath, raw=$rawMeshCachePath)")
                 return MeshExportSummary(
                     success = false,
                     vertexCount = 0,
@@ -246,12 +254,17 @@ class NativeReconstructionEngine {
                     errorMessage = "Engine not initialized"
                 )
             }
-            return nativeExtractAndExportMeshWithCache(
+            val t0 = System.nanoTime()
+            Log.i(TAG, "extractAndExportMeshWithCache start: glb=$outputGlbPath, obj=$outputObjPath, raw=$rawMeshCachePath")
+            val summary = nativeExtractAndExportMeshWithCache(
                 nativeHandle,
                 outputGlbPath,
                 outputObjPath,
                 rawMeshCachePath
             )
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+            Log.i(TAG, "extractAndExportMeshWithCache done in %.1fms: success=${summary.success}, verts=${summary.vertexCount}, tris=${summary.triangleCount}, wt=${summary.isWatertight}, boundary=${summary.boundaryEdgeCount}, err=\"${summary.errorMessage}\"".format(elapsedMs))
+            return summary
         }
     }
 
@@ -338,9 +351,15 @@ class NativeReconstructionEngine {
 
     fun stopDepthInferenceForReconstruction() {
         readLock.withLock {
-            if (nativeHandle != 0L) {
-                nativeStopDepthInferenceForReconstruction(nativeHandle)
+            if (nativeHandle == 0L) {
+                Log.w(TAG, "stopDepthInferenceForReconstruction: engine not initialized")
+                return
             }
+            val t0 = System.nanoTime()
+            Log.i(TAG, "stopDepthInferenceForReconstruction start")
+            nativeStopDepthInferenceForReconstruction(nativeHandle)
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+            Log.i(TAG, "stopDepthInferenceForReconstruction done in %.1fms".format(elapsedMs))
         }
     }
 
@@ -600,6 +619,8 @@ class NativeReconstructionEngine {
     ): MeshExportSummary
 
     companion object {
+        private const val TAG = "PocketScanEngine"
+
         init {
             System.loadLibrary("pocketscan")
         }
@@ -611,7 +632,9 @@ class NativeReconstructionEngine {
             smoothingMode: MeshSmoothingMode,
             options: MeshExportOptions
         ): MeshExportSummary {
-            return NativeReconstructionEngine().nativeReprocessMesh(
+            val t0 = System.nanoTime()
+            Log.i(TAG, "reprocessMesh start: raw=$rawMeshPath, glb=$outputGlbPath, mode=${options.mode}, smooth=$smoothingMode")
+            val summary = NativeReconstructionEngine().nativeReprocessMesh(
                 rawMeshPath = rawMeshPath,
                 outputGlbPath = outputGlbPath,
                 outputObjPath = outputObjPath,
@@ -628,6 +651,9 @@ class NativeReconstructionEngine {
                 cutawayPaddingMm = options.cutawayPaddingMm,
                 cutawaySealPinholes = options.cutawaySealPinholes
             )
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+            Log.i(TAG, "reprocessMesh done in %.1fms: success=${summary.success}, verts=${summary.vertexCount}, tris=${summary.triangleCount}, wt=${summary.isWatertight}, boundary=${summary.boundaryEdgeCount}, err=\"${summary.errorMessage}\"".format(elapsedMs))
+            return summary
         }
     }
 }

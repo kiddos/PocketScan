@@ -8,6 +8,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.Surface
 import android.view.View
@@ -730,13 +731,25 @@ class ArScanFragment : Fragment() {
         val rawMeshFile = File(scanDir, "raw_mesh.bin")
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+            val tStart = System.nanoTime()
+            Log.i("PocketScanUI", "Finish&Reconstruct start: scanId=$scanId, mode=${exportOptions.mode}, smooth=${configSnapshot.meshSmoothingMode}, kfs=$latestKeyframeCount, dir=${scanDir.absolutePath}")
             engine.stopDepthInferenceForReconstruction()
             val summary: MeshExportSummary = engine.extractAndExportMeshWithCache(
                 outputGlbPath = glbFile.absolutePath,
                 outputObjPath = objFile.absolutePath,
                 rawMeshCachePath = rawMeshFile.absolutePath
             )
-            val succeeded = summary.success && glbFile.exists()
+            val elapsedMs = (System.nanoTime() - tStart) / 1_000_000.0
+            val glbExists = glbFile.exists()
+            val glbBytes = if (glbExists) glbFile.length() else 0L
+            val objBytes = if (objFile.exists()) objFile.length() else 0L
+            val rawBytes = if (rawMeshFile.exists()) rawMeshFile.length() else 0L
+            val succeeded = summary.success && glbExists
+            if (succeeded) {
+                Log.i("PocketScanUI", "Finish&Reconstruct done in %.1fms: scanId=$scanId, glb=${glbBytes}B, obj=${objBytes}B, raw=${rawBytes}B, verts=${summary.vertexCount}, tris=${summary.triangleCount}, wt=${summary.isWatertight}, boundary=${summary.boundaryEdgeCount}".format(elapsedMs))
+            } else {
+                Log.e("PocketScanUI", "Finish&Reconstruct failed in %.1fms: scanId=$scanId, success=${summary.success}, glbExists=$glbExists, glb=${glbBytes}B, obj=${objBytes}B, raw=${rawBytes}B, err=\"${summary.errorMessage}\"".format(elapsedMs))
+            }
             if (!succeeded) {
                 // Full engine reset so the user can start fresh after a failed export.
                 val resetOk = engine.init(
@@ -744,6 +757,7 @@ class ArScanFragment : Fragment() {
                     cacheDir = ctx.cacheDir.absolutePath,
                     config = configSnapshot
                 )
+                Log.w("PocketScanUI", "Finish&Reconstruct recovery engine.init: resetOk=$resetOk")
                 if (resetOk) {
                     engine.setMeshPreviewEnabled(configSnapshot.showMeshPreview)
                     engine.setCaptureEnabled(false)

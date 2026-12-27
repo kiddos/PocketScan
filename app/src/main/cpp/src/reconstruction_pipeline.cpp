@@ -1,5 +1,6 @@
 #include "reconstruction_pipeline.h"
 #include "image_preprocess_neon.h"
+#include "pocketscan_log.h"
 
 #include <algorithm>
 #include <chrono>
@@ -10,16 +11,9 @@
 #include <utility>
 #include <vector>
 
-#ifdef __ANDROID__
-#include <android/log.h>
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanPipeline", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanPipeline", __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketScanPipeline", __VA_ARGS__)
-#else
-#define LOGI(...)
-#define LOGW(...)
-#define LOGE(...)
-#endif
+#define LOGI(...) POCKETSCAN_LOGI("PocketScanPipeline", __VA_ARGS__)
+#define LOGW(...) POCKETSCAN_LOGW("PocketScanPipeline", __VA_ARGS__)
+#define LOGE(...) POCKETSCAN_LOGE("PocketScanPipeline", __VA_ARGS__)
 
 namespace pocketscan {
 
@@ -251,7 +245,7 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
 
     {
         std::unique_lock<std::mutex> lock(worker_mutex_);
-        idle_cv_.wait_for(
+        const bool paused_idle = idle_cv_.wait_for(
             lock,
             std::chrono::milliseconds(5000),
             [this]() {
@@ -259,6 +253,11 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
                         !tsdf_in_flight_.load(std::memory_order_seq_cst)) ||
                        !running_.load(std::memory_order_acquire);
             });
+        if (!paused_idle) {
+            LOGW("Reconfigure: timed out waiting for workers to become idle (depth_in_flight=%d, tsdf_in_flight=%d)",
+                 depth_in_flight_.load(std::memory_order_seq_cst) ? 1 : 0,
+                 tsdf_in_flight_.load(std::memory_order_seq_cst) ? 1 : 0);
+        }
     }
 
     capture_to_depth_queue_.Clear();
@@ -611,7 +610,16 @@ bool ReconstructionPipeline::FlushInFlightQueues(int timeout_ms) {
             break;
         }
         if (std::chrono::steady_clock::now() >= deadline) {
-            return AreQueuesAndWorkersIdle();
+            const bool idle = AreQueuesAndWorkersIdle();
+            if (!idle) {
+                LOGW("FlushInFlightQueues: timed out after %dms (cap_empty=%d, depth_in_flight=%d, tsdf_empty=%d, tsdf_in_flight=%d)",
+                     timeout_ms,
+                     capture_to_depth_queue_.Empty() ? 1 : 0,
+                     depth_in_flight_.load(std::memory_order_seq_cst) ? 1 : 0,
+                     depth_to_tsdf_queue_.Empty() ? 1 : 0,
+                     tsdf_in_flight_.load(std::memory_order_seq_cst) ? 1 : 0);
+            }
+            return idle;
         }
     }
     return AreQueuesAndWorkersIdle();
@@ -748,7 +756,13 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
         capture_enabled_.exchange(false, std::memory_order_seq_cst);
 
     // Drain all currently queued & in-flight keyframes cleanly first
-    FlushInFlightQueues();
+    const auto t_flush_start = std::chrono::steady_clock::now();
+    const bool flush_ok = FlushInFlightQueues();
+    const float flush_ms =
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_flush_start).count();
+    if (!flush_ok) {
+        LOGW("ExtractAndExportMesh: FlushInFlightQueues did not drain completely in %.1fms", flush_ms);
+    }
 
     // Pause workers during GlobalBA + TSDF re-integration + Marching Cubes export
     pausing_workers_.store(true, std::memory_order_seq_cst);
@@ -756,7 +770,7 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
     tsdf_cv_.notify_all();
     if (running_.load(std::memory_order_acquire)) {
         std::unique_lock<std::mutex> lock(worker_mutex_);
-        idle_cv_.wait_for(
+        const bool paused_ok = idle_cv_.wait_for(
             lock,
             std::chrono::milliseconds(5000),
             [this]() {
@@ -764,26 +778,49 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
                         !tsdf_in_flight_.load(std::memory_order_seq_cst)) ||
                        !running_.load(std::memory_order_acquire);
             });
+        if (!paused_ok) {
+            LOGW("ExtractAndExportMesh: timed out waiting for workers to pause (depth_in_flight=%d, tsdf_in_flight=%d)",
+                 depth_in_flight_.load(std::memory_order_seq_cst) ? 1 : 0,
+                 tsdf_in_flight_.load(std::memory_order_seq_cst) ? 1 : 0);
+        }
     }
 
     const size_t node_count = pose_graph_optimizer_.GetNodeCount();
     const BaConfig ba_cfg = pose_graph_optimizer_.GetBaConfig();
+    const TsdfPostProcessConfig pp_cfg = tsdf_manager_.GetPostProcessConfig();
+    const double alloc_mb = static_cast<double>(tsdf_manager_.GetAllocatedBytesEstimate()) / (1024.0 * 1024.0);
     {
         std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
-        LOGI("ExtractAndExportMesh start: nodes=%zu, cached=%zu, uncached=%zu, ba=%d(global=%d), q_drop=(%zu,%zu)",
+        LOGI("ExtractAndExportMesh start: glb=\"%s\", obj=\"%s\", raw_cache=\"%s\", max_tris=%zu, "
+             "extractor=%d, export_mode=%d, smooth_mode=%d, nodes=%zu, cached=%zu, uncached=%zu, "
+             "integrated_kfs=%d, blocks=%zu, alloc_mb=%.1f, ba=%d(global=%d), q_drop=(%zu,%zu), flush=%.1fms, rss=%.1fMB",
+             output_glb_path.empty() ? "<empty>" : output_glb_path.c_str(),
+             output_obj_path.empty() ? "<empty>" : output_obj_path.c_str(),
+             raw_mesh_cache_path.empty() ? "<empty>" : raw_mesh_cache_path.c_str(),
+             max_triangles,
+             static_cast<int>(tsdf_manager_.GetExtractionMethod()),
+             static_cast<int>(pp_cfg.export_options.mode),
+             static_cast<int>(pp_cfg.smoothing_mode),
              node_count, integrated_keyframes_.size(), uncached_integrated_keyframes_,
+             tsdf_manager_.GetIntegratedKeyframeCount(),
+             tsdf_manager_.GetAllocatedBlockCount(), alloc_mb,
              ba_cfg.enabled ? 1 : 0, ba_cfg.enable_global_ba ? 1 : 0,
-             capture_to_depth_queue_.DroppedCount(), depth_to_tsdf_queue_.DroppedCount());
+             capture_to_depth_queue_.DroppedCount(), depth_to_tsdf_queue_.DroppedCount(),
+             flush_ms, pocketscan::log::GetProcessRssMb());
     }
+    float ba_ms = 0.0f;
+    float reint_ms = 0.0f;
     if (ba_cfg.enabled && ba_cfg.enable_global_ba && node_count >= 2) {
+        const auto t_ba_start = std::chrono::steady_clock::now();
         const PoseGraphOptimizationResult opt =
             pose_graph_optimizer_.OptimizePoseGraph(ba_cfg.global_iterations);
+        ba_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_ba_start).count();
         const bool will_reintegrate = opt.converged &&
             (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 1.0f);
-        LOGI("ExtractAndExportMesh GlobalBA: converged=%d, loops=%zu, max_pose_corr=%.1fmm, max_scale_corr=%.1f%%, will_reintegrate=%d",
+        LOGI("ExtractAndExportMesh GlobalBA: converged=%d, loops=%zu, max_pose_corr=%.1fmm, max_scale_corr=%.1f%%, will_reintegrate=%d, %.1fms",
              opt.converged ? 1 : 0, opt.num_loop_closures,
              opt.max_pose_correction_m * 1000.0f, opt.max_scale_correction_pct,
-             will_reintegrate ? 1 : 0);
+             will_reintegrate ? 1 : 0, ba_ms);
         if (will_reintegrate) {
             std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
             if (uncached_integrated_keyframes_ > 0) {
@@ -793,13 +830,16 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
             } else if (!integrated_keyframes_.empty()) {
                 const size_t updated =
                     pose_graph_optimizer_.ApplyOptimizedPosesToKeyframes(integrated_keyframes_);
-                if (updated > 0) {
+                if (updated == 0) {
+                    LOGW("ExtractAndExportMesh: ApplyOptimizedPosesToKeyframes updated 0 of %zu keyframes; skipping re-integration",
+                         integrated_keyframes_.size());
+                } else {
                     const auto t_reint_start = std::chrono::steady_clock::now();
                     tsdf_manager_.Reset();
                     for (const auto& kf : integrated_keyframes_) {
                         tsdf_manager_.IntegrateKeyframe(kf);
                     }
-                    const float reint_ms =
+                    reint_ms =
                         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_reint_start).count();
                     LOGI("ExtractAndExportMesh: re-integrated %zu keyframes after g2o BA in %.1fms "
                          "(loop_closures=%zu, max_pose_corr=%.4fm, max_scale_corr=%.1f%%)",
@@ -818,12 +858,15 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
         keyframes_snapshot = integrated_keyframes_;
     }
 
+    const auto t_tsdf_export_start = std::chrono::steady_clock::now();
     const MeshExportResult res = tsdf_manager_.ExtractAndExportMesh(
         output_glb_path,
         output_obj_path,
         max_triangles,
         raw_mesh_cache_path,
         keyframes_snapshot.empty() ? nullptr : &keyframes_snapshot);
+    const float tsdf_export_ms =
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_tsdf_export_start).count();
 
     MeshExportSummary summary;
     summary.success = res.success;
@@ -837,10 +880,12 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
 
     const float export_ms =
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_export_start).count();
-    LOGI("ExtractAndExportMesh done in %.1fms: success=%d, verts=%d, tris=%d, watertight=%d, boundary=%d, err=\"%s\"",
-         export_ms, summary.success ? 1 : 0, summary.vertex_count, summary.triangle_count,
+    LOGI("ExtractAndExportMesh done in %.1fms (flush=%.1fms, ba=%.1fms, reint=%.1fms, tsdf_export=%.1fms): "
+         "success=%d, verts=%d, tris=%d, watertight=%d, boundary=%d, rss=%.1fMB, err=\"%s\"",
+         export_ms, flush_ms, ba_ms, reint_ms, tsdf_export_ms,
+         summary.success ? 1 : 0, summary.vertex_count, summary.triangle_count,
          summary.is_watertight ? 1 : 0, summary.boundary_edge_count,
-         summary.error_message.c_str());
+         pocketscan::log::GetProcessRssMb(), summary.error_message.c_str());
 
     {
         std::lock_guard<std::mutex> lock(worker_mutex_);
@@ -1177,6 +1222,10 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
         packed_indices = std::move(candidate_indices);
     }
 
+    const size_t preview_tris = packed_indices.size() / 3u;
+    const bool was_clustered = (total_tris > kPreviewMeshMaxTriangles);
+    const float preview_ms =
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - now).count();
     {
         std::lock_guard<std::mutex> lock(preview_mesh_mutex_);
         const uint64_t next_ver =
@@ -1188,6 +1237,8 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
         last_preview_extract_time_ = now;
         preview_mesh_version_.store(next_ver, std::memory_order_release);
     }
+    LOGI("MaybeUpdatePreviewMesh: kf=%d, raw_tris=%zu -> preview_tris=%zu, clustered=%d, %.1fms",
+         integrated_keyframes, total_tris, preview_tris, was_clustered ? 1 : 0, preview_ms);
 }
 
 void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packet) {
@@ -1298,6 +1349,8 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     {
         std::lock_guard<std::mutex> depth_lock(depth_estimator_mutex_);
         if (!depth_estimator_.IsInitialized()) {
+            LOGW("DepthWorker: skipping frame #%llu (DepthEstimator not initialized)",
+                 static_cast<unsigned long long>(packet.frame_id));
             return;
         }
         backend_name = depth_estimator_.GetActiveBackendName();
@@ -1309,6 +1362,8 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
                 dst_h);
         }
         if (dst_w <= 0 || dst_h <= 0) {
+            LOGW("DepthWorker: skipping frame #%llu (invalid target depth size %dx%d)",
+                 static_cast<unsigned long long>(packet.frame_id), dst_w, dst_h);
             return;
         }
         if (depth_rot_cw != 0) {
@@ -1516,6 +1571,10 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
             integrated_keyframes_.push_back(metric_kf);
         } else {
             ++uncached_integrated_keyframes_;
+            if (uncached_integrated_keyframes_ == 1) {
+                LOGW("TsdfWorker: reached keyframe cache cap (%zu); subsequent keyframes will not be cached for BA re-integration",
+                     kMaxCachedKeyframesForReintegration);
+            }
         }
     }
     const int integrated_count = tsdf_manager_.GetIntegratedKeyframeCount();
@@ -1531,6 +1590,9 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
                 static_cast<size_t>(std::max(4, ba_cfg.sliding_window_size)),
                 /*max_iterations=*/8);
         if (sw_opt.converged) {
+            LOGI("TsdfWorker: sliding-window BA converged at kf=%d (max_pose_corr=%.1fmm, max_scale_corr=%.1f%%, loops=%zu)",
+                 integrated_count, sw_opt.max_pose_correction_m * 1000.0f,
+                 sw_opt.max_scale_correction_pct, sw_opt.num_loop_closures);
             Eigen::Matrix4f latest_T_wc = Eigen::Matrix4f::Identity();
             float latest_a = 1.0f;
             float latest_b = 0.0f;
@@ -1538,6 +1600,8 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
                 metric_aligner_.UpdateReferenceKeyframePose(latest_T_wc, latest_a, latest_b);
             }
             arcore_tracker_.SetAuxiliaryWorldPoints(pose_graph_optimizer_.GetRecentSiftPoints(512, 4));
+        } else {
+            LOGW("TsdfWorker: sliding-window BA did not converge at kf=%d", integrated_count);
         }
     }
 

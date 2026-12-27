@@ -1,8 +1,10 @@
 #include "mesh_export/standard_tsdf_reconstructor.h"
+#include "mesh_export/mesh_export_log.h"
 
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <queue>
@@ -171,6 +173,8 @@ void ApplySdNormalFiltering(
     Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
     ldlt.compute(M);
     if (ldlt.info() != Eigen::Success) {
+        POCKETSCAN_MESH_LOGW("ApplySdNormalFiltering: SimplicialLDLT factorization failed (verts=%zu, faces=%zu)",
+                             n_verts, n_faces);
         return;
     }
 
@@ -393,32 +397,59 @@ std::shared_ptr<open3d::geometry::TriangleMesh> StandardTsdfReconstructor::Recon
         return raw_mesh;
     }
 
+    const auto t_start = std::chrono::steady_clock::now();
     const MeshSmoothingOptions& smoothing = ctx.smoothing;
     auto m = std::move(raw_mesh);
+    const size_t in_verts = m->vertices_.size();
+    const size_t in_tris = m->triangles_.size();
+
+    auto run_decimate = [&](const char* label) {
+        if (ctx.max_triangles > 0 && m && m->triangles_.size() > ctx.max_triangles) {
+            const size_t before = m->triangles_.size();
+            const auto t_dec = std::chrono::steady_clock::now();
+            m = m->SimplifyQuadricDecimation(static_cast<int>(ctx.max_triangles));
+            const double dec_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dec).count();
+            POCKETSCAN_MESH_LOGI("StandardTsdfReconstructor decimate (%s): %zu -> %zu tris (target=%zu) in %.1fms",
+                                 label, before, m ? m->triangles_.size() : 0u, ctx.max_triangles, dec_ms);
+        }
+    };
+
     if (smoothing.mode == MeshSmoothingMode::kSdNormalFilter) {
-        if (ctx.max_triangles > 0 && m->triangles_.size() > ctx.max_triangles) {
-            m = m->SimplifyQuadricDecimation(static_cast<int>(ctx.max_triangles));
-        }
+        run_decimate("pre-SD");
+        const auto t_sm = std::chrono::steady_clock::now();
         ApplySdNormalFiltering(*m, smoothing);
+        POCKETSCAN_MESH_LOGI("StandardTsdfReconstructor smoothing=SdNormalFilter (outer=%d, v_iters=%d) in %.1fms",
+                             smoothing.sd_outer_iterations, smoothing.sd_vertex_update_iterations,
+                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sm).count());
     } else if (smoothing.mode == MeshSmoothingMode::kBiLaplacian) {
+        const auto t_sm = std::chrono::steady_clock::now();
         ApplyBiLaplacianSmoothing(*m, smoothing.bilaplacian_iterations, smoothing.bilaplacian_lambda);
-        if (ctx.max_triangles > 0 && m->triangles_.size() > ctx.max_triangles) {
-            m = m->SimplifyQuadricDecimation(static_cast<int>(ctx.max_triangles));
-        }
+        POCKETSCAN_MESH_LOGI("StandardTsdfReconstructor smoothing=BiLaplacian (iters=%d, lambda=%.3f) in %.1fms",
+                             smoothing.bilaplacian_iterations, smoothing.bilaplacian_lambda,
+                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sm).count());
+        run_decimate("post-BiLaplacian");
     } else {
         if (smoothing.taubin_iterations > 0) {
+            const auto t_sm = std::chrono::steady_clock::now();
             m = m->FilterSmoothTaubin(
                 smoothing.taubin_iterations,
                 smoothing.taubin_lambda,
                 smoothing.taubin_mu);
+            POCKETSCAN_MESH_LOGI("StandardTsdfReconstructor smoothing=Taubin (iters=%d, lambda=%.3f, mu=%.3f) in %.1fms",
+                                 smoothing.taubin_iterations, smoothing.taubin_lambda, smoothing.taubin_mu,
+                                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sm).count());
         }
-        if (ctx.max_triangles > 0 && m->triangles_.size() > ctx.max_triangles) {
-            m = m->SimplifyQuadricDecimation(static_cast<int>(ctx.max_triangles));
-        }
+        run_decimate("post-Taubin");
     }
     if (m) {
         m->ComputeVertexNormals(true);
     }
+    POCKETSCAN_MESH_LOGI("StandardTsdfReconstructor done in %.1fms: (%zu -> %zu verts, %zu -> %zu tris), rss=%.1fMB",
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count(),
+                         in_verts, m ? m->vertices_.size() : 0u,
+                         in_tris, m ? m->triangles_.size() : 0u,
+                         pocketscan::log::GetProcessRssMb());
     return m;
 }
 

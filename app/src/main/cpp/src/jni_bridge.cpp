@@ -11,18 +11,14 @@
 #include <arcore_c_api.h>
 #include <open3d/Open3D.h>
 
+#include "pocketscan_log.h"
 #ifdef __ANDROID__
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
-#include <android/log.h>
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanJNI", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanJNI", __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketScanJNI", __VA_ARGS__)
-#else
-#define LOGI(...)
-#define LOGW(...)
-#define LOGE(...)
 #endif
+#define LOGI(...) POCKETSCAN_LOGI("PocketScanJNI", __VA_ARGS__)
+#define LOGW(...) POCKETSCAN_LOGW("PocketScanJNI", __VA_ARGS__)
+#define LOGE(...) POCKETSCAN_LOGE("PocketScanJNI", __VA_ARGS__)
 
 #include "reconstruction_pipeline.h"
 
@@ -473,6 +469,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExp
     auto* pipeline = pocketscan::FromHandle(handle);
     pocketscan::MeshExportSummary summary;
     if (pipeline == nullptr) {
+        LOGE("nativeExtractAndExportMesh called with null handle (glb=\"%s\", obj=\"%s\")",
+             glb_path.c_str(), obj_path.c_str());
         summary.success = false;
         summary.vertex_count = 0;
         summary.triangle_count = 0;
@@ -480,7 +478,13 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExp
         summary.obj_path = obj_path;
         summary.error_message = "Invalid native engine handle";
     } else {
+        LOGI("nativeExtractAndExportMesh start: glb=\"%s\", obj=\"%s\"",
+             glb_path.c_str(), obj_path.c_str());
         summary = pipeline->ExtractAndExportMesh(glb_path, obj_path);
+        LOGI("nativeExtractAndExportMesh done: success=%d, verts=%d, tris=%d, watertight=%d, boundary=%d, err=\"%s\"",
+             summary.success ? 1 : 0, summary.vertex_count, summary.triangle_count,
+             summary.is_watertight ? 1 : 0, summary.boundary_edge_count,
+             summary.error_message.c_str());
     }
 
     return pocketscan::ConstructMeshExportSummaryJvmObject(env, summary);
@@ -1045,6 +1049,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExp
 
     auto* pipeline = pocketscan::FromHandle(handle);
     if (pipeline == nullptr) {
+        LOGE("nativeExtractAndExportMeshWithCache called with null handle (glb=\"%s\", raw=\"%s\")",
+             glb_path.c_str(), raw_path.c_str());
         pocketscan::MeshExportSummary err;
         err.success = false;
         err.glb_path = glb_path;
@@ -1053,11 +1059,17 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExp
         return pocketscan::ConstructMeshExportSummaryJvmObject(env, err);
     }
 
+    LOGI("nativeExtractAndExportMeshWithCache start: glb=\"%s\", obj=\"%s\", raw=\"%s\"",
+         glb_path.c_str(), obj_path.c_str(), raw_path.c_str());
     const pocketscan::MeshExportSummary summary = pipeline->ExtractAndExportMesh(
         glb_path,
         obj_path,
         pocketscan::TsdfVolumeManager::kDefaultMaxMeshTriangles,
         raw_path);
+    LOGI("nativeExtractAndExportMeshWithCache done: success=%d, verts=%d, tris=%d, watertight=%d, boundary=%d, err=\"%s\"",
+         summary.success ? 1 : 0, summary.vertex_count, summary.triangle_count,
+         summary.is_watertight ? 1 : 0, summary.boundary_edge_count,
+         summary.error_message.c_str());
     return pocketscan::ConstructMeshExportSummaryJvmObject(env, summary);
 }
 
@@ -1100,8 +1112,21 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     cfg.export_options.cutaway_padding_mm = std::clamp(static_cast<float>(cutaway_padding_mm), 0.0f, 80.0f);
     cfg.export_options.cutaway_seal_pinholes = (cutaway_seal_pinholes == JNI_TRUE);
 
+    LOGI("nativeReprocessMesh start: raw=\"%s\", glb=\"%s\", obj=\"%s\", mode=%d, smooth=%d, cut=%.3f, hole=%d, wt=%d, p_depth=%d, flat_base=%d, auto_table=%d, shell_t=%.1f, shell_c=%.1f, cut_pad=%.1f, cut_seal=%d",
+         raw_path.c_str(), glb_path.c_str(), obj_path.c_str(),
+         static_cast<int>(cfg.export_options.mode), static_cast<int>(cfg.smoothing_mode),
+         cfg.export_options.plane_cut_height_ratio, cfg.export_options.max_hole_boundary_edges,
+         cfg.export_options.force_watertight ? 1 : 0, cfg.export_options.poisson_depth,
+         cfg.export_options.poisson_flat_base_cut ? 1 : 0, cfg.export_options.auto_remove_tabletop ? 1 : 0,
+         cfg.export_options.shell_thickness_mm, cfg.export_options.shell_closing_radius_mm,
+         cfg.export_options.cutaway_padding_mm, cfg.export_options.cutaway_seal_pinholes ? 1 : 0);
+
     const pocketscan::MeshExportResult res = pocketscan::TsdfVolumeManager::ReprocessRawMeshAndExport(
         raw_path, glb_path, obj_path, cfg);
+
+    LOGI("nativeReprocessMesh done: success=%d, verts=%d, tris=%d, watertight=%d, boundary=%d, err=\"%s\"",
+         res.success ? 1 : 0, res.vertex_count, res.triangle_count,
+         res.is_watertight ? 1 : 0, res.boundary_edge_count, res.error_message.c_str());
 
     pocketscan::MeshExportSummary summary;
     summary.success = res.success;

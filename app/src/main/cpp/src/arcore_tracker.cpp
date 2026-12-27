@@ -11,16 +11,10 @@ extern "C" {
 #include "sift.h"
 }
 
-#ifdef __ANDROID__
-#include <android/log.h>
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanAR", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanAR", __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketScanAR", __VA_ARGS__)
-#else
-#define LOGI(...)
-#define LOGW(...)
-#define LOGE(...)
-#endif
+#include "pocketscan_log.h"
+#define LOGI(...) POCKETSCAN_LOGI("PocketScanAR", __VA_ARGS__)
+#define LOGW(...) POCKETSCAN_LOGW("PocketScanAR", __VA_ARGS__)
+#define LOGE(...) POCKETSCAN_LOGE("PocketScanAR", __VA_ARGS__)
 
 namespace pocketscan {
 

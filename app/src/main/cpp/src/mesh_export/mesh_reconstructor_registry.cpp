@@ -1,4 +1,5 @@
 #include "mesh_export/mesh_reconstructor.h"
+#include "mesh_export/mesh_export_log.h"
 
 #include "mesh_export/cutaway_solid_reconstructor.h"
 #include "mesh_export/solidified_shell_reconstructor.h"
@@ -46,6 +47,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> MeshReconstructorRegistry::Recon
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = reconstructors_.find(ctx.options.mode);
         if (it == reconstructors_.end()) {
+            POCKETSCAN_MESH_LOGW("MeshReconstructorRegistry: mode=%d not registered; falling back to StandardTsdf",
+                                 static_cast<int>(ctx.options.mode));
             it = reconstructors_.find(MeshExportMode::kStandardTsdf);
         }
         if (it != reconstructors_.end()) {

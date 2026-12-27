@@ -70,6 +70,12 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
     const int nz = std::max(8, static_cast<int>(std::ceil(cut_ext.z() / h)) + 4);
     const Eigen::Vector3d origin = cut_min - Eigen::Vector3d::Constant(2.0 * h);
     const size_t total = static_cast<size_t>(nx) * ny * nz;
+    const double grid_mb = (static_cast<double>(total) * (4.0 + 4.0 + 1.0 + 1.0 + 3.0)) / (1024.0 * 1024.0);
+    POCKETSCAN_MESH_LOGI("ReconstructCutawaySolid start: in=(%zu verts, %zu tris), grid=%dx%dx%d, h=%.4fm, grid_mb=%.1f, kfs=%zu, roi=%d, pad=%.1fmm, seal=%d, max_tris=%zu",
+         raw_mesh->vertices_.size(), raw_mesh->triangles_.size(),
+         nx, ny, nz, h, grid_mb, keyframes ? keyframes->size() : 0u,
+         roi_enabled ? 1 : 0, options.cutaway_padding_mm,
+         options.cutaway_seal_pinholes ? 1 : 0, max_triangles);
 
     auto gidx = [nx, ny](int x, int y, int z) -> size_t {
         return (static_cast<size_t>(z) * static_cast<size_t>(ny) + static_cast<size_t>(y)) *
@@ -605,24 +611,40 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
         return raw_mesh;
     }
 
+    const size_t extracted_verts = out_mesh->vertices_.size();
+    const size_t extracted_tris = out_mesh->triangles_.size();
+    const auto t_pp = std::chrono::steady_clock::now();
     ApplyMaskedTaubinSmoothing(*out_mesh, locked_verts, 5, 0.5, -0.53);
     out_mesh->RemoveDuplicatedVertices();
     out_mesh->RemoveDegenerateTriangles();
     out_mesh->RemoveUnreferencedVertices();
     RepairNonManifoldEdges(*out_mesh);
-    if (InspectMeshTopology(*out_mesh).boundary_edge_count > 0) {
+    const size_t b_before = InspectMeshTopology(*out_mesh).boundary_edge_count;
+    if (b_before > 0) {
         FillMeshHoles(*out_mesh, 100000, /*force_watertight=*/true, /*fairing_iterations=*/1);
         RepairNonManifoldEdges(*out_mesh);
+        POCKETSCAN_MESH_LOGI("ReconstructCutawaySolid hole-fill: boundary %zu -> %zu",
+             b_before, InspectMeshTopology(*out_mesh).boundary_edge_count);
     }
     if (max_triangles > 0 && out_mesh->triangles_.size() > max_triangles) {
+        const size_t pre_dec = out_mesh->triangles_.size();
+        const auto t_dec = std::chrono::steady_clock::now();
         out_mesh = out_mesh->SimplifyQuadricDecimation(static_cast<int>(max_triangles));
+        POCKETSCAN_MESH_LOGI("ReconstructCutawaySolid decimate: %zu -> %zu tris in %.1fms",
+             pre_dec, out_mesh->triangles_.size(),
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dec).count());
     }
     EnsureOutwardWinding(*out_mesh);
     out_mesh->ComputeVertexNormals(true);
 
-    POCKETSCAN_MESH_LOGI("ReconstructCutawaySolid done in %.1fms: grid=%dx%dx%d h=%.4fm views=%zu -> (%zu verts, %zu tris)",
+    const MeshWatertightStats final_topo = InspectMeshTopology(*out_mesh);
+    POCKETSCAN_MESH_LOGI("ReconstructCutawaySolid done in %.1fms (post=%.1fms): grid=%dx%dx%d h=%.4fm views=%zu extracted=(%zu,%zu) -> (%zu verts, %zu tris), watertight=%d, boundary=%zu, non_manifold=%zu, rss=%.1fMB",
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count(),
-         nx, ny, nz, h, views.size(), out_mesh->vertices_.size(), out_mesh->triangles_.size());
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp).count(),
+         nx, ny, nz, h, views.size(), extracted_verts, extracted_tris,
+         out_mesh->vertices_.size(), out_mesh->triangles_.size(),
+         final_topo.is_watertight ? 1 : 0, final_topo.boundary_edge_count,
+         final_topo.non_manifold_edge_count, pocketscan::log::GetProcessRssMb());
     return out_mesh;
 }
 

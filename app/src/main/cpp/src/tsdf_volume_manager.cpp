@@ -1,4 +1,5 @@
 #include "tsdf_volume_manager.h"
+#include "pocketscan_log.h"
 
 #include <Eigen/SVD>
 #include <Eigen/Sparse>
@@ -12,16 +13,9 @@
 #include <system_error>
 #include <unordered_map>
 
-#ifdef __ANDROID__
-#include <android/log.h>
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanTSDF", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanTSDF", __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PocketScanTSDF", __VA_ARGS__)
-#else
-#define LOGI(...)
-#define LOGW(...)
-#define LOGE(...)
-#endif
+#define LOGI(...) POCKETSCAN_LOGI("PocketScanTSDF", __VA_ARGS__)
+#define LOGW(...) POCKETSCAN_LOGW("PocketScanTSDF", __VA_ARGS__)
+#define LOGE(...) POCKETSCAN_LOGE("PocketScanTSDF", __VA_ARGS__)
 
 namespace pocketscan {
 
@@ -601,7 +595,6 @@ void TsdfVolumeManager::IntegrateKeyframe(
     const auto t_end = std::chrono::steady_clock::now();
     last_integration_latency_ms_ =
         std::chrono::duration<double, std::milli>(t_end - t_start).count();
-#ifdef __ANDROID__
     const size_t total_px = roi_accepted + consistency_rejected;
     const float cons_rej_pct = total_px > 0
         ? (100.0f * static_cast<float>(consistency_rejected) / static_cast<float>(total_px))
@@ -611,10 +604,6 @@ void TsdfVolumeManager::IntegrateKeyframe(
          roi_accepted, consistency_rejected, cons_rej_pct,
          ref_ptrs.size(), seq_ref_count, bank_ref_used, spatial_ref_bank_.size(),
          volume_->AllocatedBlockCount(), last_integration_latency_ms_);
-#else
-    (void)seq_ref_count;
-    (void)bank_ref_used;
-#endif
 }
 
 void TsdfVolumeManager::IntegrateKeyframe(
@@ -692,31 +681,44 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
     }
 
     const auto t_pp_start = std::chrono::steady_clock::now();
-    LOGI("PostProcessMesh start: raw=(%zu verts, %zu tris), export_mode=%d, smooth_mode=%d, max_tris=%zu",
-         mesh->vertices_.size(), mesh->triangles_.size(),
+    const size_t raw_verts = mesh->vertices_.size();
+    const size_t raw_tris = mesh->triangles_.size();
+    LOGI("PostProcessMesh start: raw=(%zu verts, %zu tris), export_mode=%d, smooth_mode=%d, max_tris=%zu, kfs=%zu, cached_env=%d, roi=%d, rss=%.1fMB",
+         raw_verts, raw_tris,
          static_cast<int>(config.export_options.mode),
          static_cast<int>(config.smoothing_mode),
-         config.max_mesh_triangles);
+         config.max_mesh_triangles,
+         keyframes ? keyframes->size() : 0u,
+         cached_envelope ? 1 : 0,
+         roi_enabled ? 1 : 0,
+         pocketscan::log::GetProcessRssMb());
 
     // Stage 1 — Topology Cleanup: weld duplicate vertices & remove degenerate triangles
+    const auto t_clean_start = std::chrono::steady_clock::now();
     mesh->RemoveDuplicatedVertices();
     mesh->RemoveDegenerateTriangles();
     mesh->RemoveUnreferencedVertices();
+    const double clean_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_clean_start).count();
+    LOGI("PostProcessMesh stage1 cleanup: (%zu -> %zu verts, %zu -> %zu tris) in %.1fms",
+         raw_verts, mesh->vertices_.size(), raw_tris, mesh->triangles_.size(), clean_ms);
     if (mesh->vertices_.empty() || mesh->triangles_.empty()) {
         LOGW("PostProcessMesh: empty after topology cleanup");
         return mesh;
     }
 
     // Stage 2 — Connected-Component Floating Island Removal
+    const auto t_island_start = std::chrono::steady_clock::now();
     auto [cluster_indices, cluster_n_triangles, cluster_area] =
         mesh->ClusterConnectedTriangles();
 
     size_t removed_island_tris = 0;
+    size_t min_cluster_triangles = 0;
     if (!cluster_n_triangles.empty()) {
         const size_t max_tri = *std::max_element(cluster_n_triangles.begin(), cluster_n_triangles.end());
         // Remove tiny floating debris while preserving real multi-thousand-triangle sub-structures
         // (e.g. piano bench) on large 150k+ triangle meshes.
-        const size_t min_cluster_triangles =
+        min_cluster_triangles =
             std::min<size_t>(2500, std::max<size_t>(50, max_tri / 10));
 
         std::vector<size_t> triangles_to_remove;
@@ -732,9 +734,11 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
             mesh->RemoveUnreferencedVertices();
         }
     }
-    LOGI("PostProcessMesh after islands: (%zu verts, %zu tris), clusters=%zu, removed_tris=%zu",
+    const double island_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_island_start).count();
+    LOGI("PostProcessMesh stage2 islands: (%zu verts, %zu tris), clusters=%zu, min_cluster_tris=%zu, removed_tris=%zu in %.1fms",
          mesh->vertices_.size(), mesh->triangles_.size(),
-         cluster_n_triangles.size(), removed_island_tris);
+         cluster_n_triangles.size(), min_cluster_triangles, removed_island_tris, island_ms);
     if (mesh->vertices_.empty() || mesh->triangles_.empty()) {
         LOGW("PostProcessMesh: empty after island removal");
         return mesh;
@@ -765,12 +769,23 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
 
     auto reconstructor = MeshReconstructorRegistry::Default().Find(ctx.options.mode);
     const char* mode_name = reconstructor ? reconstructor->Name() : "StandardTsdf";
+    LOGI("PostProcessMesh stage3+4 dispatch: mode=%s, smooth_mode=%d, max_tris=%zu, kfs=%zu, cached_env=%d, roi=%d",
+         mode_name, static_cast<int>(ctx.smoothing.mode), ctx.max_triangles,
+         ctx.keyframes ? ctx.keyframes->size() : 0u,
+         ctx.cached_envelope ? 1 : 0,
+         ctx.roi_enabled ? 1 : 0);
     mesh = MeshReconstructorRegistry::Default().Reconstruct(std::move(mesh), ctx);
-    LOGI("PostProcessMesh done (%s) in %.1fms: (%zu verts, %zu tris)",
+    const MeshWatertightStats final_topo =
+        mesh ? InspectMeshTopology(*mesh) : MeshWatertightStats{};
+    LOGI("PostProcessMesh done (%s) in %.1fms: (%zu verts, %zu tris), watertight=%d, boundary=%zu, non_manifold=%zu, rss=%.1fMB",
          mode_name,
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
          mesh ? mesh->vertices_.size() : 0u,
-         mesh ? mesh->triangles_.size() : 0u);
+         mesh ? mesh->triangles_.size() : 0u,
+         final_topo.is_watertight ? 1 : 0,
+         final_topo.boundary_edge_count,
+         final_topo.non_manifold_edge_count,
+         pocketscan::log::GetProcessRssMb());
 
     return mesh;
 }
@@ -827,6 +842,8 @@ MeshExportResult WritePostProcessedMeshFiles(
     const std::string& output_glb_path,
     const std::string& output_obj_path) {
     if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
+        LOGW("WritePostProcessedMeshFiles: empty mesh (glb=\"%s\", obj=\"%s\")",
+             output_glb_path.c_str(), output_obj_path.c_str());
         return {false, 0, 0, "Empty TSDF volume", false, 0};
     }
 
@@ -838,11 +855,20 @@ MeshExportResult WritePostProcessedMeshFiles(
         }
     };
 
+    auto get_file_kb = [](const std::string& file_path) -> double {
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(file_path, ec);
+        return ec ? -1.0 : (static_cast<double>(sz) / 1024.0);
+    };
+
     const MeshWatertightStats topo = InspectMeshTopology(*mesh);
 
     bool glb_ok = true;
+    double glb_ms = 0.0;
+    double glb_kb = 0.0;
     if (!output_glb_path.empty()) {
         ensure_parent_dir(output_glb_path);
+        const auto t0 = std::chrono::steady_clock::now();
         glb_ok = open3d::io::WriteTriangleMesh(
             output_glb_path,
             *mesh,
@@ -853,11 +879,20 @@ MeshExportResult WritePostProcessedMeshFiles(
             /*write_triangle_uvs=*/true,
             /*print_progress=*/false,
             /*double_sided=*/!topo.is_watertight);
+        glb_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (glb_ok) {
+            glb_kb = get_file_kb(output_glb_path);
+        } else {
+            LOGE("WritePostProcessedMeshFiles: failed to write GLB \"%s\"", output_glb_path.c_str());
+        }
     }
 
     bool obj_ok = true;
+    double obj_ms = 0.0;
+    double obj_kb = 0.0;
     if (!output_obj_path.empty()) {
         ensure_parent_dir(output_obj_path);
+        const auto t0 = std::chrono::steady_clock::now();
         obj_ok = open3d::io::WriteTriangleMesh(
             output_obj_path,
             *mesh,
@@ -865,7 +900,22 @@ MeshExportResult WritePostProcessedMeshFiles(
             /*compressed=*/false,
             /*write_vertex_normals=*/true,
             /*write_vertex_colors=*/true);
+        obj_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (obj_ok) {
+            obj_kb = get_file_kb(output_obj_path);
+        } else {
+            LOGE("WritePostProcessedMeshFiles: failed to write OBJ \"%s\"", output_obj_path.c_str());
+        }
     }
+
+    LOGI("WritePostProcessedMeshFiles: glb=(ok=%d, %.1fKB, %.1fms), obj=(ok=%d, %.1fKB, %.1fms), "
+         "double_sided=%d, watertight=%d, boundary=%zu, non_manifold=%zu",
+         glb_ok ? 1 : 0, glb_kb, glb_ms,
+         obj_ok ? 1 : 0, obj_kb, obj_ms,
+         !topo.is_watertight ? 1 : 0,
+         topo.is_watertight ? 1 : 0,
+         topo.boundary_edge_count,
+         topo.non_manifold_edge_count);
 
     if (!glb_ok || !obj_ok) {
         return {
@@ -903,11 +953,20 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
     {
         std::lock_guard<std::mutex> lock(volume_mutex_);
         if (!volume_) {
+            LOGW("ExtractAndExportMesh: TSDF volume is not initialized");
             return {false, 0, 0, "TSDF volume is not initialized", false, 0};
         }
         cfg = post_process_config_;
         roi_enabled_snap = roi_clipping_enabled_;
         roi_box_snap = roi_box_world_;
+        LOGI("ExtractTriangleMesh start: extractor=%d, blocks=%zu, alloc_mb=%.1f, integrated_kfs=%d, roi=%d, kfs_for_export=%zu, rss=%.1fMB",
+             static_cast<int>(extraction_method_),
+             volume_->AllocatedBlockCount(),
+             static_cast<double>(volume_->AllocatedBytesEstimate()) / (1024.0 * 1024.0),
+             integrated_keyframe_count_,
+             roi_enabled_snap ? 1 : 0,
+             keyframes ? keyframes->size() : 0u,
+             pocketscan::log::GetProcessRssMb());
         raw_mesh = volume_->ExtractTriangleMesh(extraction_method_);
     }
     const double extract_ms =
@@ -925,10 +984,22 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
             std::error_code ec;
             std::filesystem::create_directories(p.parent_path(), ec);
         }
-        SaveRawMeshBinary(raw_mesh_cache_path, *raw_mesh);
+        const auto t_cache_start = std::chrono::steady_clock::now();
+        const bool raw_saved = SaveRawMeshBinary(raw_mesh_cache_path, *raw_mesh);
+        const double raw_cache_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cache_start).count();
+        std::error_code ec;
+        const auto raw_sz = raw_saved ? std::filesystem::file_size(raw_mesh_cache_path, ec) : 0u;
+        LOGI("ExtractAndExportMesh raw cache: path=\"%s\", ok=%d, %.1fKB, %.1fms",
+             raw_mesh_cache_path.c_str(), raw_saved ? 1 : 0,
+             static_cast<double>(raw_sz) / 1024.0, raw_cache_ms);
         if (keyframes != nullptr && !keyframes->empty()) {
-            SaveCameraVisibilitySidecar(
+            const auto t_cam_start = std::chrono::steady_clock::now();
+            const bool cam_saved = SaveCameraVisibilitySidecar(
                 raw_mesh_cache_path + ".cam", *keyframes, roi_enabled_snap, roi_box_snap);
+            const double cam_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cam_start).count();
+            LOGI("ExtractAndExportMesh cam sidecar: ok=%d, %.1fms", cam_saved ? 1 : 0, cam_ms);
             if (cfg.export_options.mode != MeshExportMode::kTabletopSolid) {
                 raw_copy_for_env = std::make_shared<open3d::geometry::TriangleMesh>(*raw_mesh);
             }
@@ -941,6 +1012,7 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
         roi_enabled_snap, &roi_box_snap);
     if (!raw_mesh_cache_path.empty()) {
         if (!built_env && raw_copy_for_env && keyframes != nullptr && !keyframes->empty()) {
+            const auto t_env_start = std::chrono::steady_clock::now();
             raw_copy_for_env->RemoveDuplicatedVertices();
             raw_copy_for_env->RemoveDegenerateTriangles();
             raw_copy_for_env->RemoveUnreferencedVertices();
@@ -954,16 +1026,23 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
             }
             built_env = BuildVisibilityEnvelopeMesh(
                 *raw_copy_for_env, *keyframes, plane.found ? &plane : nullptr, /*max_grid_dim=*/48);
+            const double env_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_env_start).count();
+            LOGI("ExtractAndExportMesh fallback envelope built in %.1fms: (%zu verts, %zu tris)",
+                 env_ms,
+                 built_env ? built_env->vertices_.size() : 0u,
+                 built_env ? built_env->triangles_.size() : 0u);
         }
         if (built_env && !built_env->vertices_.empty() && !built_env->triangles_.empty()) {
-            SaveRawMeshBinary(raw_mesh_cache_path + ".env", *built_env);
+            const bool env_saved = SaveRawMeshBinary(raw_mesh_cache_path + ".env", *built_env);
+            LOGI("ExtractAndExportMesh env sidecar saved: ok=%d", env_saved ? 1 : 0);
         }
     }
     const auto t_write_start = std::chrono::steady_clock::now();
     const MeshExportResult res = WritePostProcessedMeshFiles(mesh, output_glb_path, output_obj_path);
     const double write_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_write_start).count();
-    LOGI("WritePostProcessedMeshFiles: success=%d, watertight=%d, boundary=%d, %.1fms",
+    LOGI("WritePostProcessedMeshFiles total: success=%d, watertight=%d, boundary=%d, %.1fms",
          res.success ? 1 : 0, res.is_watertight ? 1 : 0, res.boundary_edge_count, write_ms);
     return res;
 }
@@ -973,16 +1052,47 @@ MeshExportResult TsdfVolumeManager::ReprocessRawMeshAndExport(
     const std::string& output_glb_path,
     const std::string& output_obj_path,
     const TsdfPostProcessConfig& config) {
+    const auto t_start = std::chrono::steady_clock::now();
+    LOGI("ReprocessRawMeshAndExport start: raw=\"%s\", glb=\"%s\", obj=\"%s\", export_mode=%d, smooth_mode=%d, max_tris=%zu, rss=%.1fMB",
+         raw_mesh_path.c_str(), output_glb_path.c_str(), output_obj_path.c_str(),
+         static_cast<int>(config.export_options.mode),
+         static_cast<int>(config.smoothing_mode),
+         config.max_mesh_triangles,
+         pocketscan::log::GetProcessRssMb());
+
+    const auto t_load_raw = std::chrono::steady_clock::now();
     auto raw_mesh = LoadRawMeshBinary(raw_mesh_path);
+    const double load_raw_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_load_raw).count();
     if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
+        LOGW("ReprocessRawMeshAndExport: cached raw mesh not found or invalid (\"%s\", %.1fms)",
+             raw_mesh_path.c_str(), load_raw_ms);
         return {false, 0, 0, "Cached raw mesh not found or invalid", false, 0};
     }
+    LOGI("ReprocessRawMeshAndExport loaded raw: (%zu verts, %zu tris) in %.1fms",
+         raw_mesh->vertices_.size(), raw_mesh->triangles_.size(), load_raw_ms);
+
+    const auto t_load_env = std::chrono::steady_clock::now();
     auto cached_env = LoadRawMeshBinary(raw_mesh_path + ".env");
+    const double load_env_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_load_env).count();
+    LOGI("ReprocessRawMeshAndExport env sidecar: hit=%d, verts=%zu, tris=%zu, %.1fms",
+         cached_env ? 1 : 0,
+         cached_env ? cached_env->vertices_.size() : 0u,
+         cached_env ? cached_env->triangles_.size() : 0u,
+         load_env_ms);
+
+    const auto t_load_cam = std::chrono::steady_clock::now();
     std::vector<MetricKeyframe> sidecar_kfs;
     bool sidecar_roi_enabled = false;
     Eigen::AlignedBox3f sidecar_roi_box;
-    LoadCameraVisibilitySidecar(
+    const bool cam_loaded = LoadCameraVisibilitySidecar(
         raw_mesh_path + ".cam", sidecar_kfs, sidecar_roi_enabled, sidecar_roi_box);
+    const double load_cam_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_load_cam).count();
+    LOGI("ReprocessRawMeshAndExport cam sidecar: hit=%d, kfs=%zu, roi=%d, %.1fms",
+         cam_loaded ? 1 : 0, sidecar_kfs.size(), sidecar_roi_enabled ? 1 : 0, load_cam_ms);
+
     auto mesh = PostProcessMesh(
         std::move(raw_mesh),
         config,
@@ -991,7 +1101,14 @@ MeshExportResult TsdfVolumeManager::ReprocessRawMeshAndExport(
         nullptr,
         sidecar_roi_enabled,
         sidecar_roi_enabled ? &sidecar_roi_box : nullptr);
-    return WritePostProcessedMeshFiles(mesh, output_glb_path, output_obj_path);
+    const MeshExportResult res = WritePostProcessedMeshFiles(mesh, output_glb_path, output_obj_path);
+    const double total_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+    LOGI("ReprocessRawMeshAndExport done in %.1fms: success=%d, verts=%d, tris=%d, watertight=%d, boundary=%d, rss=%.1fMB",
+         total_ms, res.success ? 1 : 0, res.vertex_count, res.triangle_count,
+         res.is_watertight ? 1 : 0, res.boundary_edge_count,
+         pocketscan::log::GetProcessRssMb());
+    return res;
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractVoxelMesh(
@@ -1007,13 +1124,16 @@ MeshExportResult TsdfVolumeManager::ExportVoxelMesh(
     const std::string& output_glb_path,
     const std::string& output_obj_path,
     float min_weight) {
+    const auto t_start = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(volume_mutex_);
     if (!volume_) {
+        LOGW("ExportVoxelMesh: TSDF volume is not initialized");
         return {false, 0, 0, "TSDF volume is not initialized"};
     }
 
     auto mesh = volume_->ExtractVoxelMesh(min_weight);
     if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
+        LOGW("ExportVoxelMesh: empty TSDF volume (min_weight=%.3f)", min_weight);
         return {false, 0, 0, "Empty TSDF volume"};
     }
 
@@ -1038,6 +1158,12 @@ MeshExportResult TsdfVolumeManager::ExportVoxelMesh(
             /*write_vertex_normals=*/true,
             /*write_vertex_colors=*/true);
     }
+
+    const double elapsed_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+    LOGI("ExportVoxelMesh done in %.1fms: min_weight=%.3f, verts=%zu, tris=%zu, glb_ok=%d, obj_ok=%d",
+         elapsed_ms, min_weight, mesh->vertices_.size(), mesh->triangles_.size(),
+         glb_ok ? 1 : 0, obj_ok ? 1 : 0);
 
     if (!glb_ok || !obj_ok) {
         return {

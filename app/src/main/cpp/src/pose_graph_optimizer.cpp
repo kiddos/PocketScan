@@ -1,13 +1,8 @@
 #include "pose_graph_optimizer.h"
+#include "pocketscan_log.h"
 
-#ifdef __ANDROID__
-#include <android/log.h>
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PocketScanPoseGraph", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "PocketScanPoseGraph", __VA_ARGS__)
-#else
-#define LOGI(...)
-#define LOGW(...)
-#endif
+#define LOGI(...) POCKETSCAN_LOGI("PocketScanPoseGraph", __VA_ARGS__)
+#define LOGW(...) POCKETSCAN_LOGW("PocketScanPoseGraph", __VA_ARGS__)
 
 #include <Eigen/SVD>
 #include <algorithm>

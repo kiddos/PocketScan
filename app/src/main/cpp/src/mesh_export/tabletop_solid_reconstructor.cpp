@@ -598,24 +598,37 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
     }
 
     const auto t_start = std::chrono::steady_clock::now();
+    POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid start: in=(%zu verts, %zu tris), auto_table=%d, cut_ratio=%.3f, poisson_depth=%d, flat_base=%d, kfs=%zu, cached_env=%d, max_tris=%zu",
+         raw_mesh->vertices_.size(), raw_mesh->triangles_.size(),
+         options.auto_remove_tabletop ? 1 : 0, options.plane_cut_height_ratio,
+         options.poisson_depth, options.poisson_flat_base_cut ? 1 : 0,
+         keyframes ? keyframes->size() : 0u, cached_envelope ? 1 : 0, max_triangles);
 
     // Stage 1 — Gravity-aligned horizontal tabletop plane detection & removal
+    const auto t_s1 = std::chrono::steady_clock::now();
     raw_mesh->ComputeVertexNormals(true);
     SupportPlaneResult plane;
     if (options.auto_remove_tabletop) {
         plane = DetectHorizontalSupportPlane(*raw_mesh);
         if (plane.found) {
             RemoveSupportPlaneAndKeepObjects(*raw_mesh, plane);
+        } else {
+            POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid stage1: no horizontal support plane found");
         }
     }
+    POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid stage1 done in %.1fms: plane_found=%d, (%zu verts, %zu tris)",
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_s1).count(),
+         plane.found ? 1 : 0, raw_mesh->vertices_.size(), raw_mesh->triangles_.size());
 
     // Stage 2 — Camera-consistent normals & coarse free-space visibility envelope
+    const auto t_s2 = std::chrono::steady_clock::now();
     if (keyframes != nullptr && !keyframes->empty()) {
         OrientNormalsTowardCameras(*raw_mesh, *keyframes);
     }
 
     std::shared_ptr<open3d::geometry::TriangleMesh> built_env;
     const open3d::geometry::TriangleMesh* env_ptr = cached_envelope;
+    const bool used_cached_env = (env_ptr != nullptr);
     if (env_ptr == nullptr && keyframes != nullptr && !keyframes->empty()) {
         built_env = BuildVisibilityEnvelopeMesh(
             *raw_mesh, *keyframes, plane.found ? &plane : nullptr, /*max_grid_dim=*/64);
@@ -626,6 +639,10 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
             }
         }
     }
+    POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid stage2 done in %.1fms: env=%s (%zu tris)",
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_s2).count(),
+         env_ptr ? (used_cached_env ? "cached" : "built") : "none",
+         env_ptr ? env_ptr->triangles_.size() : 0u);
 
     // Stage 3 — Visibility-constrained Screened Poisson reconstruction
     double input_y_min = std::numeric_limits<double>::max();
@@ -637,13 +654,19 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
     const double cut_ratio = std::clamp(static_cast<double>(options.plane_cut_height_ratio), 0.0, 0.80);
     const double input_y_cut = input_y_min + cut_ratio * (input_y_max - input_y_min);
 
+    const auto t_s3 = std::chrono::steady_clock::now();
     auto mesh = ReconstructScreenedPoisson(*raw_mesh, options, env_ptr);
     if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
         POCKETSCAN_MESH_LOGW("ReconstructTabletopSolid: Poisson failed; falling back to PlaneCutCapFill");
         mesh = raw_mesh;
     }
+    POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid stage3 done in %.1fms: (%zu verts, %zu tris)",
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_s3).count(),
+         mesh->vertices_.size(), mesh->triangles_.size());
 
     // Stage 4 — Precision flat-base plane cut & cap on the fitted tabletop plane
+    const auto t_s4 = std::chrono::steady_clock::now();
+    const size_t pre_cut_tris = mesh->triangles_.size();
     RepairNonManifoldEdges(*mesh);
     if (plane.found) {
         const Eigen::Matrix3d R_align =
@@ -675,6 +698,10 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
     } else if (options.poisson_flat_base_cut) {
         ApplyHorizontalPlaneCutAndCap(*mesh, options.plane_cut_height_ratio, input_y_cut);
     }
+    POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid stage4 cut+cap done in %.1fms: %zu -> %zu tris (mode=%s)",
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_s4).count(),
+         pre_cut_tris, mesh->triangles_.size(),
+         plane.found ? "table_plane" : (options.poisson_flat_base_cut ? "y_cut" : "skipped"));
 
     // Stage 5 — Debris cleanup, watertight guarantee & manifold-safe quadric decimation
     {
@@ -691,21 +718,31 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
             if (!to_remove.empty() && to_remove.size() < mesh->triangles_.size()) {
                 mesh->RemoveTrianglesByIndex(to_remove);
                 mesh->RemoveUnreferencedVertices();
+                POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid stage5 debris: clusters=%zu, removed=%zu tris (min_keep=%zu)",
+                     ccounts.size(), to_remove.size(), min_keep);
             }
         }
     }
 
     RepairNonManifoldEdges(*mesh);
     for (int pass = 0; pass < 2; ++pass) {
-        if (InspectMeshTopology(*mesh).boundary_edge_count == 0) {
+        const size_t b_before = InspectMeshTopology(*mesh).boundary_edge_count;
+        if (b_before == 0) {
             break;
         }
         FillMeshHoles(*mesh, 100000, /*force_watertight=*/true, pass == 0 ? options.hole_fairing_iterations : 2);
         RepairNonManifoldEdges(*mesh);
+        const size_t b_after = InspectMeshTopology(*mesh).boundary_edge_count;
+        POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid hole-fill pass %d: boundary %zu -> %zu", pass, b_before, b_after);
     }
 
     if (max_triangles > 0 && mesh->triangles_.size() > max_triangles) {
+        const size_t pre_dec = mesh->triangles_.size();
+        const auto t_dec = std::chrono::steady_clock::now();
         mesh = mesh->SimplifyQuadricDecimation(static_cast<int>(max_triangles));
+        POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid decimate: %zu -> %zu tris in %.1fms",
+             pre_dec, mesh->triangles_.size(),
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dec).count());
     }
 
     RepairNonManifoldEdges(*mesh);
@@ -716,9 +753,12 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
     EnsureOutwardWinding(*mesh);
     mesh->ComputeVertexNormals(true);
 
-    POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid done in %.1fms: (%zu verts, %zu tris)",
+    const MeshWatertightStats final_topo = InspectMeshTopology(*mesh);
+    POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid done in %.1fms: (%zu verts, %zu tris), watertight=%d, boundary=%zu, non_manifold=%zu, rss=%.1fMB",
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count(),
-         mesh->vertices_.size(), mesh->triangles_.size());
+         mesh->vertices_.size(), mesh->triangles_.size(),
+         final_topo.is_watertight ? 1 : 0, final_topo.boundary_edge_count,
+         final_topo.non_manifold_edge_count, pocketscan::log::GetProcessRssMb());
     return mesh;
 }
 

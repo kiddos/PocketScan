@@ -2,10 +2,13 @@
 
 #include <Eigen/Dense>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <memory>
+#include <system_error>
 #include <vector>
 
 #include "mesh_export/mesh_export_log.h"
@@ -17,11 +20,13 @@ bool SaveCameraVisibilitySidecar(
     const std::vector<MetricKeyframe>& keyframes,
     bool roi_enabled,
     const Eigen::AlignedBox3f& roi_box) {
+    const auto t_start = std::chrono::steady_clock::now();
     if (path.empty() || keyframes.empty()) {
         return false;
     }
     std::ofstream ofs(path, std::ios::binary);
     if (!ofs.is_open()) {
+        POCKETSCAN_MESH_LOGW("SaveCameraVisibilitySidecar: failed to open \"%s\" for write", path.c_str());
         return false;
     }
 
@@ -83,7 +88,19 @@ bool SaveCameraVisibilitySidecar(
         ofs.write(reinterpret_cast<const char*>(depth_mm.data()),
                   static_cast<std::streamsize>(depth_mm.size() * sizeof(uint16_t)));
     }
-    return ofs.good();
+    const bool ok = ofs.good();
+    ofs.close();
+    if (!ok) {
+        POCKETSCAN_MESH_LOGW("SaveCameraVisibilitySidecar: write error for \"%s\"", path.c_str());
+    } else {
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(path, ec);
+        POCKETSCAN_MESH_LOGI("SaveCameraVisibilitySidecar: saved %zu kfs (roi=%d, %.1fKB) in %.1fms",
+                             selected.size(), roi_flag ? 1 : 0,
+                             ec ? -1.0 : static_cast<double>(sz) / 1024.0,
+                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count());
+    }
+    return ok;
 }
 
 bool LoadCameraVisibilitySidecar(
@@ -91,13 +108,17 @@ bool LoadCameraVisibilitySidecar(
     std::vector<MetricKeyframe>& out_keyframes,
     bool& out_roi_enabled,
     Eigen::AlignedBox3f& out_roi_box) {
+    const auto t_start = std::chrono::steady_clock::now();
     out_keyframes.clear();
     out_roi_enabled = false;
     out_roi_box.setEmpty();
     if (path.empty()) return false;
 
     std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.is_open()) return false;
+    if (!ifs.is_open()) {
+        POCKETSCAN_MESH_LOGW("LoadCameraVisibilitySidecar: cannot open \"%s\"", path.c_str());
+        return false;
+    }
 
     char magic[4] = {};
     uint32_t version = 0, roi_flag = 0, num_kfs = 0;
@@ -110,6 +131,8 @@ bool LoadCameraVisibilitySidecar(
     ifs.read(reinterpret_cast<char*>(&num_kfs), sizeof(num_kfs));
     if (!ifs.good() || magic[0] != 'P' || magic[1] != 'S' || magic[2] != 'C' || magic[3] != 'M' ||
         version != 1 || num_kfs == 0 || num_kfs > 256u) {
+        POCKETSCAN_MESH_LOGW("LoadCameraVisibilitySidecar: invalid header in \"%s\" (ver=%u, num_kfs=%u)",
+                             path.c_str(), version, num_kfs);
         return false;
     }
 
@@ -148,17 +171,22 @@ bool LoadCameraVisibilitySidecar(
         }
         out_keyframes.push_back(std::move(kf));
     }
+    POCKETSCAN_MESH_LOGI("LoadCameraVisibilitySidecar: loaded %zu kfs (roi=%d) from \"%s\" in %.1fms",
+                         out_keyframes.size(), out_roi_enabled ? 1 : 0, path.c_str(),
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count());
     return true;
 }
 
 bool SaveRawMeshBinary(
     const std::string& path,
     const open3d::geometry::TriangleMesh& mesh) {
+    const auto t_start = std::chrono::steady_clock::now();
     if (path.empty() || mesh.vertices_.empty() || mesh.triangles_.empty()) {
         return false;
     }
     std::ofstream ofs(path, std::ios::binary);
     if (!ofs.is_open()) {
+        POCKETSCAN_MESH_LOGW("SaveRawMeshBinary: failed to open \"%s\" for write", path.c_str());
         return false;
     }
 
@@ -197,14 +225,30 @@ bool SaveRawMeshBinary(
         tri_buf[i * 3 + 2] = static_cast<uint32_t>(mesh.triangles_[i].z());
     }
     ofs.write(reinterpret_cast<const char*>(tri_buf.data()), static_cast<std::streamsize>(tri_buf.size() * sizeof(uint32_t)));
-    return ofs.good();
+    const bool ok = ofs.good();
+    ofs.close();
+    if (!ok) {
+        POCKETSCAN_MESH_LOGW("SaveRawMeshBinary: write error for \"%s\"", path.c_str());
+    } else {
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(path, ec);
+        POCKETSCAN_MESH_LOGI("SaveRawMeshBinary: saved (%u verts, %u tris, flags=%u, %.1fKB) in %.1fms",
+                             n_verts, n_tris, flags,
+                             ec ? -1.0 : static_cast<double>(sz) / 1024.0,
+                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count());
+    }
+    return ok;
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> LoadRawMeshBinary(
     const std::string& path) {
+    const auto t_start = std::chrono::steady_clock::now();
     if (path.empty()) return nullptr;
     std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.is_open()) return nullptr;
+    if (!ifs.is_open()) {
+        POCKETSCAN_MESH_LOGW("LoadRawMeshBinary: cannot open \"%s\"", path.c_str());
+        return nullptr;
+    }
 
     char magic[4] = {};
     uint32_t version = 0, n_verts = 0, n_tris = 0, flags = 0;
@@ -215,6 +259,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> LoadRawMeshBinary(
     ifs.read(reinterpret_cast<char*>(&flags), sizeof(flags));
     if (!ifs.good() || magic[0] != 'P' || magic[1] != 'S' || magic[2] != 'M' || magic[3] != 'S' ||
         version != 1 || n_verts == 0 || n_tris == 0 || n_verts > 20000000u || n_tris > 40000000u) {
+        POCKETSCAN_MESH_LOGW("LoadRawMeshBinary: invalid header in \"%s\" (ver=%u, v=%u, t=%u)",
+                             path.c_str(), version, n_verts, n_tris);
         return nullptr;
     }
 
@@ -248,6 +294,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> LoadRawMeshBinary(
         }
         mesh->triangles_[i] = Eigen::Vector3i(static_cast<int>(a), static_cast<int>(b), static_cast<int>(c));
     }
+    POCKETSCAN_MESH_LOGI("LoadRawMeshBinary: loaded (%u verts, %u tris, flags=%u) from \"%s\" in %.1fms",
+                         n_verts, n_tris, flags, path.c_str(),
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count());
     return mesh;
 }
 
