@@ -1,7 +1,7 @@
 # Projective Point-to-Plane ICP & Normal Equations (`H`, `b`) Notes
 
-**Target Implementation:** [`app/src/main/cpp/src/pose_graph_optimizer.cpp`](file:///home/kiddos/projects/android/PocketScan/app/src/main/cpp/src/pose_graph_optimizer.cpp)  
-**Key Functions:** `AccumulatePointToPlaneSystem` ([`#L1323-L1416`](file:///home/kiddos/projects/android/PocketScan/app/src/main/cpp/src/pose_graph_optimizer.cpp#L1323-L1416)) and `RefineRelativePoseProjectiveIcp`
+**Target Implementation:** [`app/src/main/cpp/src/pose_graph_optimizer.cpp`](../app/src/main/cpp/src/pose_graph_optimizer.cpp)  
+**Key Functions:** `AccumulatePointToPlaneSystem` ([`#L1323-L1416`](../app/src/main/cpp/src/pose_graph_optimizer.cpp#L1323-L1416)) and `RefineRelativePoseProjectiveIcp`
 
 ---
 
@@ -107,7 +107,7 @@ $$\underbrace{\left(\sum_{k=1}^{N} w_k J_k J_k^T\right)}_{H \in \mathbb{R}^{6\ti
 
 ## 4. Mapping Between Math and Code
 
-| Math | Code in [`pose_graph_optimizer.cpp`](file:///home/kiddos/projects/android/PocketScan/app/src/main/cpp/src/pose_graph_optimizer.cpp) |
+| Math | Code in [`pose_graph_optimizer.cpp`](../app/src/main/cpp/src/pose_graph_optimizer.cpp) |
 | :--- | :--- |
 | $p = R_{ij} p_j + t_{ij}$ | `const Eigen::Vector3d p = R_ij * pj_f.cast<double>() + t_ij;` |
 | $r = m_i^T (p - q_i)$ | `const double r = m.dot(diff);` |
