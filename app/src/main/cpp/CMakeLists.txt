@@ -172,24 +172,42 @@ if(OpenMP_CXX_FOUND)
     target_link_libraries(Open3D PUBLIC OpenMP::OpenMP_CXX)
 endif()
 
-# Mesh reconstruction (plane cut + flat base cap, hole filling, Screened Poisson)
+# Mesh reconstruction (modular mesh_export/ strategies + isolated Screened Poisson TU)
 set(POCKETSCAN_POISSON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/poisson_recon")
-add_library(pocketscan_mesh_recon STATIC
-    src/mesh_reconstruction.cpp
+add_library(pocketscan_poisson_recon STATIC
+    src/mesh_export/screened_poisson.cpp
 )
-target_include_directories(pocketscan_mesh_recon PRIVATE
+target_include_directories(pocketscan_poisson_recon PRIVATE
     "${POCKETSCAN_POISSON_DIR}"
 )
 if(ANDROID)
-    target_include_directories(pocketscan_mesh_recon PRIVATE
+    target_include_directories(pocketscan_poisson_recon PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/poisson_shim"
     )
 endif()
-target_compile_definitions(pocketscan_mesh_recon PRIVATE RELEASE)
-target_compile_options(pocketscan_mesh_recon PRIVATE
+target_compile_definitions(pocketscan_poisson_recon PRIVATE RELEASE)
+target_compile_options(pocketscan_poisson_recon PRIVATE
     -fno-fast-math -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable -Wno-deprecated-declarations -Wno-reorder
 )
-target_link_libraries(pocketscan_mesh_recon PUBLIC Open3D)
+target_link_libraries(pocketscan_poisson_recon PUBLIC Open3D)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(pocketscan_poisson_recon PUBLIC OpenMP::OpenMP_CXX)
+endif()
+
+add_library(pocketscan_mesh_recon STATIC
+    src/mesh_export/mesh_reconstructor_registry.cpp
+    src/mesh_export/mesh_topology.cpp
+    src/mesh_export/volumetric_utils.cpp
+    src/mesh_export/mesh_io.cpp
+    src/mesh_export/standard_tsdf_reconstructor.cpp
+    src/mesh_export/tabletop_solid_reconstructor.cpp
+    src/mesh_export/solidified_shell_reconstructor.cpp
+    src/mesh_export/cutaway_solid_reconstructor.cpp
+)
+target_link_libraries(pocketscan_mesh_recon
+    PUBLIC Open3D
+    PRIVATE pocketscan_poisson_recon
+)
 if(OpenMP_CXX_FOUND)
     target_link_libraries(pocketscan_mesh_recon PUBLIC OpenMP::OpenMP_CXX)
 endif()

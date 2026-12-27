@@ -29,12 +29,6 @@ struct MeshExportResult {
     int boundary_edge_count = 0;
 };
 
-enum class MeshSmoothingMode : int {
-    kTaubin = 0,
-    kBiLaplacian = 1,
-    kSdNormalFilter = 2
-};
-
 /**
  * Runtime-tunable parameters for 4-stage TSDF mesh post-processing.
  */

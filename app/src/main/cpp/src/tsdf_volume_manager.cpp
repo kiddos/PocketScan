@@ -740,77 +740,37 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
         return mesh;
     }
 
-    // Stage 3 & Stage 4 — Branch by MeshExportMode
-    const MeshExportOptions& export_opts = config.export_options;
+    // Stage 3 & Stage 4 — Dispatch via MeshReconstructorRegistry
+    MeshExportContext ctx;
+    ctx.options = config.export_options;
+    ctx.smoothing.mode = config.smoothing_mode;
+    ctx.smoothing.taubin_iterations = config.taubin_iterations;
+    ctx.smoothing.taubin_lambda = config.taubin_lambda;
+    ctx.smoothing.taubin_mu = config.taubin_mu;
+    ctx.smoothing.bilaplacian_iterations = config.bilaplacian_iterations;
+    ctx.smoothing.bilaplacian_lambda = config.bilaplacian_lambda;
+    ctx.smoothing.sd_outer_iterations = config.sd_outer_iterations;
+    ctx.smoothing.sd_lambda = config.sd_lambda;
+    ctx.smoothing.sd_eta = config.sd_eta;
+    ctx.smoothing.sd_mu = config.sd_mu;
+    ctx.smoothing.sd_nu = config.sd_nu;
+    ctx.smoothing.sd_vertex_update_iterations = config.sd_vertex_update_iterations;
+    ctx.smoothing.sd_closeness_weight = config.sd_closeness_weight;
+    ctx.max_triangles = config.max_mesh_triangles;
+    ctx.keyframes = keyframes;
+    ctx.cached_envelope = cached_envelope;
+    ctx.out_built_envelope = out_built_envelope;
+    ctx.roi_enabled = roi_enabled;
+    ctx.roi_box = roi_box;
 
-    auto run_smoothing_and_decimation = [&](std::shared_ptr<open3d::geometry::TriangleMesh> m)
-        -> std::shared_ptr<open3d::geometry::TriangleMesh> {
-        if (!m || m->vertices_.empty() || m->triangles_.empty()) return m;
-        if (config.smoothing_mode == MeshSmoothingMode::kSdNormalFilter) {
-            if (config.max_mesh_triangles > 0 && m->triangles_.size() > config.max_mesh_triangles) {
-                m = m->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
-            }
-            ApplySdNormalFiltering(*m, config);
-        } else if (config.smoothing_mode == MeshSmoothingMode::kBiLaplacian) {
-            ApplyBiLaplacianSmoothing(*m, config.bilaplacian_iterations, config.bilaplacian_lambda);
-            if (config.max_mesh_triangles > 0 && m->triangles_.size() > config.max_mesh_triangles) {
-                m = m->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
-            }
-        } else {
-            if (config.taubin_iterations > 0) {
-                m = m->FilterSmoothTaubin(
-                    config.taubin_iterations,
-                    config.taubin_lambda,
-                    config.taubin_mu);
-            }
-            if (config.max_mesh_triangles > 0 && m->triangles_.size() > config.max_mesh_triangles) {
-                m = m->SimplifyQuadricDecimation(static_cast<int>(config.max_mesh_triangles));
-            }
-        }
-        return m;
-    };
-
-    if (export_opts.mode == MeshExportMode::kSolidifiedShell) {
-        mesh = ReconstructSolidifiedShell(
-            std::move(mesh), export_opts, config.max_mesh_triangles);
-        LOGI("PostProcessMesh done (SolidifiedShell) in %.1fms: (%zu verts, %zu tris)",
-             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
-             mesh ? mesh->vertices_.size() : 0u,
-             mesh ? mesh->triangles_.size() : 0u);
-        return mesh;
-    }
-
-    if (export_opts.mode == MeshExportMode::kCutawaySolid) {
-        mesh = ReconstructCutawaySolid(
-            std::move(mesh), export_opts, config.max_mesh_triangles,
-            keyframes, roi_enabled, roi_box);
-        LOGI("PostProcessMesh done (CutawaySolid) in %.1fms: (%zu verts, %zu tris)",
-             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
-             mesh ? mesh->vertices_.size() : 0u,
-             mesh ? mesh->triangles_.size() : 0u);
-        return mesh;
-    }
-
-    if (export_opts.mode == MeshExportMode::kTabletopSolid) {
-        mesh = ReconstructTabletopSolid(
-            std::move(mesh),
-            export_opts,
-            config.max_mesh_triangles,
-            keyframes,
-            cached_envelope,
-            out_built_envelope);
-        LOGI("PostProcessMesh done (TabletopSolid) in %.1fms: (%zu verts, %zu tris)",
-             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
-             mesh ? mesh->vertices_.size() : 0u,
-             mesh ? mesh->triangles_.size() : 0u);
-        return mesh;
-    }
-
-    mesh = run_smoothing_and_decimation(std::move(mesh));
-    mesh->ComputeVertexNormals(true);
-    LOGI("PostProcessMesh done in %.1fms: (%zu verts, %zu tris)",
+    auto reconstructor = MeshReconstructorRegistry::Default().Find(ctx.options.mode);
+    const char* mode_name = reconstructor ? reconstructor->Name() : "StandardTsdf";
+    mesh = MeshReconstructorRegistry::Default().Reconstruct(std::move(mesh), ctx);
+    LOGI("PostProcessMesh done (%s) in %.1fms: (%zu verts, %zu tris)",
+         mode_name,
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
-         mesh->vertices_.size(), mesh->triangles_.size());
+         mesh ? mesh->vertices_.size() : 0u,
+         mesh ? mesh->triangles_.size() : 0u);
 
     return mesh;
 }
@@ -819,374 +779,27 @@ void TsdfVolumeManager::ApplyBiLaplacianSmoothing(
     open3d::geometry::TriangleMesh& mesh,
     int iterations,
     double lambda) {
-    const size_t n_verts = mesh.vertices_.size();
-    if (n_verts == 0 || mesh.triangles_.empty() || iterations <= 0) {
-        return;
-    }
-
-    std::vector<std::vector<size_t>> adj(n_verts);
-    for (const auto& tri : mesh.triangles_) {
-        const size_t a = static_cast<size_t>(tri(0));
-        const size_t b = static_cast<size_t>(tri(1));
-        const size_t c = static_cast<size_t>(tri(2));
-        if (a < n_verts && b < n_verts && c < n_verts) {
-            adj[a].push_back(b); adj[a].push_back(c);
-            adj[b].push_back(a); adj[b].push_back(c);
-            adj[c].push_back(a); adj[c].push_back(b);
-        }
-    }
-    for (auto& nb : adj) {
-        std::sort(nb.begin(), nb.end());
-        nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
-    }
-
-    Eigen::Vector3d aabb_min = mesh.vertices_[0];
-    Eigen::Vector3d aabb_max = mesh.vertices_[0];
-    for (const auto& v : mesh.vertices_) {
-        aabb_min = aabb_min.cwiseMin(v);
-        aabb_max = aabb_max.cwiseMax(v);
-    }
-
-    std::vector<Eigen::Vector3d> u1(n_verts, Eigen::Vector3d::Zero());
-    for (int it = 0; it < iterations; ++it) {
-        for (size_t i = 0; i < n_verts; ++i) {
-            if (adj[i].empty()) {
-                u1[i].setZero();
-                continue;
-            }
-            Eigen::Vector3d avg = Eigen::Vector3d::Zero();
-            for (size_t j : adj[i]) {
-                avg += mesh.vertices_[j];
-            }
-            u1[i] = (avg / static_cast<double>(adj[i].size())) - mesh.vertices_[i];
-        }
-        for (size_t i = 0; i < n_verts; ++i) {
-            if (adj[i].empty()) {
-                continue;
-            }
-            Eigen::Vector3d avg_u1 = Eigen::Vector3d::Zero();
-            double sum_inv_deg = 0.0;
-            for (size_t j : adj[i]) {
-                avg_u1 += u1[j];
-                if (!adj[j].empty()) {
-                    sum_inv_deg += 1.0 / static_cast<double>(adj[j].size());
-                }
-            }
-            const double inv_deg_i = 1.0 / static_cast<double>(adj[i].size());
-            const Eigen::Vector3d u2 = (avg_u1 * inv_deg_i) - u1[i];
-            const double nu_i = 1.0 + sum_inv_deg * inv_deg_i;
-            const Eigen::Vector3d cand = mesh.vertices_[i] - (lambda / nu_i) * u2;
-            if ((cand.array() >= aabb_min.array()).all() &&
-                (cand.array() <= aabb_max.array()).all()) {
-                mesh.vertices_[i] = cand;
-            }
-        }
-    }
+    pocketscan::ApplyBiLaplacianSmoothing(mesh, iterations, lambda);
 }
 
 void TsdfVolumeManager::ApplySdNormalFiltering(
     open3d::geometry::TriangleMesh& mesh,
     const TsdfPostProcessConfig& config) {
-    const size_t n_verts = mesh.vertices_.size();
-    const size_t n_faces = mesh.triangles_.size();
-    if (n_verts < 4 || n_faces < 4 || config.sd_outer_iterations <= 0) {
-        return;
-    }
-
-    // Normalize mesh to unit scale for scale-invariant spatial/closeness parameters
-    Eigen::Vector3d bb_min = mesh.vertices_[0];
-    Eigen::Vector3d bb_max = mesh.vertices_[0];
-    for (const auto& v : mesh.vertices_) {
-        bb_min = bb_min.cwiseMin(v);
-        bb_max = bb_max.cwiseMax(v);
-    }
-    const Eigen::Vector3d bb_center = 0.5 * (bb_min + bb_max);
-    const double scale = (bb_max - bb_min).maxCoeff();
-    if (scale <= 1e-9) {
-        return;
-    }
-    const double inv_scale = 1.0 / scale;
-
-    Eigen::MatrixX3d X(n_verts, 3);
-    for (size_t i = 0; i < n_verts; ++i) {
-        X.row(static_cast<Eigen::Index>(i)) = (mesh.vertices_[i] - bb_center).transpose() * inv_scale;
-    }
-    const Eigen::MatrixX3d X0 = X;
-
-    // Build vertex-to-face adjacency and face-to-face edge adjacency
-    std::vector<std::vector<size_t>> v_faces(n_verts);
-    for (size_t f = 0; f < n_faces; ++f) {
-        const auto& tri = mesh.triangles_[f];
-        v_faces[static_cast<size_t>(tri(0))].push_back(f);
-        v_faces[static_cast<size_t>(tri(1))].push_back(f);
-        v_faces[static_cast<size_t>(tri(2))].push_back(f);
-    }
-
-    std::vector<std::vector<size_t>> face_adj(n_faces);
-    {
-        std::unordered_map<uint64_t, size_t> edge_to_face;
-        edge_to_face.reserve(n_faces * 2);
-        for (size_t f = 0; f < n_faces; ++f) {
-            const auto& tri = mesh.triangles_[f];
-            for (int e = 0; e < 3; ++e) {
-                const uint32_t u = static_cast<uint32_t>(tri(e));
-                const uint32_t v = static_cast<uint32_t>(tri((e + 1) % 3));
-                const uint64_t key = (static_cast<uint64_t>(std::min(u, v)) << 32) |
-                                     static_cast<uint64_t>(std::max(u, v));
-                auto it = edge_to_face.find(key);
-                if (it == edge_to_face.end()) {
-                    edge_to_face.emplace(key, f);
-                } else {
-                    const size_t f2 = it->second;
-                    if (f2 != f) {
-                        face_adj[f].push_back(f2);
-                        face_adj[f2].push_back(f);
-                    }
-                }
-            }
-        }
-    }
-
-    // Pre-factorize M = A^T A + w_c I via SimplicialLDLT (exact closed-form per-triangle entries)
-    const double w_c = std::max(1e-6, config.sd_closeness_weight) *
-                       (static_cast<double>(n_faces) / static_cast<double>(n_verts));
-    Eigen::SparseMatrix<double> M(static_cast<Eigen::Index>(n_verts), static_cast<Eigen::Index>(n_verts));
-    {
-        std::vector<Eigen::Triplet<double>> triplets;
-        triplets.reserve(n_faces * 9 + n_verts);
-        for (size_t f = 0; f < n_faces; ++f) {
-            const auto& tri = mesh.triangles_[f];
-            const int v0 = tri(0), v1 = tri(1), v2 = tri(2);
-            triplets.emplace_back(v0, v0, 2.0 / 3.0);
-            triplets.emplace_back(v1, v1, 2.0 / 3.0);
-            triplets.emplace_back(v2, v2, 2.0 / 3.0);
-            triplets.emplace_back(v0, v1, -1.0 / 3.0);
-            triplets.emplace_back(v1, v0, -1.0 / 3.0);
-            triplets.emplace_back(v1, v2, -1.0 / 3.0);
-            triplets.emplace_back(v2, v1, -1.0 / 3.0);
-            triplets.emplace_back(v2, v0, -1.0 / 3.0);
-            triplets.emplace_back(v0, v2, -1.0 / 3.0);
-        }
-        for (size_t i = 0; i < n_verts; ++i) {
-            triplets.emplace_back(static_cast<int>(i), static_cast<int>(i), w_c);
-        }
-        M.setFromTriplets(triplets.begin(), triplets.end());
-    }
-    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
-    ldlt.compute(M);
-    if (ldlt.info() != Eigen::Success) {
-        return;
-    }
-
-    std::vector<double> face_area(n_faces, 0.0);
-    std::vector<Eigen::Vector3d> face_centroid(n_faces, Eigen::Vector3d::Zero());
-    std::vector<Eigen::Vector3d> face_normal_0(n_faces, Eigen::Vector3d::UnitZ());
-    std::vector<Eigen::Vector3d> guidance_normal(n_faces, Eigen::Vector3d::UnitZ());
-    std::vector<Eigen::Vector3d> patch_mean_normal(n_faces, Eigen::Vector3d::UnitZ());
-    std::vector<double> patch_consistency(n_faces, 0.0);
-
-    std::vector<int> seen_stamp(n_faces, 0);
-    int cur_stamp = 1;
-    std::vector<size_t> patch_faces;
-    patch_faces.reserve(32);
-
-    constexpr size_t kMaxBfsNeighbors = 24;
-    struct NeighborEntry {
-        size_t j;
-        double w_static;
-    };
-    std::vector<std::vector<NeighborEntry>> neighborhoods(n_faces);
-
-    const double two_mu_sq = 2.0 * std::max(1e-4, config.sd_mu) * std::max(1e-4, config.sd_mu);
-    const double two_nu_sq = 2.0 * std::max(1e-4, config.sd_nu) * std::max(1e-4, config.sd_nu);
-    const double stop_rms_sq = std::pow(2.0 * std::sin(0.2 * 3.14159265358979323846 / 180.0), 2);
-
-    for (int outer = 0; outer < config.sd_outer_iterations; ++outer) {
-        double total_area = 0.0;
-        for (size_t f = 0; f < n_faces; ++f) {
-            const auto& tri = mesh.triangles_[f];
-            const Eigen::Vector3d p0 = X.row(tri(0)).transpose();
-            const Eigen::Vector3d p1 = X.row(tri(1)).transpose();
-            const Eigen::Vector3d p2 = X.row(tri(2)).transpose();
-            face_centroid[f] = (p0 + p1 + p2) / 3.0;
-            const Eigen::Vector3d cr = (p1 - p0).cross(p2 - p0);
-            const double cr_norm = cr.norm();
-            face_area[f] = 0.5 * cr_norm;
-            face_normal_0[f] = (cr_norm > 1e-12) ? Eigen::Vector3d(cr / cr_norm) : Eigen::Vector3d(0.0, 0.0, 1.0);
-            total_area += face_area[f];
-        }
-        const double inv_mean_area = (total_area > 1e-12) ? (static_cast<double>(n_faces) / total_area) : 1.0;
-        for (size_t f = 0; f < n_faces; ++f) {
-            face_area[f] *= inv_mean_area;
-        }
-
-        // Mean adjacent centroid distance
-        double sum_edge_dist = 0.0;
-        size_t edge_dist_cnt = 0;
-        for (size_t f = 0; f < n_faces; ++f) {
-            for (size_t f2 : face_adj[f]) {
-                if (f < f2) {
-                    sum_edge_dist += (face_centroid[f] - face_centroid[f2]).norm();
-                    ++edge_dist_cnt;
-                }
-            }
-        }
-        const double mean_dc = (edge_dist_cnt > 0) ? (sum_edge_dist / static_cast<double>(edge_dist_cnt)) : 1e-3;
-        const double eta_eff = std::max(1e-6, config.sd_eta * mean_dc);
-        const double two_eta_sq = 2.0 * eta_eff * eta_eff;
-        const double radius_sq = 9.0 * eta_eff * eta_eff;
-
-        // 1. Zhang et al. 2015 patch-based guidance normals
-        for (size_t f = 0; f < n_faces; ++f) {
-            patch_faces.clear();
-            const int stamp = ++cur_stamp;
-            const auto& tri = mesh.triangles_[f];
-            for (int k = 0; k < 3; ++k) {
-                for (size_t pf : v_faces[static_cast<size_t>(tri(k))]) {
-                    if (seen_stamp[pf] != stamp) {
-                        seen_stamp[pf] = stamp;
-                        patch_faces.push_back(pf);
-                    }
-                }
-            }
-            Eigen::Vector3d sum_n = Eigen::Vector3d::Zero();
-            double max_edge_sal = 0.0;
-            double sum_edge_sal = 0.0;
-            double max_normal_diff = 0.0;
-            for (size_t idx_a = 0; idx_a < patch_faces.size(); ++idx_a) {
-                const size_t fa = patch_faces[idx_a];
-                sum_n += face_area[fa] * face_normal_0[fa];
-                for (size_t fb : face_adj[fa]) {
-                    if (seen_stamp[fb] == stamp && fa < fb) {
-                        const double se = (face_normal_0[fa] - face_normal_0[fb]).norm();
-                        max_edge_sal = std::max(max_edge_sal, se);
-                        sum_edge_sal += se;
-                    }
-                }
-                for (size_t idx_b = idx_a + 1; idx_b < patch_faces.size(); ++idx_b) {
-                    const size_t fb = patch_faces[idx_b];
-                    max_normal_diff = std::max(max_normal_diff, (face_normal_0[fa] - face_normal_0[fb]).norm());
-                }
-            }
-            patch_mean_normal[f] = (sum_n.norm() > 1e-12) ? sum_n.normalized() : face_normal_0[f];
-            patch_consistency[f] = (max_edge_sal / (1e-9 + sum_edge_sal)) * max_normal_diff;
-        }
-        for (size_t f = 0; f < n_faces; ++f) {
-            double best_c = patch_consistency[f];
-            size_t best_f = f;
-            const auto& tri = mesh.triangles_[f];
-            for (int k = 0; k < 3; ++k) {
-                for (size_t pf : v_faces[static_cast<size_t>(tri(k))]) {
-                    if (patch_consistency[pf] < best_c) {
-                        best_c = patch_consistency[pf];
-                        best_f = pf;
-                    }
-                }
-            }
-            guidance_normal[f] = patch_mean_normal[best_f];
-        }
-
-        // 2. Collect spatial BFS neighborhoods & static weights
-        double spatial_weight_sum = 0.0;
-        for (size_t f = 0; f < n_faces; ++f) {
-            neighborhoods[f].clear();
-            const int stamp = ++cur_stamp;
-            seen_stamp[f] = stamp;
-            std::queue<size_t> q;
-            for (size_t nb : face_adj[f]) {
-                seen_stamp[nb] = stamp;
-                q.push(nb);
-            }
-            while (!q.empty() && neighborhoods[f].size() < kMaxBfsNeighbors) {
-                const size_t curr = q.front();
-                q.pop();
-                const double d2 = (face_centroid[f] - face_centroid[curr]).squaredNorm();
-                if (d2 > radius_sq) {
-                    continue;
-                }
-                const double w_sp = (face_area[f] + face_area[curr]) * std::exp(-d2 / two_eta_sq);
-                const double g_d2 = (guidance_normal[f] - guidance_normal[curr]).squaredNorm();
-                const double w_st = w_sp * std::exp(-g_d2 / two_mu_sq);
-                neighborhoods[f].push_back({curr, w_st});
-                spatial_weight_sum += w_sp;
-                for (size_t nxt : face_adj[curr]) {
-                    if (seen_stamp[nxt] != stamp) {
-                        seen_stamp[nxt] = stamp;
-                        q.push(nxt);
-                    }
-                }
-            }
-        }
-        const double lambda_eff = (spatial_weight_sum > 1e-12)
-            ? (config.sd_lambda * static_cast<double>(n_faces) / spatial_weight_sum)
-            : config.sd_lambda;
-        const double data_coeff = two_nu_sq / std::max(1e-6, lambda_eff);
-
-        // 3. Fixed-point normal solver
-        std::vector<Eigen::Vector3d> n_curr = face_normal_0;
-        std::vector<Eigen::Vector3d> n_next(n_faces);
-        for (int it = 0; it < 30; ++it) {
-            double diff_sq_sum = 0.0;
-#pragma omp parallel for reduction(+:diff_sq_sum) schedule(static)
-            for (size_t f = 0; f < n_faces; ++f) {
-                Eigen::Vector3d acc = (data_coeff * face_area[f]) * face_normal_0[f];
-                for (const auto& nb : neighborhoods[f]) {
-                    const double dn2 = (n_curr[f] - n_curr[nb.j]).squaredNorm();
-                    const double w = nb.w_static * std::exp(-dn2 / two_nu_sq);
-                    acc += w * n_curr[nb.j];
-                }
-                n_next[f] = (acc.norm() > 1e-12) ? acc.normalized() : n_curr[f];
-                diff_sq_sum += face_area[f] * (n_next[f] - n_curr[f]).squaredNorm();
-            }
-            n_curr.swap(n_next);
-            if (diff_sq_sum / static_cast<double>(n_faces) <= stop_rms_sq) {
-                break;
-            }
-        }
-
-        // 4. Local-Global ShapeUp vertex position update
-        Eigen::MatrixX3d rhs(n_verts, 3);
-        for (int it = 0; it < config.sd_vertex_update_iterations; ++it) {
-            rhs = w_c * X0;
-            for (size_t f = 0; f < n_faces; ++f) {
-                const auto& tri = mesh.triangles_[f];
-                const Eigen::Vector3d p0 = X.row(tri(0)).transpose();
-                const Eigen::Vector3d p1 = X.row(tri(1)).transpose();
-                const Eigen::Vector3d p2 = X.row(tri(2)).transpose();
-                const Eigen::Vector3d c = (p0 + p1 + p2) / 3.0;
-                const Eigen::Vector3d q0 = p0 - c;
-                const Eigen::Vector3d q1 = p1 - c;
-                const Eigen::Vector3d q2 = p2 - c;
-
-                const Eigen::Vector3d& nt = n_curr[f];
-                const Eigen::Vector3d n_cur = (p1 - p0).cross(p2 - p0);
-                Eigen::Vector3d b0 = q0 - nt * nt.dot(q0);
-                Eigen::Vector3d b1 = q1 - nt * nt.dot(q1);
-                Eigen::Vector3d b2 = q2 - nt * nt.dot(q2);
-
-                if (n_cur.dot(nt) < 0.0) {
-                    Eigen::Matrix3d B_mat;
-                    B_mat.col(0) = b0;
-                    B_mat.col(1) = b1;
-                    B_mat.col(2) = b2;
-                    Eigen::JacobiSVD<Eigen::Matrix3d> svd(B_mat, Eigen::ComputeFullU);
-                    const Eigen::Vector3d u_dir = svd.matrixU().col(0);
-                    b0 = u_dir * u_dir.dot(b0);
-                    b1 = u_dir * u_dir.dot(b1);
-                    b2 = u_dir * u_dir.dot(b2);
-                }
-
-                rhs.row(tri(0)) += b0.transpose();
-                rhs.row(tri(1)) += b1.transpose();
-                rhs.row(tri(2)) += b2.transpose();
-            }
-            X = ldlt.solve(rhs);
-        }
-    }
-
-    for (size_t i = 0; i < n_verts; ++i) {
-        mesh.vertices_[i] = X.row(static_cast<Eigen::Index>(i)).transpose() * scale + bb_center;
-    }
+    MeshSmoothingOptions opts;
+    opts.mode = config.smoothing_mode;
+    opts.taubin_iterations = config.taubin_iterations;
+    opts.taubin_lambda = config.taubin_lambda;
+    opts.taubin_mu = config.taubin_mu;
+    opts.bilaplacian_iterations = config.bilaplacian_iterations;
+    opts.bilaplacian_lambda = config.bilaplacian_lambda;
+    opts.sd_outer_iterations = config.sd_outer_iterations;
+    opts.sd_lambda = config.sd_lambda;
+    opts.sd_eta = config.sd_eta;
+    opts.sd_mu = config.sd_mu;
+    opts.sd_nu = config.sd_nu;
+    opts.sd_vertex_update_iterations = config.sd_vertex_update_iterations;
+    opts.sd_closeness_weight = config.sd_closeness_weight;
+    pocketscan::ApplySdNormalFiltering(mesh, opts);
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractPostProcessedMesh(

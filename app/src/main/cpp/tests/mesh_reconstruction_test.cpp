@@ -663,5 +663,48 @@ TEST(MeshReconstructionTest, CutawaySolidClosesPartialRoomCornerAndSidecarRoundT
     fs::remove_all(tmp_dir, ec);
 }
 
+TEST(MeshReconstructionTest, RegistryBuiltinsAndCustomReconstructorDispatch) {
+    auto& default_reg = MeshReconstructorRegistry::Default();
+    const MeshExportMode all_modes[] = {
+        MeshExportMode::kStandardTsdf,
+        MeshExportMode::kTabletopSolid,
+        MeshExportMode::kSolidifiedShell,
+        MeshExportMode::kCutawaySolid
+    };
+    for (MeshExportMode mode : all_modes) {
+        auto rec = default_reg.Find(mode);
+        ASSERT_NE(rec, nullptr);
+        EXPECT_EQ(rec->Mode(), mode);
+        ASSERT_NE(rec->Name(), nullptr);
+        EXPECT_GT(std::strlen(rec->Name()), 0u);
+    }
+
+    class StubCustomReconstructor : public IMeshReconstructor {
+    public:
+        explicit StubCustomReconstructor(bool* called) : called_(called) {}
+        MeshExportMode Mode() const override { return static_cast<MeshExportMode>(99); }
+        const char* Name() const override { return "StubCustom"; }
+        std::shared_ptr<open3d::geometry::TriangleMesh> Reconstruct(
+            std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh,
+            const MeshExportContext& /*ctx*/) const override {
+            if (called_) *called_ = true;
+            return raw_mesh;
+        }
+    private:
+        bool* called_;
+    };
+
+    bool custom_called = false;
+    MeshReconstructorRegistry custom_reg;
+    custom_reg.Register(std::make_shared<StubCustomReconstructor>(&custom_called));
+
+    MeshExportContext ctx;
+    ctx.options.mode = static_cast<MeshExportMode>(99);
+    auto dummy = std::make_shared<open3d::geometry::TriangleMesh>();
+    auto out = custom_reg.Reconstruct(dummy, ctx);
+    EXPECT_TRUE(custom_called);
+    EXPECT_EQ(out, dummy);
+}
+
 }  // namespace
 }  // namespace pocketscan
