@@ -33,17 +33,12 @@ TEST(DepthEstimatorTest, LoadsDepthModelsWithGpuDelegateOptions) {
         EXPECT_EQ(estimator.GetOutputWidth(), 518);
         EXPECT_EQ(estimator.GetOutputHeight(), 518);
 
-        const auto& gpu_opts = estimator.GetLastGpuDelegateOptions();
-        EXPECT_EQ(gpu_opts.is_precision_loss_allowed, 1);
-        EXPECT_EQ(
-            gpu_opts.inference_preference,
-            TFLITE_GPU_INFERENCE_PREFERENCE_FAST_SINGLE_ANSWER);
-        EXPECT_EQ(gpu_opts.inference_priority1, TFLITE_GPU_INFERENCE_PRIORITY_MIN_LATENCY);
-        EXPECT_NE(
-            gpu_opts.experimental_flags & TFLITE_GPU_EXPERIMENTAL_FLAGS_ENABLE_SERIALIZATION,
-            0);
-        ASSERT_NE(gpu_opts.model_token, nullptr);
-        EXPECT_STREQ(gpu_opts.model_token, "pocketscan_depth_v2_fp16");
+        const auto& diag = estimator.GetDelegateDiagnostics();
+        EXPECT_TRUE(diag.gpu_fp16_enabled);
+        EXPECT_TRUE(diag.gpu_fast_single_answer);
+        EXPECT_TRUE(diag.gpu_min_latency);
+        EXPECT_TRUE(diag.gpu_serialization_enabled);
+        EXPECT_EQ(diag.gpu_model_token, "pocketscan_depth_v2_fp16");
 
         std::vector<float> input_tensor(518u * 518u * 3u, 0.25f);
         std::vector<float> out_disparity(518u * 518u, 0.0f);
@@ -152,7 +147,7 @@ TEST(DepthEstimatorTest, HardwareDelegateFallbackChainGpuToXnnpackToCpu) {
 
         ASSERT_TRUE(estimator.InitializeFromFile(da2_path, "", opts));
         EXPECT_EQ(estimator.GetActiveBackend(), DepthBackendDelegate::kXnnpackCpu);
-        EXPECT_EQ(estimator.GetLastXnnpackDelegateOptions().num_threads, 4);
+        EXPECT_EQ(estimator.GetDelegateDiagnostics().xnnpack_num_threads, 4);
 
         std::vector<float> input_tensor(518u * 518u * 3u, 0.0f);
         std::vector<float> out_disparity(518u * 518u, 0.0f);
@@ -355,6 +350,18 @@ TEST(DepthEstimatorTest, ReportsBackendNameAndProbesGpuNnapiXnnpackOrder) {
     EXPECT_EQ(estimator_xnn.GetActiveBackend(), DepthBackendDelegate::kXnnpackCpu);
     EXPECT_STREQ(estimator_xnn.GetActiveBackendName(), "XNNPACK_CPU");
     EXPECT_NE(estimator_xnn.GetLastBackendSummary().find("nnapi=simulated_fail"), std::string::npos);
+}
+
+TEST(DepthEstimatorTest, PreservesDirectDepthOutputOption) {
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(models_dir.empty());
+    const std::string da2_path = (models_dir / "depth_anything_v2_small_fp16.tflite").string();
+
+    DepthEstimator estimator;
+    DepthEstimatorOptions opts;
+    opts.output_is_direct_depth = true;
+    ASSERT_TRUE(estimator.InitializeFromFile(da2_path, "", opts));
+    EXPECT_TRUE(estimator.IsDirectDepthOutput());
 }
 
 }  // namespace

@@ -15,6 +15,8 @@
 #ifdef __ANDROID__
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
+#else
+#include "tflite_host_stub.h"
 #endif
 #define LOGI(...) POCKETSCAN_LOGI("PocketScanJNI", __VA_ARGS__)
 #define LOGW(...) POCKETSCAN_LOGW("PocketScanJNI", __VA_ARGS__)

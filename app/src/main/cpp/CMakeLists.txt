@@ -142,6 +142,21 @@ set(POCKETSCAN_POSE_GRAPH_SOURCES
     src/pose_graph_optimizer.cpp
 )
 
+set(POCKETSCAN_DEPTH_SOURCES
+    src/tflite_flatbuffer_utils.cpp
+    src/depth_estimator.cpp
+)
+if(ANDROID)
+    list(APPEND POCKETSCAN_DEPTH_SOURCES
+        src/depth_backend_litert.cpp
+    )
+else()
+    list(APPEND POCKETSCAN_DEPTH_SOURCES
+        src/tflite_host_stub.cpp
+        src/depth_backend_tflite.cpp
+    )
+endif()
+
 set(POCKETSCAN_G2O_LIBS
     g2o::core
     g2o::stuff
@@ -232,7 +247,7 @@ if(ANDROID)
         src/reconstruction_pipeline.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
-        src/depth_estimator.cpp
+        ${POCKETSCAN_DEPTH_SOURCES}
         src/metric_depth_aligner.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
@@ -320,9 +335,10 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/test_helpers.cpp
         tests/benchmark_arcore_tracker.cpp
         tests/depth_estimator_test.cpp
+        tests/tflite_flatbuffer_utils_test.cpp
         tests/metric_depth_aligner_test.cpp
         tests/depth_alignment_integration_test.cpp
-        src/depth_estimator.cpp
+        ${POCKETSCAN_DEPTH_SOURCES}
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
@@ -358,7 +374,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/test_helpers.cpp
         tests/benchmark_arcore_tracker.cpp
         tests/depth_estimator_benchmark_test.cpp
-        src/depth_estimator.cpp
+        ${POCKETSCAN_DEPTH_SOURCES}
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
@@ -398,7 +414,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/tsdf_pose_graph_integration_test.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
-        src/depth_estimator.cpp
+        ${POCKETSCAN_DEPTH_SOURCES}
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
@@ -439,7 +455,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/mesh_reconstruction_test.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
-        src/depth_estimator.cpp
+        ${POCKETSCAN_DEPTH_SOURCES}
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
@@ -482,7 +498,7 @@ if(POCKETSCAN_BUILD_TESTS)
         src/reconstruction_pipeline.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
-        src/depth_estimator.cpp
+        ${POCKETSCAN_DEPTH_SOURCES}
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
@@ -525,7 +541,7 @@ if(POCKETSCAN_BUILD_TESTS)
         src/reconstruction_pipeline.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
-        src/depth_estimator.cpp
+        ${POCKETSCAN_DEPTH_SOURCES}
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
@@ -567,7 +583,7 @@ if(POCKETSCAN_BUILD_TESTS)
         src/reconstruction_pipeline.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
-        src/depth_estimator.cpp
+        ${POCKETSCAN_DEPTH_SOURCES}
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
@@ -607,7 +623,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/table_scene_integration_test.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
-        src/depth_estimator.cpp
+        ${POCKETSCAN_DEPTH_SOURCES}
         src/metric_depth_aligner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
@@ -650,7 +666,7 @@ if(POCKETSCAN_BUILD_TOOLS)
         tests/benchmark_reconstruction_pipeline.cpp
         src/reconstruction_pipeline.cpp
         src/arcore_tracker.cpp
-        src/depth_estimator.cpp
+        ${POCKETSCAN_DEPTH_SOURCES}
         src/image_preprocess_neon.cpp
         src/metric_depth_aligner.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
