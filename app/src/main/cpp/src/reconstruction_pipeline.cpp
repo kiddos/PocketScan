@@ -450,7 +450,7 @@ void ReconstructionPipeline::SetRoiClippingEnabled(bool enabled) {
 }
 
 void ReconstructionPipeline::SetMaxDepthMeters(float max_depth_m) {
-    const float clamped = std::clamp(max_depth_m, 0.50f, 5.00f);
+    const float clamped = std::clamp(max_depth_m, 0.50f, 6.00f);
     tsdf_manager_.SetMaxIntegrationDepthM(clamped);
     metric_aligner_.SetMaxDepthRangeM(clamped, clamped + 0.60f);
     pose_graph_optimizer_.SetMaxLoopTranslationM(

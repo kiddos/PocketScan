@@ -153,7 +153,7 @@ float TsdfVolumeManager::GetMaxRelativeDepthDiff() const {
 
 void TsdfVolumeManager::SetMaxIntegrationDepthM(float max_depth_m) {
     std::lock_guard<std::mutex> lock(volume_mutex_);
-    max_integration_depth_m_ = std::clamp(max_depth_m, min_integration_depth_m_ + 0.10f, 5.0f);
+    max_integration_depth_m_ = std::clamp(max_depth_m, min_integration_depth_m_ + 0.10f, 6.0f);
 }
 
 float TsdfVolumeManager::GetMaxIntegrationDepthM() const {

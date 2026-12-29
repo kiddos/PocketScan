@@ -83,18 +83,20 @@
                 android:textStyle="bold" />
 
             <Button
-                android:id="@+id/btnBaSettings"
+                android:id="@+id/btnSettings"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
                 android:layout_marginStart="8dp"
                 android:backgroundTint="#374151"
+                android:drawableStart="@drawable/ic_settings"
+                android:drawablePadding="5dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
                 android:paddingStart="10dp"
                 android:paddingTop="2dp"
                 android:paddingEnd="10dp"
                 android:paddingBottom="2dp"
-                android:text="BA Settings"
+                android:text="Settings"
                 android:textAllCaps="false"
                 android:textColor="#E5E7EB"
                 android:textSize="11sp"
@@ -190,69 +192,10 @@
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
-        <!-- Quality Preset & Depth Model Selector Row -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:weightSum="2">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <Spinner
-                    android:id="@+id/spinnerQualityPreset"
-                    android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_weight="1"
-                    android:backgroundTint="#60A5FA" />
-
-                <ImageView
-                    android:id="@+id/btnHintQualityPreset"
-                    android:layout_width="26dp"
-                    android:layout_height="26dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Voxel Quality Preset hint"
-                    android:padding="4dp"
-                    android:src="@drawable/ic_help_outline" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <Spinner
-                    android:id="@+id/spinnerDepthModel"
-                    android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_weight="1"
-                    android:backgroundTint="#60A5FA" />
-
-                <ImageView
-                    android:id="@+id/btnHintDepthModel"
-                    android:layout_width="26dp"
-                    android:layout_height="26dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Depth Model hint"
-                    android:padding="4dp"
-                    android:src="@drawable/ic_help_outline" />
-            </LinearLayout>
-        </LinearLayout>
-
         <!-- 3D Preview / Depth PiP Toggles Row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -296,67 +239,6 @@
                 android:contentDescription="Depth PiP hint"
                 android:padding="4dp"
                 android:src="@drawable/ic_help_outline" />
-        </LinearLayout>
-
-        <!-- Max Depth Label -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/tvMaxDepth"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Max Depth: 3.5 m"
-                android:textColor="#E5E7EB"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <ImageView
-                android:id="@+id/btnHintMaxDepth"
-                android:layout_width="26dp"
-                android:layout_height="26dp"
-                android:layout_marginStart="2dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Max Integration Depth hint"
-                android:padding="4dp"
-                android:src="@drawable/ic_help_outline" />
-        </LinearLayout>
-
-        <!-- Max Integration Depth Slider (1.0m - 4.5m) -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="1.0m"
-                android:textColor="#9CA3AF"
-                android:textSize="11sp"
-                android:fontFamily="monospace" />
-
-            <SeekBar
-                android:id="@+id/seekMaxDepth"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:max="35"
-                android:progress="25" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="4.5m"
-                android:textColor="#9CA3AF"
-                android:textSize="11sp"
-                android:fontFamily="monospace" />
         </LinearLayout>
 
         <!-- Primary Action Buttons: Start / Reset Scan & Finish & Reconstruct -->

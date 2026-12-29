@@ -13,29 +13,21 @@ import android.view.LayoutInflater
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import app.kiddos.pocketscan.MainActivity
-import app.kiddos.pocketscan.databinding.BottomSheetBaSettingsBinding
 import app.kiddos.pocketscan.databinding.FragmentArScanBinding
-import app.kiddos.pocketscan.engine.BaSettings
 import app.kiddos.pocketscan.engine.DepthModelType
-import app.kiddos.pocketscan.engine.DepthRefinementMode
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import app.kiddos.pocketscan.engine.MeshExportMode
 import app.kiddos.pocketscan.engine.MeshExportOptions
 import app.kiddos.pocketscan.engine.MeshExportSummary
-import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
 import app.kiddos.pocketscan.engine.ScanConfig
+import app.kiddos.pocketscan.engine.ScanConfigRepository
 import app.kiddos.pocketscan.engine.ScanProgress
-import app.kiddos.pocketscan.engine.SequentialIcpSettings
 import app.kiddos.pocketscan.engine.VoxelQualityPreset
 import app.kiddos.pocketscan.ui.common.ExportMeshOptionsSheet
 import kotlinx.coroutines.Dispatchers
@@ -64,11 +56,13 @@ class ArScanFragment : Fragment() {
     private val binding get() = _binding!!
 
     private val engine = NativeReconstructionEngine()
-    // Default to Depth Anything V2 Small (336px) for balanced 3D scanning
-    private var scanConfig = ScanConfig(depthModel = DepthModelType.DEPTH_ANYTHING_V2_SMALL)
+    private lateinit var configRepository: ScanConfigRepository
+    private var scanConfig = ScanConfig()
+    private var appliedModel: DepthModelType = scanConfig.depthModel
+    private var appliedPreset: VoxelQualityPreset = scanConfig.qualityPreset
     private var overlayRenderer: ScanOverlayRenderer? = null
     private var isHardwareArSessionActive = false
-    private var suppressSpinnerCallback = false
+    private var suppressToggleCallback = false
     private var isScanning = false
     private var isReconstructing = false
     private var latestKeyframeCount = 0
@@ -103,10 +97,14 @@ class ArScanFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
+        configRepository = ScanConfigRepository.getInstance(requireContext())
+        scanConfig = configRepository.config.value
+        appliedModel = scanConfig.depthModel
+        appliedPreset = scanConfig.qualityPreset
+
         initializeNativeEngine(scanConfig)
         setupGlSurfaceView()
-        setupSpinners()
-        setupMaxDepthSlider()
+        setupDisplayToggles()
         setupScannerHints()
         setupActionButtons()
         updateScanningUi()
@@ -114,7 +112,7 @@ class ArScanFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
-        if (isReconstructing) {
+        if (isReconstructing || isHidden) {
             return
         }
         val ctx = context ?: return
@@ -131,6 +129,41 @@ class ArScanFragment : Fragment() {
         binding.glSurfaceView.onPause()
         engine.onPause()
         super.onPause()
+    }
+
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (_binding == null) return
+
+        if (hidden) {
+            engine.setCaptureEnabled(false)
+            binding.glSurfaceView.onPause()
+            binding.glSurfaceView.visibility = View.INVISIBLE
+        } else {
+            val newConfig = configRepository.config.value
+            val needsReconfigure =
+                newConfig.depthModel != appliedModel || newConfig.qualityPreset != appliedPreset
+            scanConfig = newConfig
+            syncDisplayToggles(newConfig)
+
+            binding.glSurfaceView.visibility = View.VISIBLE
+            if (!isReconstructing) {
+                binding.glSurfaceView.onResume()
+            }
+
+            if (needsReconfigure) {
+                isScanning = false
+                latestKeyframeCount = 0
+                appliedModel = newConfig.depthModel
+                appliedPreset = newConfig.qualityPreset
+                engine.setCaptureEnabled(false)
+                updateScanningUi()
+                reconfigureEngineOnIo()
+            } else {
+                applyLiveConfig(newConfig)
+                engine.setCaptureEnabled(isScanning && !isReconstructing)
+            }
+        }
     }
 
     override fun onDestroyView() {
@@ -204,70 +237,43 @@ class ArScanFragment : Fragment() {
         }
     }
 
-    private fun setupSpinners() {
-        val ctx = requireContext()
-        val qualityLabels = VoxelQualityPreset.entries.map { it.displayName }
-        val qualityAdapter = ArrayAdapter(
-            ctx,
-            android.R.layout.simple_spinner_item,
-            qualityLabels
-        ).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        binding.spinnerQualityPreset.adapter = qualityAdapter
-        binding.spinnerQualityPreset.setSelection(scanConfig.qualityPreset.ordinal, false)
-
-        val modelLabels = DepthModelType.entries.map { it.displayName }
-        val modelAdapter = ArrayAdapter(
-            ctx,
-            android.R.layout.simple_spinner_item,
-            modelLabels
-        ).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        binding.spinnerDepthModel.adapter = modelAdapter
-        binding.spinnerDepthModel.setSelection(scanConfig.depthModel.ordinal, false)
-
-        val listener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(
-                parent: AdapterView<*>?,
-                view: View?,
-                position: Int,
-                id: Long
-            ) {
-                if (suppressSpinnerCallback) return
-                val newPreset = VoxelQualityPreset.fromOrdinal(
-                    binding.spinnerQualityPreset.selectedItemPosition
-                )
-                val newModel = DepthModelType.fromOrdinal(
-                    binding.spinnerDepthModel.selectedItemPosition
-                )
-                if (newPreset != scanConfig.qualityPreset || newModel != scanConfig.depthModel) {
-                    scanConfig = scanConfig.copy(
-                        qualityPreset = newPreset,
-                        depthModel = newModel
-                    )
-                    reconfigureEngineOnIo()
-                }
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
-
-        binding.spinnerQualityPreset.onItemSelectedListener = listener
-        binding.spinnerDepthModel.onItemSelectedListener = listener
+    private fun setupDisplayToggles() {
+        syncDisplayToggles(scanConfig)
 
         binding.cbShowDepthPip.setOnCheckedChangeListener { _, isChecked ->
-            scanConfig = scanConfig.copy(showDepthPip = isChecked)
+            if (suppressToggleCallback) return@setOnCheckedChangeListener
+            scanConfig = configRepository.update { it.copy(showDepthPip = isChecked) }
             overlayRenderer?.setShowDepthPip(isChecked)
         }
 
-        binding.cbShowMeshPreview.isChecked = scanConfig.showMeshPreview
         binding.cbShowMeshPreview.setOnCheckedChangeListener { _, isChecked ->
-            scanConfig = scanConfig.copy(showMeshPreview = isChecked)
+            if (suppressToggleCallback) return@setOnCheckedChangeListener
+            scanConfig = configRepository.update { it.copy(showMeshPreview = isChecked) }
             overlayRenderer?.setShowMeshPreview(isChecked)
             engine.setMeshPreviewEnabled(isChecked)
         }
+    }
+
+    private fun syncDisplayToggles(config: ScanConfig) {
+        suppressToggleCallback = true
+        binding.cbShowDepthPip.isChecked = config.showDepthPip
+        binding.cbShowMeshPreview.isChecked = config.showMeshPreview
+        overlayRenderer?.setShowDepthPip(config.showDepthPip)
+        overlayRenderer?.setShowMeshPreview(config.showMeshPreview)
+        suppressToggleCallback = false
+    }
+
+    private fun applyLiveConfig(config: ScanConfig) {
+        engine.setMaxDepthMeters(config.maxDepthMeters)
+        engine.setBaConfig(config.baSettings)
+        engine.setSequentialIcpConfig(config.sequentialIcpSettings)
+        engine.setExportMultiViewRefinementConfig(config.exportMultiViewRefinement)
+        engine.setDepthRefinementMode(config.depthRefinementMode)
+        engine.setMeshSmoothingMode(config.meshSmoothingMode)
+        engine.setExportOptions(config.exportOptions)
+        engine.setMeshPreviewEnabled(config.showMeshPreview)
+        overlayRenderer?.setShowDepthPip(config.showDepthPip)
+        overlayRenderer?.setShowMeshPreview(config.showMeshPreview)
     }
 
     private fun reconfigureEngineOnIo() {
@@ -276,6 +282,11 @@ class ArScanFragment : Fragment() {
             val ctx = context ?: return@launch
             if (engine.isInitialized) {
                 val ok = engine.reconfigure(ctx.assets, ctx.cacheDir.absolutePath, currentConfig)
+                if (ok) {
+                    engine.setDepthRefinementMode(currentConfig.depthRefinementMode)
+                    engine.setMeshSmoothingMode(currentConfig.meshSmoothingMode)
+                    engine.setMeshPreviewEnabled(currentConfig.showMeshPreview)
+                }
                 withContext(Dispatchers.Main) {
                     if (!ok) {
                         Toast.makeText(
@@ -299,41 +310,11 @@ class ArScanFragment : Fragment() {
         }
     }
 
-    private fun setupMaxDepthSlider() {
-        val initialProgress = ((scanConfig.maxDepthMeters - 1.0f) * 10.0f).toInt().coerceIn(0, 35)
-        binding.seekMaxDepth.progress = initialProgress
-        updateMaxDepthLabel(scanConfig.maxDepthMeters)
-
-        binding.seekMaxDepth.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                val maxDepth = 1.0f + progress * 0.1f
-                scanConfig = scanConfig.copy(maxDepthMeters = maxDepth)
-                engine.setMaxDepthMeters(maxDepth)
-                updateMaxDepthLabel(maxDepth)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-    }
-
-    private fun updateMaxDepthLabel(maxDepthMeters: Float) {
-        binding.tvMaxDepth.text = String.format(
-            Locale.US,
-            "Max Depth: %.1f m",
-            maxDepthMeters
-        )
-    }
-
     private fun setupScannerHints() {
         val ctx = context ?: return
         bindHintButtons(
             ctx,
             listOf(
-                binding.btnHintQualityPreset to ParameterHints.voxelQualityPreset,
-                binding.btnHintDepthModel to ParameterHints.depthModel,
-                binding.btnHintMaxDepth to ParameterHints.maxIntegrationDepth,
                 binding.btnHintMeshPreview to ParameterHints.showMeshPreview,
                 binding.btnHintDepthPip to ParameterHints.showDepthPip
             )
@@ -381,9 +362,10 @@ class ArScanFragment : Fragment() {
             if (isReconstructing || latestKeyframeCount <= 0) return@setOnClickListener
             val wasScanning = isScanning
             engine.setCaptureEnabled(false)
+            val latestOptions = configRepository.config.value.exportOptions
             ExportMeshOptionsSheet.show(
                 context = requireContext(),
-                initialOptions = scanConfig.exportOptions,
+                initialOptions = latestOptions,
                 title = "Export 3D Mesh",
                 confirmLabel = "Reconstruct & Export",
                 onCancel = {
@@ -392,13 +374,15 @@ class ArScanFragment : Fragment() {
                     }
                 }
             ) { selectedOptions ->
-                scanConfig = scanConfig.copy(exportOptions = selectedOptions)
+                scanConfig = configRepository.update { it.copy(exportOptions = selectedOptions) }
                 finishAndReconstructMesh(selectedOptions)
             }
         }
 
-        binding.btnBaSettings.setOnClickListener {
-            showBaSettingsBottomSheet()
+        binding.btnSettings.setOnClickListener {
+            (activity as? MainActivity)?.navigateToSettings(
+                hasActiveKeyframes = latestKeyframeCount > 0
+            )
         }
     }
 
@@ -450,255 +434,6 @@ class ArScanFragment : Fragment() {
         val canReconstruct = !isReconstructing && latestKeyframeCount > 0
         binding.btnFinishReconstruct.isEnabled = canReconstruct
         binding.btnFinishReconstruct.alpha = if (canReconstruct) 1.0f else 0.5f
-    }
-
-    private fun showBaSettingsBottomSheet() {
-        val ctx = context ?: return
-        val dialog = BottomSheetDialog(ctx)
-        val sheet = BottomSheetBaSettingsBinding.inflate(layoutInflater)
-        dialog.setContentView(sheet.root)
-
-        val depthRefinementAdapter = ArrayAdapter(
-            ctx,
-            android.R.layout.simple_spinner_item,
-            DepthRefinementMode.entries.map { it.displayName }
-        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        sheet.spinnerDepthRefinementMode.adapter = depthRefinementAdapter
-
-        val meshSmoothingAdapter = ArrayAdapter(
-            ctx,
-            android.R.layout.simple_spinner_item,
-            MeshSmoothingMode.entries.map { it.displayName }
-        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        sheet.spinnerMeshSmoothingMode.adapter = meshSmoothingAdapter
-
-        var isBindingUi = false
-
-        fun bindUi(
-            s: BaSettings,
-            icp: SequentialIcpSettings,
-            depthMode: DepthRefinementMode,
-            meshMode: MeshSmoothingMode
-        ) {
-            isBindingUi = true
-            sheet.switchBaEnabled.isChecked = s.enabled
-            sheet.switchEnableGlobalBa.isChecked = s.enableGlobalBa
-            sheet.switchLockDepthShift.isChecked = s.lockDepthShift
-            sheet.switchCovisLocalBa.isChecked = s.useCovisibilityLocalBa
-            sheet.seekMaxScaleDev.progress = (s.maxScaleDeviation * 100f).toInt().coerceIn(0, 60)
-            sheet.seekSurfaceWeight.progress = ((s.surfaceWeightScale - 0.1f) * 10f).toInt().coerceIn(0, 29)
-            sheet.seekVioPrior.progress = ((s.vioPriorScale - 0.2f) * 10f).toInt().coerceIn(0, 48)
-            sheet.seekSlidingInterval.progress = s.slidingWindowInterval.coerceIn(0, 30)
-            sheet.seekSlidingSize.progress = (s.slidingWindowSize - 4).coerceIn(0, 16)
-            sheet.seekGlobalIters.progress = (s.globalIterations - 5).coerceIn(0, 25)
-
-            sheet.tvMaxScaleDevValue.text = String.format(Locale.US, "±%d%%", (s.maxScaleDeviation * 100f).toInt())
-            sheet.tvSurfaceWeightValue.text = String.format(Locale.US, "%.1fx", s.surfaceWeightScale)
-            sheet.tvVioPriorValue.text = String.format(Locale.US, "%.1fx", s.vioPriorScale)
-            sheet.tvSlidingIntervalValue.text =
-                if (s.slidingWindowInterval <= 0) "Off" else "Every ${s.slidingWindowInterval} KFs"
-            sheet.tvSlidingSizeValue.text = "${s.slidingWindowSize} KFs"
-            sheet.tvGlobalItersValue.text = "${s.globalIterations}"
-
-            sheet.switchSeqIcpEnabled.isChecked = icp.enabled
-            sheet.checkSeqIcpUseGicp.isChecked = icp.usePlaneToPlaneGicp
-            sheet.checkSeqIcpRelScale.isChecked = icp.enableRelativeDepthScale
-            sheet.checkSeqIcpSiftRansac.isChecked = icp.enableSiftRansac
-            sheet.checkSeqIcpLoopSiftRansac.isChecked = icp.enableLoopSiftRansac
-            sheet.checkSeqIcpAcRansac.isChecked = icp.useAcRansac
-            sheet.seekSeqIcpSiftWeight.progress = (icp.siftReprojWeight * 2f).toInt().coerceIn(0, 12)
-            sheet.tvSeqIcpSiftWeightValue.text =
-                if (icp.siftReprojWeight <= 0f) "Off" else String.format(Locale.US, "%.1fx", icp.siftReprojWeight)
-            sheet.seekSeqIcpMaxDist.progress = ((icp.maxCorrespondenceDistM - 0.01f) * 100f).toInt().coerceIn(0, 14)
-            sheet.seekSeqIcpMaxRmse.progress = ((icp.maxRmseM - 0.002f) * 1000f).toInt().coerceIn(0, 28)
-            sheet.seekSeqIcpErrorRatio.progress = ((icp.maxSameGateRmseRatio - 0.50f) * 100f).toInt().coerceIn(0, 50)
-            sheet.seekSeqIcpMinInliers.progress = ((icp.minInliers - 40) / 10).coerceIn(0, 18)
-            sheet.seekSeqIcpMinDofs.progress = (icp.minWellConstrainedDofs - 1).coerceIn(0, 5)
-            sheet.seekSeqIcpMaxDeltaT.progress = ((icp.maxDeltaTranslationM - 0.005f) * 1000f).toInt().coerceIn(0, 45)
-            sheet.seekSeqIcpMaxDeltaR.progress = ((icp.maxDeltaRotationDeg - 1.0f) * 2f).toInt().coerceIn(0, 18)
-            sheet.seekSeqIcpWeight.progress = ((icp.edgeWeight - 0.5f) * 10f).toInt().coerceIn(0, 25)
-
-            sheet.tvSeqIcpMaxDistValue.text = String.format(Locale.US, "%d cm", (icp.maxCorrespondenceDistM * 100f).toInt())
-            sheet.tvSeqIcpMaxRmseValue.text = String.format(Locale.US, "%d mm", (icp.maxRmseM * 1000f).toInt())
-            sheet.tvSeqIcpErrorRatioValue.text = String.format(Locale.US, "%.2fx", icp.maxSameGateRmseRatio)
-            sheet.tvSeqIcpMinInliersValue.text = "${icp.minInliers}"
-            sheet.tvSeqIcpMinDofsValue.text = "${icp.minWellConstrainedDofs} / 6"
-            sheet.tvSeqIcpMaxDeltaTValue.text = String.format(Locale.US, "%d mm", (icp.maxDeltaTranslationM * 1000f).toInt())
-            sheet.tvSeqIcpMaxDeltaRValue.text = String.format(Locale.US, "%.1f°", icp.maxDeltaRotationDeg)
-            sheet.tvSeqIcpWeightValue.text = String.format(Locale.US, "%.1fx", icp.edgeWeight)
-
-            sheet.spinnerDepthRefinementMode.setSelection(depthMode.ordinal, false)
-            sheet.spinnerMeshSmoothingMode.setSelection(meshMode.ordinal, false)
-            isBindingUi = false
-        }
-
-        fun readAndApplyFromUi() {
-            if (isBindingUi) return
-            val updatedBa = BaSettings(
-                enabled = sheet.switchBaEnabled.isChecked,
-                enableGlobalBa = sheet.switchEnableGlobalBa.isChecked,
-                lockDepthShift = sheet.switchLockDepthShift.isChecked,
-                useCovisibilityLocalBa = sheet.switchCovisLocalBa.isChecked,
-                allowUnverifiedSurfacePoseDrift = scanConfig.baSettings.allowUnverifiedSurfacePoseDrift,
-                maxScaleDeviation = sheet.seekMaxScaleDev.progress / 100f,
-                surfaceWeightScale = 0.1f + sheet.seekSurfaceWeight.progress / 10f,
-                vioPriorScale = 0.2f + sheet.seekVioPrior.progress / 10f,
-                slidingWindowInterval = sheet.seekSlidingInterval.progress,
-                slidingWindowSize = 4 + sheet.seekSlidingSize.progress,
-                globalIterations = 5 + sheet.seekGlobalIters.progress
-            )
-            val updatedIcp = SequentialIcpSettings(
-                enabled = sheet.switchSeqIcpEnabled.isChecked,
-                usePlaneToPlaneGicp = sheet.checkSeqIcpUseGicp.isChecked,
-                enableRelativeDepthScale = sheet.checkSeqIcpRelScale.isChecked,
-                enableSiftRansac = sheet.checkSeqIcpSiftRansac.isChecked,
-                enableLoopSiftRansac = sheet.checkSeqIcpLoopSiftRansac.isChecked,
-                useAcRansac = sheet.checkSeqIcpAcRansac.isChecked,
-                siftReprojWeight = sheet.seekSeqIcpSiftWeight.progress * 0.5f,
-                maxCorrespondenceDistM = 0.01f + sheet.seekSeqIcpMaxDist.progress / 100f,
-                maxRmseM = 0.002f + sheet.seekSeqIcpMaxRmse.progress / 1000f,
-                maxSameGateRmseRatio = 0.50f + sheet.seekSeqIcpErrorRatio.progress / 100f,
-                minInliers = 40 + sheet.seekSeqIcpMinInliers.progress * 10,
-                minWellConstrainedDofs = 1 + sheet.seekSeqIcpMinDofs.progress,
-                maxDeltaTranslationM = 0.005f + sheet.seekSeqIcpMaxDeltaT.progress / 1000f,
-                maxDeltaRotationDeg = 1.0f + sheet.seekSeqIcpMaxDeltaR.progress / 2f,
-                edgeWeight = 0.5f + sheet.seekSeqIcpWeight.progress / 10f
-            )
-            val updatedDepthMode = DepthRefinementMode.fromOrdinal(sheet.spinnerDepthRefinementMode.selectedItemPosition)
-            val updatedMeshMode = MeshSmoothingMode.fromOrdinal(sheet.spinnerMeshSmoothingMode.selectedItemPosition)
-            scanConfig = scanConfig.copy(
-                baSettings = updatedBa,
-                sequentialIcpSettings = updatedIcp,
-                depthRefinementMode = updatedDepthMode,
-                meshSmoothingMode = updatedMeshMode
-            )
-            engine.setBaConfig(updatedBa)
-            engine.setSequentialIcpConfig(updatedIcp)
-            engine.setDepthRefinementMode(updatedDepthMode)
-            engine.setMeshSmoothingMode(updatedMeshMode)
-
-            sheet.tvMaxScaleDevValue.text = String.format(Locale.US, "±%d%%", sheet.seekMaxScaleDev.progress)
-            sheet.tvSurfaceWeightValue.text = String.format(Locale.US, "%.1fx", updatedBa.surfaceWeightScale)
-            sheet.tvVioPriorValue.text = String.format(Locale.US, "%.1fx", updatedBa.vioPriorScale)
-            sheet.tvSlidingIntervalValue.text =
-                if (updatedBa.slidingWindowInterval <= 0) "Off" else "Every ${updatedBa.slidingWindowInterval} KFs"
-            sheet.tvSlidingSizeValue.text = "${updatedBa.slidingWindowSize} KFs"
-            sheet.tvGlobalItersValue.text = "${updatedBa.globalIterations}"
-
-            sheet.tvSeqIcpSiftWeightValue.text =
-                if (updatedIcp.siftReprojWeight <= 0f) "Off" else String.format(Locale.US, "%.1fx", updatedIcp.siftReprojWeight)
-            sheet.tvSeqIcpMaxDistValue.text = String.format(Locale.US, "%d cm", (updatedIcp.maxCorrespondenceDistM * 100f).toInt())
-            sheet.tvSeqIcpMaxRmseValue.text = String.format(Locale.US, "%d mm", (updatedIcp.maxRmseM * 1000f).toInt())
-            sheet.tvSeqIcpErrorRatioValue.text = String.format(Locale.US, "%.2fx", updatedIcp.maxSameGateRmseRatio)
-            sheet.tvSeqIcpMinInliersValue.text = "${updatedIcp.minInliers}"
-            sheet.tvSeqIcpMinDofsValue.text = "${updatedIcp.minWellConstrainedDofs} / 6"
-            sheet.tvSeqIcpMaxDeltaTValue.text = String.format(Locale.US, "%d mm", (updatedIcp.maxDeltaTranslationM * 1000f).toInt())
-            sheet.tvSeqIcpMaxDeltaRValue.text = String.format(Locale.US, "%.1f°", updatedIcp.maxDeltaRotationDeg)
-            sheet.tvSeqIcpWeightValue.text = String.format(Locale.US, "%.1fx", updatedIcp.edgeWeight)
-        }
-
-        bindUi(
-            scanConfig.baSettings,
-            scanConfig.sequentialIcpSettings,
-            scanConfig.depthRefinementMode,
-            scanConfig.meshSmoothingMode
-        )
-
-        val seekListener = object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) readAndApplyFromUi()
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        }
-
-        sheet.switchBaEnabled.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
-        sheet.switchEnableGlobalBa.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
-        sheet.switchLockDepthShift.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
-        sheet.switchCovisLocalBa.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
-        sheet.seekMaxScaleDev.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSurfaceWeight.setOnSeekBarChangeListener(seekListener)
-        sheet.seekVioPrior.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSlidingInterval.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSlidingSize.setOnSeekBarChangeListener(seekListener)
-        sheet.seekGlobalIters.setOnSeekBarChangeListener(seekListener)
-
-        sheet.switchSeqIcpEnabled.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
-        sheet.checkSeqIcpUseGicp.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
-        sheet.checkSeqIcpRelScale.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
-        sheet.checkSeqIcpSiftRansac.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
-        sheet.checkSeqIcpLoopSiftRansac.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
-        sheet.checkSeqIcpAcRansac.setOnCheckedChangeListener { _, _ -> readAndApplyFromUi() }
-        val spinnerListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                readAndApplyFromUi()
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
-        sheet.spinnerDepthRefinementMode.onItemSelectedListener = spinnerListener
-        sheet.spinnerMeshSmoothingMode.onItemSelectedListener = spinnerListener
-        sheet.seekSeqIcpSiftWeight.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSeqIcpMaxDist.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSeqIcpMaxRmse.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSeqIcpErrorRatio.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSeqIcpMinInliers.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSeqIcpMinDofs.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSeqIcpMaxDeltaT.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSeqIcpMaxDeltaR.setOnSeekBarChangeListener(seekListener)
-        sheet.seekSeqIcpWeight.setOnSeekBarChangeListener(seekListener)
-
-        sheet.btnResetBaDefaults.setOnClickListener {
-            val defaultBa = BaSettings()
-            val defaultIcp = SequentialIcpSettings()
-            val defaultDepthMode = DepthRefinementMode.SURFACE_BEND
-            val defaultMeshMode = MeshSmoothingMode.BI_LAPLACIAN
-            scanConfig = scanConfig.copy(
-                baSettings = defaultBa,
-                sequentialIcpSettings = defaultIcp,
-                depthRefinementMode = defaultDepthMode,
-                meshSmoothingMode = defaultMeshMode
-            )
-            engine.setBaConfig(defaultBa)
-            engine.setSequentialIcpConfig(defaultIcp)
-            engine.setDepthRefinementMode(defaultDepthMode)
-            engine.setMeshSmoothingMode(defaultMeshMode)
-            bindUi(defaultBa, defaultIcp, defaultDepthMode, defaultMeshMode)
-        }
-
-        sheet.btnCloseBaSettings.setOnClickListener {
-            readAndApplyFromUi()
-            dialog.dismiss()
-        }
-
-        bindHintButtons(
-            ctx,
-            listOf(
-                sheet.btnHintBaEnabled to ParameterHints.baEnabled,
-                sheet.btnHintEnableGlobalBa to ParameterHints.enableGlobalBa,
-                sheet.btnHintLockDepthShift to ParameterHints.lockDepthShift,
-                sheet.btnHintMaxScaleDev to ParameterHints.maxScaleDeviation,
-                sheet.btnHintSurfaceWeight to ParameterHints.surfaceWeightScale,
-                sheet.btnHintVioPrior to ParameterHints.vioPriorScale,
-                sheet.btnHintSlidingInterval to ParameterHints.slidingWindowInterval,
-                sheet.btnHintSlidingSize to ParameterHints.slidingWindowSize,
-                sheet.btnHintGlobalIters to ParameterHints.globalIterations,
-                sheet.btnHintSeqIcpEnabled to ParameterHints.seqIcpEnabled,
-                sheet.btnHintSeqIcpUseGicp to ParameterHints.seqIcpUseGicp,
-                sheet.btnHintSeqIcpRelScale to ParameterHints.seqIcpRelScale,
-                sheet.btnHintSeqIcpSiftRansac to ParameterHints.seqIcpSiftRansac,
-                sheet.btnHintSeqIcpSiftWeight to ParameterHints.seqIcpSiftWeight,
-                sheet.btnHintSeqIcpMaxDist to ParameterHints.seqIcpMaxDist,
-                sheet.btnHintSeqIcpMaxRmse to ParameterHints.seqIcpMaxRmse,
-                sheet.btnHintSeqIcpErrorRatio to ParameterHints.seqIcpErrorRatio,
-                sheet.btnHintSeqIcpMinInliers to ParameterHints.seqIcpMinInliers,
-                sheet.btnHintSeqIcpMinDofs to ParameterHints.seqIcpMinDofs,
-                sheet.btnHintSeqIcpMaxDeltaT to ParameterHints.seqIcpMaxDeltaT,
-                sheet.btnHintSeqIcpMaxDeltaR to ParameterHints.seqIcpMaxDeltaR,
-                sheet.btnHintSeqIcpWeight to ParameterHints.seqIcpWeight
-            )
-        )
-
-        dialog.show()
     }
 
     private fun finishAndReconstructMesh(exportOptions: MeshExportOptions = scanConfig.exportOptions) {

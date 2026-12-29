@@ -9,6 +9,7 @@ import app.kiddos.pocketscan.engine.MeshExportOptions
 import app.kiddos.pocketscan.engine.MeshExportSummary
 import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.ui.scanner.ArScanFragment
+import app.kiddos.pocketscan.ui.settings.SettingsFragment
 import app.kiddos.pocketscan.ui.viewer.ModelViewerFragment
 
 /**
@@ -62,6 +63,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun navigateToSettings(hasActiveKeyframes: Boolean) {
+        val scanner = supportFragmentManager.findFragmentByTag(TAG_SCANNER)
+        val settingsFragment = SettingsFragment.newInstance(hasActiveKeyframes)
+        supportFragmentManager.commit {
+            setReorderingAllowed(true)
+            if (scanner != null) {
+                hide(scanner)
+            }
+            add(R.id.fragmentContainer, settingsFragment, TAG_SETTINGS)
+            addToBackStack(TAG_SETTINGS)
+        }
+    }
+
     fun navigateBackToScanner() {
         if (supportFragmentManager.backStackEntryCount > 0) {
             supportFragmentManager.popBackStack()
@@ -77,6 +91,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG_SCANNER = "ArScanFragment"
+        private const val TAG_SETTINGS = "SettingsFragment"
         private const val TAG_VIEWER = "ModelViewerFragment"
 
         init {

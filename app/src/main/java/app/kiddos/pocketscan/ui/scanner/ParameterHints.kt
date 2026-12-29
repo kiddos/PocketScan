@@ -34,21 +34,21 @@ object ParameterHints {
         title = "Voxel Quality Preset",
         defaultAndRange = "Default: Balanced (6.0 mm) • Options: High Detail (4.0 mm), Balanced (6.0 mm), Fast (10.0 mm)",
         significance = "Sets the Open3D ScalableTSDFVolume voxel size and signed-distance truncation band. Smaller voxels preserve sharper edges and fine details at higher memory/CPU cost; larger voxels integrate faster and smooth over depth noise.",
-        howToChange = "Tap the left dropdown in the bottom panel and pick a preset. Use High Detail for small, close-range objects; Balanced for general scenes; Fast for large rooms or slower devices. Changing it reconfigures the native engine."
+        howToChange = "Open Settings → Depth & Scan and select a preset. Use High Detail for small, close-range objects; Balanced for general scenes; Fast for large rooms or slower devices. Changing it resets an active scan volume."
     )
 
     val depthModel = ParameterHint(
         title = "Depth Estimation Model",
         defaultAndRange = "Default: Depth Anything V2 Small (518px) • 6 backends available",
         significance = "Selects the monocular neural depth model (or ARCore hardware depth) run on every keyframe. Full-resolution neural models (DA2 518px, Distill-Any-Depth 518px, MoGe-2 448px, Depth Pro 2 Small 512px, DA3-Small 504px) provide high geometric detail; ARCore Native Depth runs at ~0 ms CPU cost on supported devices.",
-        howToChange = "Tap the right dropdown in the bottom panel and select a model. Use Depth Anything V2 (518px) as the default, Distill-Any-Depth (518px) for sharp edges, MoGe-2 ViT-S (448px) for metric geometry, Depth Pro 2 Small (512px) for fast DINOv3 depth, Depth Anything 3 Small (504px) for direct-depth close-range scans, or ARCore Native Depth when hardware depth is supported."
+        howToChange = "Open Settings → Depth & Scan and select a model. Use Depth Anything V2 (518px) as the default, Distill-Any-Depth (518px) for sharp edges, MoGe-2 ViT-S (448px) for metric geometry, Depth Pro 2 Small (512px) for fast DINOv3 depth, Depth Anything 3 Small (504px) for direct-depth close-range scans, or ARCore Native Depth when hardware depth is supported. Changing it resets an active scan volume."
     )
 
     val maxIntegrationDepth = ParameterHint(
         title = "Max Integration Depth",
-        defaultAndRange = "Default: 3.5 m • Range: 1.0 m – 4.5 m (0.1 m step)",
+        defaultAndRange = "Default: 4.5 m • Range: 1.0 m – 6.0 m (0.1 m step)",
         significance = "Sets the far depth clipping distance for metric depth alignment, TSDF fusion, and the Depth PiP heatmap. Pixels beyond this range are ignored.",
-        howToChange = "Drag the 1.0m–4.5m slider in the bottom panel. Lower it (1.0–2.0 m) when scanning tabletop objects to exclude noisy background walls; raise it (3.5–4.5 m) for large objects or room walkarounds."
+        howToChange = "Open Settings → Depth & Scan and drag the 1.0m–6.0m slider. Lower it (1.0–2.0 m) when scanning tabletop objects to exclude noisy background walls; raise it (4.0–6.0 m) for large objects or room walkarounds."
     )
 
     val showMeshPreview = ParameterHint(
@@ -221,6 +221,226 @@ object ParameterHints {
         defaultAndRange = "Default: 1.5x • Range: 0.5x – 3.0x (0.1x step)",
         significance = "Weight assigned to accepted sequential ICP edges inside the g2o pose graph. Higher values make BA follow ICP refinements more strongly.",
         howToChange = "Drag the slider. Increase (2.0–3.0x) when ICP alignments are clean and you want tighter surface lock; decrease (0.5–1.0x) to favor ARCore VIO."
+    )
+
+    // --- Depth Refinement & Mesh Smoothing ---
+
+    val depthRefinementMode = ParameterHint(
+        title = "Depth Refinement Mode",
+        defaultAndRange = "Default: 3D Surface Bend (Color-Gated) • 3 options",
+        significance = "Controls how aligned metric depth maps are smoothed before TSDF fusion. Joint Bilateral smooths planar noise while preserving edges; 3D Surface Bend refines surfaces using color-gated cues; None fuses raw aligned depth.",
+        howToChange = "Select a mode in Settings → Depth & Scan. Keep 3D Surface Bend for general scenes or switch to Joint Bilateral for noisier depth maps."
+    )
+
+    val meshSmoothingMode = ParameterHint(
+        title = "Mesh Smoothing Mode",
+        defaultAndRange = "Default: Bi-Laplacian (Kobbelt) • 3 options",
+        significance = "Selects the post-extraction surface smoothing filter applied during mesh export. Taubin preserves volume, Bi-Laplacian produces smooth curvature, and SD Normal Filter keeps sharp edges.",
+        howToChange = "Select a mode in Settings → Mesh & Export before reconstructing or reprocessing a mesh."
+    )
+
+    // --- Additional Bundle Adjustment (g2o) ---
+
+    val useCovisibilityLocalBa = ParameterHint(
+        title = "Covisibility Local BA Graph",
+        defaultAndRange = "Default: Off • Toggle: On / Off",
+        significance = "Builds the online local Bundle Adjustment window using a covisibility BFS shell around the latest keyframe instead of only the most recent sequential frames. Better handles revisits during scanning at higher CPU cost.",
+        howToChange = "Toggle on for complex loops or walkarounds where you revisit surfaces frequently; keep Off for fast sequential scanning."
+    )
+
+    val allowUnverifiedSurfacePoseDrift = ParameterHint(
+        title = "Allow Unverified Surface Pose Drift",
+        defaultAndRange = "Default: Off • Toggle: On / Off",
+        significance = "Lets surface-consistency factors move camera poses even when not corroborated by verified geometric edges. May pull noisy frames into agreement but increases drift risk on repetitive scenes.",
+        howToChange = "Keep Off for reliable ARCore-anchored trajectories. Enable only when testing aggressive surface-driven alignment."
+    )
+
+    // --- Additional Sequential & Loop ICP ---
+
+    val seqIcpLoopSiftRansac = ParameterHint(
+        title = "Enable Loop SIFT RANSAC",
+        defaultAndRange = "Default: On • Toggle: On / Off",
+        significance = "Uses 3-point Kabsch RANSAC over VLFeat RootSIFT correspondences to initialize loop-closure ICP edges when revisiting previously scanned areas with accumulated drift.",
+        howToChange = "Keep On for closed loops and room walkarounds. Turn Off only if loop closures feel slow during export."
+    )
+
+    val seqIcpAcRansac = ParameterHint(
+        title = "Use AC-RANSAC (A-Contrario)",
+        defaultAndRange = "Default: On • Toggle: On / Off",
+        significance = "Replaces fixed-threshold RANSAC with adaptive A-Contrario RANSAC that automatically selects the optimal inlier threshold via NFA scoring.",
+        howToChange = "Keep On for robust outlier rejection across varying camera distances and textures."
+    )
+
+    // --- Export Multi-View Depth Refinement (12 parameters) ---
+
+    val mvEnabled = ParameterHint(
+        title = "Enable Multi-View Refinement",
+        defaultAndRange = "Default: On • Toggle: On / Off",
+        significance = "Master switch for export-time all-view depth refinement before final TSDF re-integration. Suppresses inconsistent pixels and fuses consensus depth across covisible views.",
+        howToChange = "Keep On for cleaner, sharper final meshes. Turn Off for faster export or to inspect raw single-frame depth fusion."
+    )
+
+    val mvMaxNeighbors = ParameterHint(
+        title = "Max Neighbor Views",
+        defaultAndRange = "Default: 6 • Range: 2 – 12 (1 step)",
+        significance = "Maximum number of covisible neighbor keyframes consulted to verify and refine each keyframe's depth map at export time.",
+        howToChange = "Increase (8–12) on dense scans for stronger outlier rejection; decrease (3–4) to speed up export."
+    )
+
+    val mvMinBaselineM = ParameterHint(
+        title = "Min Baseline Distance",
+        defaultAndRange = "Default: 3 cm • Range: 1 cm – 15 cm (1 cm step)",
+        significance = "Minimum camera translation required between a keyframe and a candidate neighbor view. Prevents near-duplicate frames from inflating consensus.",
+        howToChange = "Raise (5–8 cm) for large walkarounds; lower (2–3 cm) for careful close-up object scans."
+    )
+
+    val mvMaxNeighborDistM = ParameterHint(
+        title = "Max Neighbor Distance",
+        defaultAndRange = "Default: 2.5 m • Range: 0.5 m – 5.0 m (0.1 m step)",
+        significance = "Maximum distance between camera centers when selecting neighbor views for multi-view refinement.",
+        howToChange = "Lower (1.0–1.5 m) for small tabletop objects; raise (3.0–4.5 m) for large rooms."
+    )
+
+    val mvMinViewCos = ParameterHint(
+        title = "Min Viewing Angle Cosine",
+        defaultAndRange = "Default: 0.25 • Range: 0.05 – 0.80 (0.05 step)",
+        significance = "Minimum cosine of the angle between viewing rays (1.0 = identical direction, 0.0 = 90° apart) required for two views to compare depth.",
+        howToChange = "Raise (0.40–0.60) to compare only similar viewpoints; lower (0.15–0.25) to allow wider-angle consistency checks."
+    )
+
+    val mvFsvRelTol = ParameterHint(
+        title = "Free-Space Violation Tolerance",
+        defaultAndRange = "Default: 6.5% • Range: 2.0% – 15.0% (0.5% step)",
+        significance = "Relative depth margin before a pixel is flagged as violating free space seen by a neighbor camera. Lower values prune floating artifacts more aggressively.",
+        howToChange = "Lower (4–5%) to remove stubborn floaters; raise (8–12%) if thin structures or edges are getting carved away."
+    )
+
+    val mvConsistRelTol = ParameterHint(
+        title = "Depth Consistency Tolerance",
+        defaultAndRange = "Default: 7.5% • Range: 2.0% – 15.0% (0.5% step)",
+        significance = "Relative depth agreement threshold used to count supporting observations and include neighbor depths during consensus fusion.",
+        howToChange = "Tighten (4–6%) for crisp surfaces on accurate models; loosen (9–12%) when depth predictions are noisy."
+    )
+
+    val mvReprojPxTol256 = ParameterHint(
+        title = "Reprojection Pixel Tolerance",
+        defaultAndRange = "Default: 2.5 px • Range: 1.0 – 6.0 px (0.5 px step)",
+        significance = "Pixel tolerance (normalized to 256px width) when reprojecting pixels into neighbor views for consistency evaluation.",
+        howToChange = "Lower (1.5–2.0 px) for sharp pose alignments; raise (3.5–5.0 px) if slight VIO/ICP error rejects valid surfaces."
+    )
+
+    val mvMinFsvRejectViews = ParameterHint(
+        title = "Min Free-Space Reject Views",
+        defaultAndRange = "Default: 2 • Range: 1 – 6 (1 step)",
+        significance = "Number of neighbor views that must report a free-space violation before a depth pixel is rejected.",
+        howToChange = "Keep at 2 for balanced floater removal. Raise to 3–4 to be more conservative on sparse scans."
+    )
+
+    val mvMinUnsupportedObsViews = ParameterHint(
+        title = "Min Unsupported Observation Views",
+        defaultAndRange = "Default: 3 • Range: 1 – 6 (1 step)",
+        significance = "Number of neighbor views that must observe a region without matching depth before discarding the unsupported pixel.",
+        howToChange = "Lower to 2 for aggressive pruning; raise to 4–5 to preserve occluded or rarely seen details."
+    )
+
+    val mvEnableConsensusFusion = ParameterHint(
+        title = "Enable Consensus Depth Fusion",
+        defaultAndRange = "Default: On • Toggle: On / Off",
+        significance = "Replaces surviving depth pixels with a weighted consensus average of agreeing neighbor views to reduce single-frame noise and double walls.",
+        howToChange = "Keep On for smoother final reconstructions; turn Off to only filter outliers without modifying depths."
+    )
+
+    val mvMaxFusionShiftRel = ParameterHint(
+        title = "Max Consensus Fusion Shift",
+        defaultAndRange = "Default: 6.0% • Range: 1.0% – 15.0% (0.5% step)",
+        significance = "Caps how far consensus fusion may shift any single pixel relative to its original depth, preventing over-smoothing across boundaries.",
+        howToChange = "Lower (3–4%) to preserve fine detail; raise (8–12%) to pull slightly mismatched walls closer together."
+    )
+
+    // --- Mesh & Export Defaults (12 parameters) ---
+
+    val exportMode = ParameterHint(
+        title = "Default Export Mode",
+        defaultAndRange = "Default: Standard TSDF • 4 modes",
+        significance = "Chooses the mesh reconstruction pipeline used when exporting: Standard TSDF (fast open surface), Tabletop Solid (watertight 3D print), Solidified Shell (thickened partial scan), or Cutaway Solid (clipped diorama block).",
+        howToChange = "Pick your preferred default in Settings → Mesh & Export. You can still confirm or adjust it in the export sheet on Finish & Reconstruct."
+    )
+
+    val extractionMethod = ParameterHint(
+        title = "Surface Extraction Method",
+        defaultAndRange = "Default: Marching Cubes • 2 options",
+        significance = "Selects the iso-surface extractor run on the TSDF volume. Marching Cubes produces clean manifold triangles; Surface Nets is faster and slightly smoother.",
+        howToChange = "Choose Marching Cubes for best topology or Surface Nets for faster extraction."
+    )
+
+    val poissonQuality = ParameterHint(
+        title = "Poisson Octree Quality",
+        defaultAndRange = "Default: Balanced (Depth 9) • Fast (8), Balanced (9), High (10)",
+        significance = "Sets the Screened Poisson octree depth for Tabletop Solid watertight reconstruction. Higher depth captures finer detail at higher memory and compute cost.",
+        howToChange = "Use Fast (8) for quick previews, Balanced (9) for most prints, or High (10) for detailed small objects."
+    )
+
+    val autoRemoveTabletop = ParameterHint(
+        title = "Auto-Remove Tabletop Plane",
+        defaultAndRange = "Default: On • Toggle: On / Off",
+        significance = "Automatically detects and removes the supporting flat tabletop plane underneath scanned objects in Tabletop Solid mode.",
+        howToChange = "Keep On for isolated 3D-printable objects; turn Off if you want the supporting surface retained."
+    )
+
+    val planeCutHeightRatio = ParameterHint(
+        title = "Base Trim Height",
+        defaultAndRange = "Default: 1% • Range: 0% – 40% (1% step)",
+        significance = "Fraction of total object height trimmed cleanly from the bottom in Tabletop Solid mode to create a flat printable base.",
+        howToChange = "Increase slightly (2–8%) if the bottom rim is uneven; keep at 0–1% to preserve the full base."
+    )
+
+    val poissonFlatBaseCut = ParameterHint(
+        title = "Flat Base Cut (Tabletop)",
+        defaultAndRange = "Default: On • Toggle: On / Off",
+        significance = "Enables flat-plane bottom slicing and capping after Screened Poisson reconstruction in Tabletop Solid mode.",
+        howToChange = "Keep On for flat-bottomed 3D prints; turn Off to leave the closed bottom surface natural."
+    )
+
+    val shellThicknessMm = ParameterHint(
+        title = "Shell Thickness",
+        defaultAndRange = "Default: 12 mm • Range: 4 mm – 30 mm (1 mm step)",
+        significance = "Wall thickness generated behind open surface scans when exporting in Solidified Shell mode.",
+        howToChange = "Increase (16–25 mm) for sturdier 3D prints or larger scenes; decrease (6–10 mm) for sleek thin walls."
+    )
+
+    val shellClosingRadiusMm = ParameterHint(
+        title = "Shell Closing Radius",
+        defaultAndRange = "Default: 6 mm • Range: 0 mm – 20 mm (1 mm step)",
+        significance = "Morphological closing radius used to seal small cracks and pinholes before thickening the shell in Solidified Shell mode.",
+        howToChange = "Raise (8–14 mm) to bridge wider gaps; set to 0–4 mm to preserve tight recesses."
+    )
+
+    val cutawayPaddingMm = ParameterHint(
+        title = "Cutaway Padding",
+        defaultAndRange = "Default: 20 mm • Range: 0 mm – 80 mm (1 mm step)",
+        significance = "Extra solid margin added around the clipped region of interest when creating a diorama block in Cutaway Solid mode.",
+        howToChange = "Increase (30–60 mm) for a thicker diorama pedestal; set lower (0–15 mm) for a tight crop."
+    )
+
+    val cutawaySealPinholes = ParameterHint(
+        title = "Seal Cutaway Pinholes",
+        defaultAndRange = "Default: On • Toggle: On / Off",
+        significance = "Automatically closes small surface pinholes in Cutaway Solid mode so the resulting diorama block is clean and printable.",
+        howToChange = "Keep On for clean watertight cutaway exports."
+    )
+
+    val maxHoleBoundaryEdges = ParameterHint(
+        title = "Max Hole Boundary Edges",
+        defaultAndRange = "Default: 500 • Range: 0 – 1000 (50 step)",
+        significance = "Maximum boundary loop length (in mesh edges) eligible for automatic hole filling during Standard TSDF post-processing.",
+        howToChange = "Raise (700–1000) to close larger gaps; set to 0 to disable automatic hole filling."
+    )
+
+    val forceWatertight = ParameterHint(
+        title = "Force Watertight (Standard TSDF)",
+        defaultAndRange = "Default: Off • Toggle: On / Off",
+        significance = "Attempts to close all remaining open boundaries in Standard TSDF mode regardless of size, which can bridge unintended openings on partial scans.",
+        howToChange = "Leave Off for open rooms/walls; turn On only when you need a closed mesh without switching to Tabletop Solid."
     )
 
     fun showDialog(context: Context, hint: ParameterHint) {
