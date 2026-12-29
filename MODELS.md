@@ -14,11 +14,12 @@ Inspected directly with `ai_edge_litert.interpreter.Interpreter`:
 | `distill_any_depth_small_fp16.tflite` | 94.78 MiB | `DISTILL_ANY_DEPTH_SMALL` | `serving_default_args_0` `[1, 518, 518, 3]` `float32` (NHWC) | `serving_default_output_0_output` `[1, 518, 518, 1]` `float32` | 752 (18) | **FP32** (992 `float32` + 24 `int32`) | Exported from `xingyang1/Distill-Any-Depth-Small-hf` via `scripts/quantize_depth_models.py --targets distill_518` |
 | `moge_2_vits_normal.tflite` | 129.98 MiB | `MOGE_2_VITS` | `serving_default_args_0:0` `[1, 3, 448, 448]` `float32` (NCHW) | `StatefulPartitionedCall:0` `[1, 448, 448, 3]` (points), `:1` `[1, 448, 448, 3]` (normals), `:2` `[1, 448, 448, 1]` (mask), `:3` `[1, 1, 1, 1]` (scale) | 836 (23) | **FP32** (1158 `float32` + 32 `int32`) | Downloaded by `scripts/setup_native_deps.sh` (`litert-community/MoGe-2-LiteRT`) |
 | `depth_pro_2_small_512.tflite` | 92.88 MiB | `DEPTH_PRO_2_SMALL` | `serving_default_x_nhwc` `[1, 512, 512, 3]` `float32` (NHWC) | `StatefulPartitionedCall` `[1, 512, 512, 1]` `float32` | 1043 (21) | **FP32** | Exported from `apple/DepthPro2-S` (`apple-amlr` non-commercial) via `scripts/export_depth_pro_2.py --size 512` |
+| `da3_small_504.tflite` | 131.21 MiB | `DEPTH_ANYTHING_3_SMALL` | `serving_default_args_0` `[1, 504, 504, 3]` `float32` (NHWC) | `serving_default_output_0_output` `[1, 504, 504, 1]` `float32` (direct depth) | 1412 (20) | **FP32** (1652 `float32` + 44 `int32`) | Exported from `depth-anything/DA3-SMALL` (Apache 2.0) via `scripts/export_da3.py --size 504` |
 
 > [!NOTE]
 > **Filename vs. actual precision:** Despite the `_fp16` suffix used in filenames, `depth_anything_v2_small_fp16.tflite` and `distill_any_depth_small_fp16.tflite` currently on disk store **FP32** weights (no `float16` tensors) for Mali / LiteRT GPU compatibility.
 
-All 3 models have **0** GPU-hostile ops (`SELECT_V2`, `GATHER_ND`, `BROADCAST_TO`) in their current on-disk graphs.
+All 5 models have **0** GPU-hostile ops (`SELECT_V2`, `GATHER_ND`, `BROADCAST_TO`) in their current on-disk graphs.
 
 ---
 
@@ -48,6 +49,7 @@ All 3 models have **0** GPU-hostile ops (`SELECT_V2`, `GATHER_ND`, `BROADCAST_TO
 | `moge_2_vits_normal.tflite` | `https://huggingface.co/litert-community/MoGe-2-LiteRT/resolve/main/moge.tflite` |
 | `distill_any_depth_small_fp16.tflite` | Calls `scripts/quantize_depth_models.py --targets distill_518 --mode fp32` |
 | `depth_pro_2_small_512.tflite` | Calls `scripts/export_depth_pro_2.py --size 512` (`apple-amlr` non-commercial) |
+| `da3_small_504.tflite` | Calls `scripts/export_da3.py --size 504` (Apache 2.0, direct depth, 0 GPU-hostile ops) |
 
 Run:
 

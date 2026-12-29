@@ -334,6 +334,9 @@ TEST(ScanConfigEngineTest, ScanConfigPresetsAndModelSelectionContract) {
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthPro2Small),
         "models/depth_pro_2_small_512.tflite");
     EXPECT_STREQ(
+        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnything3Small),
+        "models/da3_small_504.tflite");
+    EXPECT_STREQ(
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kArcoreHardwareDepth),
         "arcore_hardware_depth");
 
@@ -351,6 +354,7 @@ TEST(ScanConfigEngineTest, ScanConfigPresetsAndModelSelectionContract) {
         DepthModelType::kDistillAnyDepthSmall,
         DepthModelType::kMoGe2VitS,
         DepthModelType::kDepthPro2Small,
+        DepthModelType::kDepthAnything3Small,
     };
 
     jstring j_cache_dir = mock_jni.MakeJString("/tmp/pocketscan_phase5_3_cache");

@@ -65,6 +65,11 @@ enum class DepthModelType(
         assetPath = "models/depth_pro_2_small_512.tflite",
         inputResolution = 512
     ),
+    DEPTH_ANYTHING_3_SMALL(
+        displayName = "Depth Anything 3 Small (504px, Direct Depth)",
+        assetPath = "models/da3_small_504.tflite",
+        inputResolution = 504
+    ),
     ARCORE_HARDWARE_DEPTH(
         displayName = "ARCore Native Depth (Hardware 30 FPS, ~0ms)",
         assetPath = "arcore_hardware_depth",

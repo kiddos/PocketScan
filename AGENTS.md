@@ -67,6 +67,7 @@ The native pipeline (`ReconstructionPipeline`) runs across three threads connect
 | `DISTILL_ANY_DEPTH_SMALL` | `models/distill_any_depth_small_fp16.tflite` | 518×518 | NHWC FP32 with baked-in ImageNet norm & GPU-friendly eager attention |
 | `MOGE_2_VITS` | `models/moge_2_vits_normal.tflite` | multi-out | Outputs 3D points + normals + mask + scale (`IsMogeMultiOutput()`) |
 | `DEPTH_PRO_2_SMALL` | `models/depth_pro_2_small_512.tflite` | 512×512 | DINOv3 ViT-S/16 + DPT; built-in ImageNet norm (`apple-amlr` non-commercial) |
+| `DEPTH_ANYTHING_3_SMALL` | `models/da3_small_504.tflite` | 504×504 | Direct-depth (`1/z` auto-inverted by `DepthEstimator`), built-in ImageNet norm (Apache 2.0) |
 | `ARCORE_HARDWARE_DEPTH` | `arcore_hardware_depth` | hardware | Uses ARCore dense depth when supported, else falls back |
 
 ---
@@ -144,18 +145,23 @@ Reference baseline (`da2_518`, `moge_2_vits`, and `depth_pro_2_s`):
 | `phone` | `da2_518` | 13/13 | 7.7 mm | 4.53 mm | 91.4% | 96.1% |
 | `phone` | `moge_2_vits` | 13/13 | 9.2 mm | 5.08 mm | 90.3% | 95.7% |
 | `phone` | `depth_pro_2_s` | 13/13 | 10.09 mm | 5.62 mm | 85.3% | 92.7% |
+| `phone` | `da3_small` | 13/13 | 9.56 mm | 5.65 mm | 85.4% | 93.0% |
 | `piano` | `da2_518` | 113/113 | 128.93 mm | 28.36 mm | 32.7% | 54.6% |
 | `piano` | `moge_2_vits` | 113/113 | 131.95 mm | 39.22 mm | 28.8% | 50.4% |
 | `piano` | `depth_pro_2_s` | 112/113 | 140.0 mm | 37.69 mm | 30.7% | 50.9% |
+| `piano` | `da3_small` | 110/113 | 146.74 mm | 49.58 mm | 28.7% | 49.0% |
 | `table2` | `da2_518` | 30/30 | 20.18 mm | 9.38 mm | 79.7% | 89.4% |
 | `table2` | `moge_2_vits` | 30/30 | 23.9 mm | 9.33 mm | 78.6% | 88.7% |
 | `table2` | `depth_pro_2_s` | 29/30 | 22.98 mm | 10.76 mm | 82.7% | 91.2% |
+| `table2` | `da3_small` | 30/30 | 28.86 mm | 9.48 mm | 78.3% | 89.0% |
 | `table_scene` | `da2_518` | 85/91 | 15.27 mm | 6.27 mm | 60.2% | 80.7% |
 | `table_scene` | `moge_2_vits` | 89/91 | 20.49 mm | 8.16 mm | 55.4% | 74.3% |
 | `table_scene` | `depth_pro_2_s` | 91/91 | 21.85 mm | 7.1 mm | 60.1% | 76.5% |
+| `table_scene` | `da3_small` | 91/91 | 24.9 mm | 7.85 mm | 62.2% | 78.7% |
 | `office` | `da2_518` | 105/112 | 70.42 mm | 27.72 mm | 37.8% | 60.0% |
 | `office` | `moge_2_vits` | 109/112 | 78.18 mm | 28.05 mm | 31.3% | 50.7% |
 | `office` | `depth_pro_2_s` | 109/112 | 76.68 mm | 23.39 mm | 37.7% | 57.4% |
+| `office` | `da3_small` | 96/112 | 103.28 mm | 38.5 mm | 33.2% | 51.3% |
 
 Flag and investigate any regression such as:
 - Empty/failed mesh export or significant drop in `keyframes_aligned`.

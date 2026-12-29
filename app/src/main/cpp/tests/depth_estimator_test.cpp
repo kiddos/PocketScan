@@ -131,6 +131,32 @@ TEST(DepthEstimatorTest, LoadsDepthModelsWithGpuDelegateOptions) {
             EXPECT_GT(d, 0.0f);
         }
     }
+
+    // 5. Test Depth Anything 3 Small (504x504 NHWC, direct depth -> disparity)
+    {
+        DepthEstimator estimator;
+        const std::string da3_path =
+            (models_dir / "da3_small_504.tflite").string();
+        ASSERT_TRUE(estimator.InitializeFromFile(da3_path, "/tmp/pocketscan_shader_cache"));
+        EXPECT_TRUE(estimator.IsInitialized());
+        EXPECT_FALSE(estimator.IsInputNchw());
+        EXPECT_FALSE(estimator.IsMogeMultiOutput());
+        EXPECT_TRUE(estimator.IsDirectDepthOutput());
+        EXPECT_TRUE(estimator.HasBuiltinImageNetNormalization());
+        EXPECT_EQ(estimator.GetInputWidth(), 504);
+        EXPECT_EQ(estimator.GetInputHeight(), 504);
+        EXPECT_EQ(estimator.GetInputChannels(), 3);
+        EXPECT_EQ(estimator.GetOutputWidth(), 504);
+        EXPECT_EQ(estimator.GetOutputHeight(), 504);
+
+        std::vector<float> input_504(504u * 504u * 3u, 0.25f);
+        std::vector<float> out_504(504u * 504u, 0.0f);
+        ASSERT_TRUE(estimator.PredictDisparity(input_504.data(), out_504.data()));
+        for (float d : out_504) {
+            ASSERT_TRUE(std::isfinite(d));
+            EXPECT_GT(d, 0.0f);
+        }
+    }
 }
 
 TEST(DepthEstimatorTest, HardwareDelegateFallbackChainGpuToXnnpackToCpu) {

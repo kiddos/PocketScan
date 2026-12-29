@@ -52,4 +52,14 @@ if [ ! -f "${ASSETS_MODELS_DIR}/depth_pro_2_small_512.tflite" ]; then
         --output "${ASSETS_MODELS_DIR}/depth_pro_2_small_512.tflite"
 fi
 
+if [ ! -f "${ASSETS_MODELS_DIR}/da3_small_504.tflite" ]; then
+    echo "==> Exporting Depth Anything 3 Small (504px, Apache 2.0) TFLite model..."
+    uv run --with "depth-anything-3 @ git+https://github.com/ByteDance-Seed/Depth-Anything-3.git" \
+        --with litert-torch --with torch --with einops --with omegaconf \
+        --with safetensors --with huggingface_hub --with ai-edge-litert \
+        python3 "${ROOT_DIR}/scripts/export_da3.py" \
+        --size 504 \
+        --output "${ASSETS_MODELS_DIR}/da3_small_504.tflite"
+fi
+
 echo "==> Native dependencies and ML models setup complete."

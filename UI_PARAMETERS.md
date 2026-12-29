@@ -29,6 +29,7 @@ The UI is organized into three screens/panels:
   - `Distill-Any-Depth Small (Sharp, 518px)` — `models/distill_any_depth_small_fp16.tflite`
   - `MoGe-2 ViT-S (Metric Geometry, 448px)` — `models/moge_2_vits_normal.tflite` (multi-output pointmap + normals + mask + scale)
   - `Depth Pro 2 Small (512px, Research)` — `models/depth_pro_2_small_512.tflite` (`apple-amlr` non-commercial research license)
+  - `Depth Anything 3 Small (504px, Direct Depth)` — `models/da3_small_504.tflite` (Apache 2.0, direct depth auto-inverted to disparity)
   - `ARCore Native Depth (Hardware 30 FPS, ~0ms)` — `arcore_hardware_depth`
 - **Significance:** Chooses the depth backend used for every keyframe. Higher-resolution neural models improve geometric detail and surface sharpness at the cost of inference latency; `ARCore Native Depth` uses hardware depth when supported by the device for near-zero CPU latency.
 - **How to Change:** Tap the right dropdown in the bottom panel and select a model. Switching reconfigures the native engine on `Dispatchers.IO`.
