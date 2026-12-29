@@ -1259,7 +1259,8 @@ static constexpr int8_t kMcTriTable[256][16] = {
 
 std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
     MeshExtractionMethod method,
-    float min_voxel_weight) {
+    float min_voxel_weight,
+    int voxel_stride) {
     auto mesh = std::make_shared<geometry::TriangleMesh>();
     const int res = volume_unit_resolution_;
 
@@ -1444,6 +1445,11 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
     std::unordered_map<BlockCoord, DualCellAccum, BlockCoordHash> dual_cells;
     std::vector<CrossingQuad> quads;
 
+    int stride = std::max(1, voxel_stride);
+    while (stride > 1 && (res % stride) != 0) {
+        --stride;
+    }
+
     const int nbrs[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
 
     for (const auto& kv : blocks_) {
@@ -1455,21 +1461,36 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
         const int base_gy = bc.y * res;
         const int base_gz = bc.z * res;
 
-        for (int vz = 0; vz < res; ++vz) {
-            for (int vy = 0; vy < res; ++vy) {
-                for (int vx = 0; vx < res; ++vx) {
+        for (int vz = 0; vz < res; vz += stride) {
+            for (int vy = 0; vy < res; vy += stride) {
+                for (int vx = 0; vx < res; vx += stride) {
                     const Voxel& v0 = voxels[static_cast<size_t>((vz * res + vy) * res + vx)];
                     if (v0.weight < kMinExtractVoxelWeight) continue;
 
                     const int gx = base_gx + vx;
                     const int gy = base_gy + vy;
                     const int gz = base_gz + vz;
+                    const int cx = floor_div(gx, stride);
+                    const int cy = floor_div(gy, stride);
+                    const int cz = floor_div(gz, stride);
 
                     for (int axis = 0; axis < 3; ++axis) {
-                        const int ngx = gx + nbrs[axis][0];
-                        const int ngy = gy + nbrs[axis][1];
-                        const int ngz = gz + nbrs[axis][2];
-                        const Voxel* v1_ptr = get_voxel(ngx, ngy, ngz);
+                        const int nvx = vx + stride * nbrs[axis][0];
+                        const int nvy = vy + stride * nbrs[axis][1];
+                        const int nvz = vz + stride * nbrs[axis][2];
+                        const int ngx = base_gx + nvx;
+                        const int ngy = base_gy + nvy;
+                        const int ngz = base_gz + nvz;
+
+                        const Voxel* v1_ptr = nullptr;
+                        if (nvx >= 0 && nvx < res && nvy >= 0 && nvy < res && nvz >= 0 && nvz < res) {
+                            const Voxel& cand = voxels[static_cast<size_t>((nvz * res + nvy) * res + nvx)];
+                            if (cand.weight >= kMinExtractVoxelWeight) {
+                                v1_ptr = &cand;
+                            }
+                        } else {
+                            v1_ptr = get_voxel(ngx, ngy, ngz);
+                        }
                         if (v1_ptr == nullptr) continue;
                         const Voxel& v1 = *v1_ptr;
 
@@ -1502,20 +1523,20 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                             CrossingQuad quad;
                             quad.flip_winding = (v0.tsdf >= 0.0f);
                             if (axis == 0) {
-                                quad.cells[0] = {gx, gy - 1, gz - 1};
-                                quad.cells[1] = {gx, gy, gz - 1};
-                                quad.cells[2] = {gx, gy, gz};
-                                quad.cells[3] = {gx, gy - 1, gz};
+                                quad.cells[0] = {cx, cy - 1, cz - 1};
+                                quad.cells[1] = {cx, cy, cz - 1};
+                                quad.cells[2] = {cx, cy, cz};
+                                quad.cells[3] = {cx, cy - 1, cz};
                             } else if (axis == 1) {
-                                quad.cells[0] = {gx - 1, gy, gz - 1};
-                                quad.cells[1] = {gx - 1, gy, gz};
-                                quad.cells[2] = {gx, gy, gz};
-                                quad.cells[3] = {gx, gy, gz - 1};
+                                quad.cells[0] = {cx - 1, cy, cz - 1};
+                                quad.cells[1] = {cx - 1, cy, cz};
+                                quad.cells[2] = {cx, cy, cz};
+                                quad.cells[3] = {cx, cy, cz - 1};
                             } else {
-                                quad.cells[0] = {gx - 1, gy - 1, gz};
-                                quad.cells[1] = {gx, gy - 1, gz};
-                                quad.cells[2] = {gx, gy, gz};
-                                quad.cells[3] = {gx - 1, gy, gz};
+                                quad.cells[0] = {cx - 1, cy - 1, cz};
+                                quad.cells[1] = {cx, cy - 1, cz};
+                                quad.cells[2] = {cx, cy, cz};
+                                quad.cells[3] = {cx - 1, cy, cz};
                             }
 
                             for (int c = 0; c < 4; ++c) {

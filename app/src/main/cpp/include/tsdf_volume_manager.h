@@ -221,7 +221,15 @@ public:
      * Extracts the raw zero-crossing iso-surface mesh using an explicit extraction method.
      */
     std::shared_ptr<open3d::geometry::TriangleMesh> ExtractTriangleMesh(
-        open3d::pipelines::integration::MeshExtractionMethod method);
+        open3d::pipelines::integration::MeshExtractionMethod method,
+        int voxel_stride = 1);
+
+    /**
+     * Extracts a fast SurfaceNets preview mesh with an adaptive voxel stride
+     * chosen from allocated block count and SDF truncation band.
+     */
+    std::shared_ptr<open3d::geometry::TriangleMesh> ExtractPreviewTriangleMesh(
+        int* out_stride = nullptr);
 
     /**
      * Applies the 4-stage mesh post-processing pipeline (Phase 5.1) to a TriangleMesh:

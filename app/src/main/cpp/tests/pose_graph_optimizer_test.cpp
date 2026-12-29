@@ -764,5 +764,134 @@ TEST(PoseGraphOptimizerTest, EstimateSiftMetricAnchorsTriangulatesFromBootstrapA
     EXPECT_GE(anchors2.matched_landmark_world_pts.size(), 12u);
 }
 
+TEST(PoseGraphOptimizerTest, TwoPhaseBaPreventsMonocularSurfacePosePullWithLoopClosure) {
+    const int w = 64;
+    const int h = 64;
+    const Intrinsics K{60.0f, 60.0f, 32.0f, 32.0f, w, h};
+
+    auto make_plane_kf = [&](uint64_t id, const Eigen::Matrix4f& T_wc, float inv_depth_scale) {
+        MetricKeyframe kf;
+        kf.frame_id = id;
+        kf.timestamp_ns = static_cast<int64_t>(id) * 100'000'000LL;
+        kf.T_wc = T_wc;
+        kf.depth_intrinsics = K;
+        kf.metric_depth_m.assign(static_cast<size_t>(w * h), 0.0f);
+
+        const Eigen::Matrix4f T_cw = T_wc.inverse();
+        const Eigen::Matrix3f R_cw = T_cw.block<3, 3>(0, 0);
+        const Eigen::Vector3f n_w(-0.10f, 0.0f, 1.0f);
+        const float d_w = 0.70f;
+        const Eigen::Vector3f n_c = R_cw * n_w;
+
+        for (int v = 0; v < h; ++v) {
+            for (int u = 0; u < w; ++u) {
+                const Eigen::Vector3f ray(
+                    (static_cast<float>(u) - K.cx) / K.fx,
+                    (static_cast<float>(v) - K.cy) / K.fy,
+                    1.0f);
+                const float denom = n_c.dot(ray);
+                if (std::abs(denom) > 1e-4f) {
+                    const float z_true = (d_w - n_w.dot(T_wc.block<3, 1>(0, 3))) / denom;
+                    if (z_true > 0.2f && z_true < 2.0f) {
+                        kf.metric_depth_m[static_cast<size_t>(v * w + u)] =
+                            z_true / inv_depth_scale;
+                    }
+                }
+            }
+        }
+        return kf;
+    };
+
+    // 4 keyframes viewing the same tilted plane; middle frames carry a strong +18%
+    // monocular depth bias, while the loop edge between KF 0 and KF 3 has only a 20 mm error.
+    constexpr int kN = 4;
+    PoseGraphOptimizer pgo;
+    pgo.SetBaConfig(BaConfig{});  // default: allow_unverified_surface_pose_drift = false
+
+    for (int i = 0; i < kN; ++i) {
+        Eigen::Matrix4f T = Eigen::Matrix4f::Identity();
+        T(0, 3) = 0.03f * static_cast<float>(i);
+        const float bias = (i == 1 || i == 2) ? 1.18f : 1.0f;
+        const size_t anchors = (i == 0 || i == kN - 1) ? 24 : 0;
+        pgo.AddMetricKeyframe(make_plane_kf(static_cast<uint64_t>(i + 1), T, bias), {}, 1.0f, 0.0f, anchors);
+    }
+
+    Eigen::Matrix4f T_loop = Eigen::Matrix4f::Identity();
+    T_loop(0, 3) = 0.03f * static_cast<float>(kN - 1) - 0.020f;
+    ASSERT_TRUE(pgo.AddLoopClosureEdge(0, kN - 1, T_loop, /*weight=*/10.0f, /*covis=*/0.95f));
+
+    const PoseGraphOptimizationResult opt = pgo.OptimizePoseGraph(/*max_iterations=*/15);
+    EXPECT_TRUE(opt.converged);
+    // Pose corrections must stay bounded by the 20 mm loop error, not pulled by biased depth.
+    EXPECT_LE(opt.max_pose_correction_m, 0.025f);
+    // Phase 2 must still harmonize affine depth scales on biased keyframes.
+    EXPECT_GT(opt.max_scale_correction_pct, 2.0f);
+}
+
+TEST(PoseGraphOptimizerTest, SlidingWindowBaLocksPosesWhenLoopClosureIsOutsideWindow) {
+    const int w = 64;
+    const int h = 64;
+    const Intrinsics K{60.0f, 60.0f, 32.0f, 32.0f, w, h};
+
+    auto make_plane_kf = [&](uint64_t id, const Eigen::Matrix4f& T_wc, float inv_depth_scale) {
+        MetricKeyframe kf;
+        kf.frame_id = id;
+        kf.timestamp_ns = static_cast<int64_t>(id) * 100'000'000LL;
+        kf.T_wc = T_wc;
+        kf.depth_intrinsics = K;
+        kf.metric_depth_m.assign(static_cast<size_t>(w * h), 0.0f);
+
+        const Eigen::Matrix4f T_cw = T_wc.inverse();
+        const Eigen::Matrix3f R_cw = T_cw.block<3, 3>(0, 0);
+        const Eigen::Vector3f n_w(-0.10f, 0.0f, 1.0f);
+        const float d_w = 0.70f;
+        const Eigen::Vector3f n_c = R_cw * n_w;
+
+        for (int v = 0; v < h; ++v) {
+            for (int u = 0; u < w; ++u) {
+                const Eigen::Vector3f ray(
+                    (static_cast<float>(u) - K.cx) / K.fx,
+                    (static_cast<float>(v) - K.cy) / K.fy,
+                    1.0f);
+                const float denom = n_c.dot(ray);
+                if (std::abs(denom) > 1e-4f) {
+                    const float z_true = (d_w - n_w.dot(T_wc.block<3, 1>(0, 3))) / denom;
+                    if (z_true > 0.2f && z_true < 2.0f) {
+                        kf.metric_depth_m[static_cast<size_t>(v * w + u)] =
+                            z_true / inv_depth_scale;
+                    }
+                }
+            }
+        }
+        return kf;
+    };
+
+    PoseGraphOptimizer pgo;
+    SequentialIcpConfig seq_cfg;
+    seq_cfg.enabled = false;
+    pgo.SetSequentialIcpConfig(seq_cfg);
+
+    constexpr int kN = 12;
+    for (int i = 0; i < kN; ++i) {
+        Eigen::Matrix4f T = Eigen::Matrix4f::Identity();
+        T(0, 3) = 0.02f * static_cast<float>(i);
+        const float bias = (i >= 8 && i <= 10) ? 1.15f : 1.0f;
+        const size_t anchors = (i == 0 || i == 6 || i == 11) ? 24 : 0;
+        pgo.AddMetricKeyframe(make_plane_kf(static_cast<uint64_t>(i + 1), T, bias), {}, 1.0f, 0.0f, anchors);
+    }
+
+    // Add a loop closure strictly outside the sliding window [6..11].
+    Eigen::Matrix4f T_loop = Eigen::Matrix4f::Identity();
+    T_loop(0, 3) = 0.06f;
+    ASSERT_TRUE(pgo.AddLoopClosureEdge(0, 4, T_loop, /*weight=*/10.0f, /*covis=*/0.90f));
+    EXPECT_TRUE(pgo.HasLoopClosure());
+
+    const PoseGraphOptimizationResult sw =
+        pgo.OptimizeSlidingWindow(/*window_size=*/6, /*max_iterations=*/8);
+    EXPECT_TRUE(sw.converged);
+    EXPECT_FLOAT_EQ(sw.max_pose_correction_m, 0.0f);
+    EXPECT_GT(sw.max_scale_correction_pct, 1.0f);
+}
+
 }  // namespace
 }  // namespace pocketscan

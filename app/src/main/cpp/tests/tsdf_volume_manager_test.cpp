@@ -747,5 +747,52 @@ TEST(TsdfVolumeManagerTest, Export3DFileRepresentsVoxelGrid) {
     std::filesystem::remove(tmp_dir);
 }
 
+TEST(TsdfVolumeManagerTest, CoarseStridedSurfaceNetsProducesValidSmallerPreviewMesh) {
+    TsdfVolumeManager manager(/*voxel_length=*/0.004f, /*sdf_trunc=*/0.020f);
+    manager.SetRoiBoundingBox(-0.25f, -0.25f, -0.25f, 0.25f, 0.25f, 0.25f);
+    manager.SetMultiViewConsistencyEnabled(false);
+
+    constexpr int kWidth = 96;
+    constexpr int kHeight = 96;
+    const Intrinsics K{100.0f, 100.0f, 48.0f, 48.0f, kWidth, kHeight};
+    std::vector<uint8_t> rgb(static_cast<size_t>(kWidth * kHeight * 3), 180);
+    const Eigen::Vector3f sphere_center(0.0f, 0.0f, 0.0f);
+
+    for (int i = 0; i < 8; ++i) {
+        const float angle = (2.0f * kPi * static_cast<float>(i)) / 8.0f;
+        Eigen::Matrix4f T_wc = Eigen::Matrix4f::Identity();
+        T_wc.block<3, 3>(0, 0) =
+            Eigen::AngleAxisf(angle, Eigen::Vector3f::UnitY()).toRotationMatrix();
+        T_wc.block<3, 1>(0, 3) =
+            T_wc.block<3, 3>(0, 0) * Eigen::Vector3f(0.0f, 0.0f, -0.45f);
+        const std::vector<float> depth = RenderSyntheticSphereDepth(
+            kWidth, kHeight, K, T_wc, sphere_center, 0.10f);
+        manager.IntegrateKeyframe(rgb.data(), depth.data(), kWidth, kHeight, K, T_wc);
+    }
+
+    auto fine_mesh = manager.ExtractTriangleMesh(
+        open3d::pipelines::integration::MeshExtractionMethod::SurfaceNets, /*voxel_stride=*/1);
+    auto coarse_mesh = manager.ExtractTriangleMesh(
+        open3d::pipelines::integration::MeshExtractionMethod::SurfaceNets, /*voxel_stride=*/2);
+
+    ASSERT_NE(fine_mesh, nullptr);
+    ASSERT_NE(coarse_mesh, nullptr);
+    ASSERT_GT(fine_mesh->triangles_.size(), 100u);
+    ASSERT_GT(coarse_mesh->triangles_.size(), 20u);
+    EXPECT_EQ(coarse_mesh->vertex_normals_.size(), coarse_mesh->vertices_.size());
+    EXPECT_LT(
+        coarse_mesh->triangles_.size(),
+        fine_mesh->triangles_.size() / 2u);
+
+    for (const auto& tri : coarse_mesh->triangles_) {
+        EXPECT_GE(tri.x(), 0);
+        EXPECT_GE(tri.y(), 0);
+        EXPECT_GE(tri.z(), 0);
+        EXPECT_LT(static_cast<size_t>(tri.x()), coarse_mesh->vertices_.size());
+        EXPECT_LT(static_cast<size_t>(tri.y()), coarse_mesh->vertices_.size());
+        EXPECT_LT(static_cast<size_t>(tri.z()), coarse_mesh->vertices_.size());
+    }
+}
+
 }  // namespace
 }  // namespace pocketscan

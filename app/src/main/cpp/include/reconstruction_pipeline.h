@@ -90,6 +90,25 @@ struct PipelineConfig {
 };
 
 /**
+ * Queue payload sent from `depth_worker_` to `tsdf_worker_`.
+ * Keeps PoseGraphOptimizer inputs off `MetricKeyframe` so the cached re-integration
+ * vector stays lightweight.
+ */
+struct TsdfQueueItem {
+    MetricKeyframe metric_kf;
+    bool add_to_pose_graph = false;
+    std::vector<Eigen::Vector4f> pgo_world_pts;
+    float depth_scale = 1.0f;
+    float depth_shift = 0.0f;
+    size_t arcore_anchor_count = 0;
+    std::vector<SiftKeypoint> precomputed_2d_sift;
+
+    TsdfQueueItem() = default;
+    TsdfQueueItem(MetricKeyframe&& kf) : metric_kf(std::move(kf)) {}
+    TsdfQueueItem(const MetricKeyframe& kf) : metric_kf(kf) {}
+};
+
+/**
  * Phase 5.2: Multi-Threaded End-to-End 3D Reconstruction Pipeline Orchestrator.
  *
  * Responsibilities:
@@ -108,10 +127,11 @@ struct PipelineConfig {
 class ReconstructionPipeline {
 public:
     static constexpr size_t kQueueCapacity = 4;
+    static constexpr size_t kDepthToTsdfQueueCapacity = 16;
     static constexpr size_t kMaxCachedKeyframesForReintegration = 240;
     static constexpr size_t kPreviewMeshMaxTriangles = 50000;
-    static constexpr int kPreviewMeshKeyframeInterval = 1;
-    static constexpr int64_t kPreviewMeshMinIntervalMs = 500;
+    static constexpr int kPreviewMeshKeyframeInterval = 3;
+    static constexpr int64_t kPreviewMeshMinIntervalMs = 2000;
 
     ReconstructionPipeline();
     virtual ~ReconstructionPipeline();
@@ -336,10 +356,10 @@ public:
         return capture_to_depth_queue_;
     }
 
-    LockFreeRingBuffer<MetricKeyframe, kQueueCapacity>& GetDepthToTsdfQueue() noexcept {
+    LockFreeRingBuffer<TsdfQueueItem, kDepthToTsdfQueueCapacity>& GetDepthToTsdfQueue() noexcept {
         return depth_to_tsdf_queue_;
     }
-    const LockFreeRingBuffer<MetricKeyframe, kQueueCapacity>& GetDepthToTsdfQueue() const noexcept {
+    const LockFreeRingBuffer<TsdfQueueItem, kDepthToTsdfQueueCapacity>& GetDepthToTsdfQueue() const noexcept {
         return depth_to_tsdf_queue_;
     }
 
@@ -370,9 +390,9 @@ protected:
     PoseGraphOptimizer pose_graph_optimizer_;
     ExportMultiViewRefinementConfig export_mv_config_{};
 
-    // Bounded SPSC lock-free ring buffers (capacity = 4)
+    // Bounded SPSC lock-free ring buffers
     LockFreeRingBuffer<KeyframePacket, kQueueCapacity> capture_to_depth_queue_;
-    LockFreeRingBuffer<MetricKeyframe, kQueueCapacity> depth_to_tsdf_queue_;
+    LockFreeRingBuffer<TsdfQueueItem, kDepthToTsdfQueueCapacity> depth_to_tsdf_queue_;
 
     std::atomic<bool> capture_enabled_{true};
     std::atomic<int> keyframe_count_{0};
@@ -394,6 +414,7 @@ private:
     void TsdfWorkerLoop();
     void ProcessKeyframeOnDepthWorker(KeyframePacket&& packet);
     void ProcessHardwareDepthKeyframe(KeyframePacket&& packet);
+    void ProcessTsdfQueueItem(TsdfQueueItem&& item);
     bool AreQueuesAndWorkersIdle() const noexcept;
     void ClearPreviewMesh();
     void MaybeUpdatePreviewMesh(int integrated_keyframes);

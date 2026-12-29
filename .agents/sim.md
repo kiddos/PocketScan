@@ -169,3 +169,34 @@ Verification:
   | `office` | `moge_2_vits` | 109/112 | **24.35** (-7.15) | **59.15** (-17.97) | **25.42** (-7.30) | 92.0% | **11.3%** (-0.3) | **34.5%** (+7.1) | **55.2%** (+8.4) | 76.0% |
   | `office` | `depth_pro_2_s` | 109/112 | **20.75** (-3.92) | **54.12** (-9.32) | **21.34** (-14.60) | 87.7% | **9.0%** (-10.8) | **40.2%** (+5.7) | **58.9%** (+5.0) | **71.7%** (-3.1) |
   - **Note on `min_voxel_weight` tradeoff**: At `0.85f` on `>= 60` KFs, `da2_518` reached `office F@30=51.0% / F@50=68.7% / ZMed=19.5mm / DW=50.8%` and `piano F@30=39.9% / F@50=62.3% / DW=54.4%`, but thinned far-range `1/z^2` voxels (`office ZCov=86.5%`, `piano ZCov=71.7%`). Settled at `0.25 / 0.35 / 0.45` for balanced coverage and precision.
+
+
+---
+
+## Round 7: Real-Device Fixes #1 & #2 (`tsdf_worker_` Starvation, Orphan BA Nodes, & 2-Phase BA)
+- **id**: `tsdf-starvation-orphan-nodes-and-2phase-ba`
+- **root_cause**: Pixel 6 (`1A111FDF6008C4`) logcat analysis revealed:
+  1. `MaybeUpdatePreviewMesh` ran single-threaded full-res `SurfaceNets` on every keyframe (`kPreviewMeshKeyframeInterval = 1`, `last_preview_extract_time_` stamped at start rather than completion), blocking `tsdf_worker_` for `2.7 s` median / `7.5 s` max and dropping 49–66% of inferred keyframes (`depth_to_tsdf_queue_` capacity 4).
+  2. `pose_graph_optimizer_.AddMetricKeyframe(...)` ran on `depth_worker_` *before* the queue push, creating 34–95 orphan pose-graph nodes per scan.
+  3. Whenever even 1 loop-closure edge existed globally (`loop_closure_count_ > 0`), `OptimizeSubsetG2o` unlocked poses globally for all `7,224` monocular `EdgeMultiViewSurface` edges, pulling poses by `71.4–107.8 mm` (including in `SlidingWindowBA` with `loop_pairs = 0`).
+- **Provenance**: PocketScan / Pixel 6 real-device logcat + 5-dataset `da2_518` benchmark / Round 7
+- **Change & Rationale**:
+  - **Strided SurfaceNets preview** (`Open3D.h`, `open3d_mobile.cpp`, `tsdf_volume_manager.{h,cpp}`): Added `voxel_stride = 1` to `ScalableTSDFVolume::ExtractTriangleMesh` (snapped to divide `res`, inline block-local neighbor lookup, `floor_div` coarse dual-cell coords) and `TsdfVolumeManager::ExtractPreviewTriangleMesh` (adaptive stride: `<256` blocks → 1, `<4000` → 2, `>=4000` → 4 if `sdf_trunc_ >= 3.5 * voxel_length_` else 2).
+  - **Queue-aware preview throttling & `AddMetricKeyframe` on `tsdf_worker_`** (`reconstruction_pipeline.{h,cpp}`): Raised `kDepthToTsdfQueueCapacity = 16`, `kPreviewMeshKeyframeInterval = 3`, `kPreviewMeshMinIntervalMs = 2000`; skip preview when `!depth_to_tsdf_queue_.Empty()`; stamp `last_preview_extract_time_` at completion; introduce `TsdfQueueItem` (keeping `MetricKeyframe` cache lean) and invoke `pose_graph_optimizer_.AddMetricKeyframe` in `ProcessTsdfQueueItem`.
+  - **True 2-phase BA** (`pose_graph_optimizer.{h,cpp}`): Added `PoseGraphEdge::is_refined`. In default mode (`allow_unverified_surface_pose_drift == false`), Phase 1 optimizes SE(3) poses using strictly `EdgeSE3Expmap` (only when at least one `is_loop_closure || is_refined` edge touches the active subset), and Phase 2 fixes all poses to optimize affine depth `(a_k, b_k)` via `EdgeMultiViewSurface` + `EdgeMetricDepthAnchor` + `EdgeAffinePrior`.
+  - **Unit tests**: Added `TwoPhaseBaPreventsMonocularSurfacePosePullWithLoopClosure`, `SlidingWindowBaLocksPosesWhenLoopClosureIsOutsideWindow`, `CoarseStridedSurfaceNetsProducesValidSmallerPreviewMesh`, `DroppedDepthToTsdfItemsDoNotCreateOrphanPoseGraphNodes`, and `PreviewExtractionSkipsWhenQueueNonEmptyAndRunsWhenDrained`.
+- **Predicted Outcome (before running)**:
+  - Host `ctest` passes 134/134 (including all 5 new invariant tests).
+  - Zero regression on 5-dataset `da2_518` benchmark (matches Round 6 baseline).
+  - Android `./gradlew testDebugUnitTest assembleDebug` builds cleanly.
+  - On Pixel 6 hardware, eliminates `tsdf_worker_` starvation/orphan nodes and caps BA pose corrections to verified loop/ICP errors.
+- **Observed Outcome**:
+  - `ctest --test-dir build-host --output-on-failure`: **134/134 passed** (62.31 s).
+  - `uv run python scripts/benchmark/run_all_datasets.py --models da2_518`: **5/5 passed** — exact match to Round 6 baseline:
+    - `phone`: 13/13 KFs, SfM→M `4.38 mm`, ZBuf Med `4.98 mm`, F@30 `90.7%`, F@50 `95.6%`, DW `9.4%`
+    - `piano`: 113/113 KFs, SfM→M `27.88 mm`, ZBuf Med `70.76 mm`, F@30 `35.4%`, F@50 `58.8%`, DW `73.5%`
+    - `table2`: 30/30 KFs, SfM→M `7.95 mm`, ZBuf Med `9.37 mm`, F@30 `79.2%`, F@50 `86.5%`, DW `33.8%`
+    - `table_scene`: 90/91 KFs, SfM→M `6.35 mm`, ZBuf Med `8.80 mm`, F@30 `64.8%`, F@50 `83.3%`, DW `31.4%`
+    - `office`: 105/112 KFs, SfM→M `18.81 mm`, ZBuf Med `20.89 mm`, F@30 `43.7%`, F@50 `63.5%`, DW `71.2%`
+  - Visual inspection (`all_datasets_summary.png`, `piano/da2_518/mesh_views.png`, `office/da2_518/mesh_views.png`): clean geometry, no double-wall spikes or floating artifacts.
+  - On-device Pixel 6 re-deploy skipped per user request.

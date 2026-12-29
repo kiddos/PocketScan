@@ -959,5 +959,72 @@ TEST(ReconstructionPipelineJniTest, StopDepthInferenceForReconstructionReleasesD
     JNI_OnUnload(&mock_jni.vm, nullptr);
 }
 
+TEST(ReconstructionPipelineJniTest, DroppedDepthToTsdfItemsDoNotCreateOrphanPoseGraphNodes) {
+    ReconstructionPipeline pipeline;
+    pipeline.GetTsdfVolumeManager().ConfigureVolume(0.01f, 0.04f, 16, 2);
+    pipeline.GetTsdfVolumeManager().SetMultiViewConsistencyEnabled(false);
+
+    constexpr int kW = 64;
+    constexpr int kH = 48;
+    const Intrinsics K{55.0f, 55.0f, 32.0f, 24.0f, kW, kH};
+
+    // Workers are not running, so pushing past kDepthToTsdfQueueCapacity drops oldest items.
+    constexpr size_t kPushCount = ReconstructionPipeline::kDepthToTsdfQueueCapacity + 5;
+    for (size_t i = 0; i < kPushCount; ++i) {
+        TsdfQueueItem item;
+        item.add_to_pose_graph = true;
+        item.metric_kf.frame_id = static_cast<uint64_t>(i + 1);
+        item.metric_kf.timestamp_ns = static_cast<int64_t>(i + 1) * 100'000'000LL;
+        item.metric_kf.T_wc = Eigen::Matrix4f::Identity();
+        item.metric_kf.T_wc(0, 3) = 0.01f * static_cast<float>(i);
+        item.metric_kf.depth_intrinsics = K;
+        item.metric_kf.metric_depth_m.assign(static_cast<size_t>(kW * kH), 0.90f);
+        item.metric_kf.rgb_aligned.assign(static_cast<size_t>(kW * kH * 3), 160);
+        pipeline.GetDepthToTsdfQueue().PushDropOldest(std::move(item));
+    }
+
+    EXPECT_GT(pipeline.GetDepthToTsdfQueue().DroppedCount(), 0u);
+    ASSERT_TRUE(pipeline.FlushInFlightQueues(5000));
+    EXPECT_EQ(
+        pipeline.GetPoseGraphOptimizer().GetNodeCount(),
+        static_cast<size_t>(pipeline.GetKeyframeCount()));
+    EXPECT_EQ(
+        pipeline.GetPoseGraphOptimizer().GetNodeCount(),
+        ReconstructionPipeline::kDepthToTsdfQueueCapacity);
+}
+
+TEST(ReconstructionPipelineJniTest, PreviewExtractionSkipsWhenQueueNonEmptyAndRunsWhenDrained) {
+    ReconstructionPipeline pipeline;
+    pipeline.GetTsdfVolumeManager().ConfigureVolume(0.01f, 0.04f, 16, 2);
+    pipeline.GetTsdfVolumeManager().SetMultiViewConsistencyEnabled(false);
+    pipeline.SetMeshPreviewEnabled(true);
+
+    constexpr int kW = 64;
+    constexpr int kH = 48;
+    const Intrinsics K{55.0f, 55.0f, 32.0f, 24.0f, kW, kH};
+
+    // Push kPreviewMeshKeyframeInterval + 1 items synchronously without workers running.
+    // While items remain queued, MaybeUpdatePreviewMesh must skip; once drained, it runs.
+    const size_t total = static_cast<size_t>(ReconstructionPipeline::kPreviewMeshKeyframeInterval + 1);
+    for (size_t i = 0; i < total; ++i) {
+        TsdfQueueItem item;
+        item.add_to_pose_graph = false;
+        item.metric_kf.frame_id = static_cast<uint64_t>(i + 1);
+        item.metric_kf.timestamp_ns = static_cast<int64_t>(i + 1) * 100'000'000LL;
+        item.metric_kf.T_wc = Eigen::Matrix4f::Identity();
+        item.metric_kf.depth_intrinsics = K;
+        item.metric_kf.metric_depth_m.assign(static_cast<size_t>(kW * kH), 0.90f);
+        item.metric_kf.rgb_aligned.assign(static_cast<size_t>(kW * kH * 3), 160);
+        pipeline.GetDepthToTsdfQueue().PushDropOldest(std::move(item));
+    }
+
+    ASSERT_TRUE(pipeline.FlushInFlightQueues(5000));
+    PreviewMeshSnapshot snapshot;
+    ASSERT_TRUE(pipeline.CopyPreviewMesh(snapshot));
+    EXPECT_FALSE(snapshot.vertices.empty());
+    EXPECT_FALSE(snapshot.indices.empty());
+    EXPECT_EQ(pipeline.GetPreviewMeshVersion(), 1u);
+}
+
 }  // namespace
 }  // namespace pocketscan

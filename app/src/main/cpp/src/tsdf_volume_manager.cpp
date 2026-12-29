@@ -662,14 +662,39 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriang
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriangleMesh(
-    open3d::pipelines::integration::MeshExtractionMethod method) {
+    open3d::pipelines::integration::MeshExtractionMethod method,
+    int voxel_stride) {
     std::lock_guard<std::mutex> lock(volume_mutex_);
     if (!volume_) {
         return nullptr;
     }
     return volume_->ExtractTriangleMesh(
         method,
-        ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_));
+        ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_),
+        voxel_stride);
+}
+
+std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractPreviewTriangleMesh(
+    int* out_stride) {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    if (!volume_) {
+        if (out_stride) *out_stride = 1;
+        return nullptr;
+    }
+    const size_t blocks = volume_->AllocatedBlockCount();
+    int stride = 1;
+    if (blocks < 256) {
+        stride = 1;
+    } else if (blocks < 4000) {
+        stride = 2;
+    } else {
+        stride = (sdf_trunc_ >= 3.5f * voxel_length_) ? 4 : 2;
+    }
+    if (out_stride) *out_stride = stride;
+    return volume_->ExtractTriangleMesh(
+        open3d::pipelines::integration::MeshExtractionMethod::SurfaceNets,
+        ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_),
+        stride);
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMesh(

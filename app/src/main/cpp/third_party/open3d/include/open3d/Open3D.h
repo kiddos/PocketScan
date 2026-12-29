@@ -131,7 +131,8 @@ public:
 
     std::shared_ptr<geometry::TriangleMesh> ExtractTriangleMesh(
         MeshExtractionMethod method = MeshExtractionMethod::SurfaceNets,
-        float min_voxel_weight = 0.50f);
+        float min_voxel_weight = 0.50f,
+        int voxel_stride = 1);
 
     std::shared_ptr<geometry::TriangleMesh> ExtractVoxelMesh(
         float min_weight = 0.0f) const;

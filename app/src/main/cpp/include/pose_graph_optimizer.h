@@ -68,6 +68,7 @@ struct PoseGraphEdge {
     float weight = 1.0f;
     float covisibility_ratio = 0.0f;
     bool is_loop_closure = false;
+    bool is_refined = false;
 };
 
 /**

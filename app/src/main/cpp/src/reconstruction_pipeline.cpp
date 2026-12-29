@@ -587,9 +587,9 @@ bool ReconstructionPipeline::FlushInFlightQueues(int timeout_ms) {
                 ProcessKeyframeOnDepthWorker(std::move(pkt));
             }
         }
-        MetricKeyframe mkf;
-        while (depth_to_tsdf_queue_.TryPop(mkf)) {
-            ProcessMetricKeyframeOnTsdfWorker(mkf);
+        TsdfQueueItem item;
+        while (depth_to_tsdf_queue_.TryPop(item)) {
+            ProcessTsdfQueueItem(std::move(item));
         }
         return AreQueuesAndWorkersIdle();
     }
@@ -705,9 +705,9 @@ void ReconstructionPipeline::StopDepthInferenceForReconstruction(int tsdf_drain_
     // 4. Drain only already-inferred keyframes in depth_to_tsdf_queue_ without live preview work.
     const bool prev_preview = mesh_preview_enabled_.exchange(false, std::memory_order_seq_cst);
     if (!running_.load(std::memory_order_acquire)) {
-        MetricKeyframe mkf;
-        while (depth_to_tsdf_queue_.TryPop(mkf)) {
-            ProcessMetricKeyframeOnTsdfWorker(mkf);
+        TsdfQueueItem item;
+        while (depth_to_tsdf_queue_.TryPop(item)) {
+            ProcessTsdfQueueItem(std::move(item));
         }
     } else {
         tsdf_cv_.notify_all();
@@ -1079,6 +1079,9 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
     if (!mesh_preview_enabled_.load(std::memory_order_relaxed)) {
         return;
     }
+    if (!depth_to_tsdf_queue_.Empty()) {
+        return;
+    }
     if (integrated_keyframes < kPreviewMeshKeyframeInterval) {
         return;
     }
@@ -1100,8 +1103,8 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
         }
     }
 
-    auto mesh = tsdf_manager_.ExtractTriangleMesh(
-        open3d::pipelines::integration::MeshExtractionMethod::SurfaceNets);
+    int preview_stride = 1;
+    auto mesh = tsdf_manager_.ExtractPreviewTriangleMesh(&preview_stride);
     if (!mesh || mesh->vertices_.empty() || mesh->triangles_.empty()) {
         return;
     }
@@ -1275,8 +1278,9 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
 
     const size_t preview_tris = packed_indices.size() / 3u;
     const bool was_clustered = (total_tris > kPreviewMeshMaxTriangles);
+    const auto finish_time = std::chrono::steady_clock::now();
     const float preview_ms =
-        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - now).count();
+        std::chrono::duration<float, std::milli>(finish_time - now).count();
     {
         std::lock_guard<std::mutex> lock(preview_mesh_mutex_);
         const uint64_t next_ver =
@@ -1285,11 +1289,11 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
         latest_preview_mesh_.vertices = std::move(packed_vertices);
         latest_preview_mesh_.indices = std::move(packed_indices);
         last_preview_keyframe_count_ = integrated_keyframes;
-        last_preview_extract_time_ = now;
+        last_preview_extract_time_ = finish_time;
         preview_mesh_version_.store(next_ver, std::memory_order_release);
     }
-    LOGI("MaybeUpdatePreviewMesh: kf=%d, raw_tris=%zu -> preview_tris=%zu, clustered=%d, %.1fms",
-         integrated_keyframes, total_tris, preview_tris, was_clustered ? 1 : 0, preview_ms);
+    LOGI("MaybeUpdatePreviewMesh: kf=%d, stride=%d, raw_tris=%zu -> preview_tris=%zu, clustered=%d, %.1fms",
+         integrated_keyframes, preview_stride, total_tris, preview_tris, was_clustered ? 1 : 0, preview_ms);
 }
 
 void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packet) {
@@ -1349,9 +1353,6 @@ void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packe
     last_scale_factor_.store(1.0f, std::memory_order_relaxed);
     matched_sparse_points_.store(valid_points, std::memory_order_relaxed);
 
-    pose_graph_optimizer_.AddMetricKeyframe(metric_kf, packet.world_pts, 1.0f, 0.0f);
-    arcore_tracker_.SetAuxiliaryWorldPoints(pose_graph_optimizer_.GetRecentSiftPoints(512, 4));
-
     {
         std::lock_guard<std::mutex> lock(overlay_mutex_);
         latest_sparse_points_ = packet.world_pts;
@@ -1361,7 +1362,14 @@ void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packe
     }
 
     const uint64_t hw_frame_id = metric_kf.frame_id;
-    const bool tsdf_pushed = depth_to_tsdf_queue_.PushDropOldest(std::move(metric_kf));
+    TsdfQueueItem item;
+    item.metric_kf = std::move(metric_kf);
+    item.add_to_pose_graph = true;
+    item.pgo_world_pts = std::move(packet.world_pts);
+    item.depth_scale = 1.0f;
+    item.depth_shift = 0.0f;
+    item.arcore_anchor_count = 0;
+    const bool tsdf_pushed = depth_to_tsdf_queue_.PushDropOldest(std::move(item));
     LOGI("DepthWorker HW Depth KF #%llu [backend=ARCore_Hardware_Depth]: %dx%d, dense=%d, valid_pts=%d, %.1fms, q_drop=(%zu,%zu)",
          static_cast<unsigned long long>(hw_frame_id),
          depth_w, depth_h, has_dense ? 1 : 0, valid_points, elapsed_ms,
@@ -1579,24 +1587,6 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     }
 
     last_scale_factor_.store(align_res.scale, std::memory_order_relaxed);
-    if (used_sift_fallback) {
-        std::vector<Eigen::Vector4f> pgo_world_pts = packet.world_pts;
-        pgo_world_pts.insert(
-            pgo_world_pts.end(),
-            sift_anchors.triangulated_world_pts.begin(),
-            sift_anchors.triangulated_world_pts.end());
-        pose_graph_optimizer_.AddMetricKeyframe(
-            metric_kf,
-            pgo_world_pts,
-            align_res.scale,
-            align_res.shift,
-            align_res.arcore_correspondences,
-            &sift_anchors.extracted_2d_keypoints);
-    } else {
-        pose_graph_optimizer_.AddMetricKeyframe(
-            metric_kf, packet.world_pts, align_res.scale, align_res.shift, align_res.arcore_correspondences);
-    }
-    arcore_tracker_.SetAuxiliaryWorldPoints(pose_graph_optimizer_.GetRecentSiftPoints(512, 4));
 
     {
         std::lock_guard<std::mutex> lock(overlay_mutex_);
@@ -1607,11 +1597,41 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     }
 
     const uint64_t kf_id = packet.frame_id;
-    const bool tsdf_pushed = depth_to_tsdf_queue_.PushDropOldest(std::move(metric_kf));
+    TsdfQueueItem item;
+    item.metric_kf = std::move(metric_kf);
+    item.add_to_pose_graph = true;
+    item.depth_scale = align_res.scale;
+    item.depth_shift = align_res.shift;
+    item.arcore_anchor_count = align_res.arcore_correspondences;
+    if (used_sift_fallback) {
+        item.pgo_world_pts = std::move(packet.world_pts);
+        item.pgo_world_pts.insert(
+            item.pgo_world_pts.end(),
+            sift_anchors.triangulated_world_pts.begin(),
+            sift_anchors.triangulated_world_pts.end());
+        item.precomputed_2d_sift = std::move(sift_anchors.extracted_2d_keypoints);
+    } else {
+        item.pgo_world_pts = std::move(packet.world_pts);
+    }
+    const bool tsdf_pushed = depth_to_tsdf_queue_.PushDropOldest(std::move(item));
     if (!tsdf_pushed) {
         LOGW("depth_to_tsdf_queue dropped oldest keyframe on KF #%llu (total_drops=%zu)",
              static_cast<unsigned long long>(kf_id), depth_to_tsdf_queue_.DroppedCount());
     }
+}
+
+void ReconstructionPipeline::ProcessTsdfQueueItem(TsdfQueueItem&& item) {
+    if (item.add_to_pose_graph) {
+        pose_graph_optimizer_.AddMetricKeyframe(
+            item.metric_kf,
+            item.pgo_world_pts,
+            item.depth_scale,
+            item.depth_shift,
+            item.arcore_anchor_count,
+            item.precomputed_2d_sift.empty() ? nullptr : &item.precomputed_2d_sift);
+        arcore_tracker_.SetAuxiliaryWorldPoints(pose_graph_optimizer_.GetRecentSiftPoints(512, 4));
+    }
+    ProcessMetricKeyframeOnTsdfWorker(item.metric_kf);
 }
 
 void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyframe& metric_kf) {
@@ -1718,9 +1738,9 @@ void ReconstructionPipeline::TsdfWorkerLoop() {
         }
 
         tsdf_in_flight_.store(true, std::memory_order_seq_cst);
-        MetricKeyframe metric_kf;
+        TsdfQueueItem item;
         if (pausing_workers_.load(std::memory_order_acquire) ||
-            !depth_to_tsdf_queue_.TryPop(metric_kf)) {
+            !depth_to_tsdf_queue_.TryPop(item)) {
             tsdf_in_flight_.store(false, std::memory_order_seq_cst);
             idle_cv_.notify_all();
 
@@ -1735,7 +1755,7 @@ void ReconstructionPipeline::TsdfWorkerLoop() {
             continue;
         }
 
-        ProcessMetricKeyframeOnTsdfWorker(metric_kf);
+        ProcessTsdfQueueItem(std::move(item));
         tsdf_in_flight_.store(false, std::memory_order_seq_cst);
         idle_cv_.notify_all();
     }
