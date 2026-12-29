@@ -533,18 +533,54 @@ ScaleShiftResult MetricDepthAligner::SolveScaleAndShift(
         if (median_s > config_.min_physical_scale) {
             if (s > config_.max_scale_jump_ratio * median_s ||
                 s < (median_s / config_.max_scale_jump_ratio)) {
-                ++consecutive_scale_jump_rejects_;
+                double affine_med_rel_err = 1.0;
+                if (corrs.size() >= 32 && inlier_frac >= 0.70) {
+                    std::vector<std::pair<double, double>> rel_errs;
+                    rel_errs.reserve(corrs.size());
+                    double total_rel_w = 0.0;
+                    const double min_inv_d = 1.0 / static_cast<double>(std::max(max_recovered_depth_m_, 0.5f));
+                    for (const auto& c : corrs) {
+                        if (c.d_metric <= 1e-6f || c.weight <= 0.0f) continue;
+                        const double d_hat = std::max(s_d * static_cast<double>(c.d_pred) + t_d, min_inv_d);
+                        const double z_gt = 1.0 / static_cast<double>(c.d_metric);
+                        const double z_hat = 1.0 / d_hat;
+                        const double w = static_cast<double>(c.weight);
+                        rel_errs.emplace_back(std::abs(z_hat - z_gt) / z_gt, w);
+                        total_rel_w += w;
+                    }
+                    if (!rel_errs.empty() && total_rel_w > 1e-12) {
+                        std::sort(rel_errs.begin(), rel_errs.end(),
+                                  [](const auto& a, const auto& b) { return a.first < b.first; });
+                        double cum_w = 0.0;
+                        affine_med_rel_err = rel_errs.back().first;
+                        for (const auto& rw : rel_errs) {
+                            cum_w += rw.second;
+                            if (cum_w >= 0.5 * total_rel_w) {
+                                affine_med_rel_err = rw.first;
+                                break;
+                            }
+                        }
+                    }
+                }
                 const float ratio = (s > median_s) ? (s / median_s) : (median_s / s);
-                // Recover cleanly after 3 consecutive rejects even if history was poisoned earlier
-                if (consecutive_scale_jump_rejects_ >= 3) {
-                    LOGW("Solve scale jump: s=%.4f vs med=%.4f (ratio=%.2fx, rejects=%d -> history reset)",
-                         s, median_s, ratio, consecutive_scale_jump_rejects_);
+                if (corrs.size() >= 32 && inlier_frac >= 0.70 && affine_med_rel_err <= 0.08) {
+                    LOGI("Solve scale transition accepted: s=%.4f vs med=%.4f (ratio=%.2fx, corrs=%zu, inl=%.2f, fit=%.1f%%)",
+                         s, median_s, ratio, corrs.size(), inlier_frac, affine_med_rel_err * 100.0);
                     scale_history_.clear();
                     consecutive_scale_jump_rejects_ = 0;
                 } else {
-                    LOGW("Solve scale jump: s=%.4f vs med=%.4f (ratio=%.2fx, rejects=%d -> rejected)",
-                         s, median_s, ratio, consecutive_scale_jump_rejects_);
-                    return {s, t, false, corrs.size()};
+                    ++consecutive_scale_jump_rejects_;
+                    // Recover cleanly after 3 consecutive rejects even if history was poisoned earlier
+                    if (consecutive_scale_jump_rejects_ >= 3) {
+                        LOGW("Solve scale jump: s=%.4f vs med=%.4f (ratio=%.2fx, rejects=%d -> history reset)",
+                             s, median_s, ratio, consecutive_scale_jump_rejects_);
+                        scale_history_.clear();
+                        consecutive_scale_jump_rejects_ = 0;
+                    } else {
+                        LOGW("Solve scale jump: s=%.4f vs med=%.4f (ratio=%.2fx, rejects=%d -> rejected)",
+                             s, median_s, ratio, consecutive_scale_jump_rejects_);
+                        return {s, t, false, corrs.size()};
+                    }
                 }
             }
         }
@@ -1715,7 +1751,7 @@ ScaleShiftResult MetricDepthAligner::AlignKeyframePacket(
     const float anchor_factor = std::clamp(
         static_cast<float>(res.arcore_correspondences) / 32.0f, 0.40f, 1.0f);
     out_metric_keyframe.alignment_confidence = (res.valid && err > 0.0f)
-        ? (std::clamp(std::exp(-(err / 0.065f) * (err / 0.065f)), 0.15f, 1.0f) * anchor_factor)
+        ? (std::clamp(std::exp(-(err / 0.060f) * (err / 0.060f)), 0.02f, 1.0f) * anchor_factor)
         : (res.valid ? anchor_factor : 0.0f);
     return res;
 }

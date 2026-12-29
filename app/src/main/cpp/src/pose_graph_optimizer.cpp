@@ -110,12 +110,14 @@ public:
 
     void computeError() override {
         const auto* v = static_cast<const VertexAffineInvDepth*>(_vertices[0]);
-        _error[0] = (v->estimate()[0] * d_kf_ + v->estimate()[1]) - _measurement;
+        const double inv_scale = 1.0 / std::max(0.20, _measurement);
+        _error[0] = ((v->estimate()[0] * d_kf_ + v->estimate()[1]) - _measurement) * inv_scale;
     }
 
     void linearizeOplus() override {
-        _jacobianOplusXi(0, 0) = d_kf_;
-        _jacobianOplusXi(0, 1) = 1.0;
+        const double inv_scale = 1.0 / std::max(0.20, _measurement);
+        _jacobianOplusXi(0, 0) = d_kf_ * inv_scale;
+        _jacobianOplusXi(0, 1) = inv_scale;
     }
 
 private:
@@ -180,8 +182,11 @@ public:
         const g2o::SE3Quat& T_cw_j = v_pose_j->estimate();
         const Eigen::Vector3d p_in_j = T_cw_j.map(T_wc_i.map(p_i_c));
 
-        _error[0] = normal_j_.dot(p_in_j - p_j_c);
-        _error[1] = (1.0 / std::max(p_in_j.z(), 0.10)) - d_j_corr;
+        const double z_scale = std::max(0.25, 0.5 * (p_i_c.z() + p_j_c.z()));
+        _error[0] = normal_j_.dot(p_in_j - p_j_c) / z_scale;
+        const double d_in_j = 1.0 / std::max(p_in_j.z(), 0.10);
+        const double d_scale = std::max(0.20, 0.5 * (d_in_j + d_j_corr));
+        _error[1] = (d_in_j - d_j_corr) / d_scale;
     }
 
 private:
@@ -580,9 +585,9 @@ size_t PoseGraphOptimizer::AddMetricKeyframe(
         const int h = keyframe.depth_intrinsics.height;
 
         std::vector<MetricDepthAnchor> anchors;
-        anchors.reserve(std::min<size_t>(world_pts_4d.size(), 64));
+        anchors.reserve(std::min<size_t>(world_pts_4d.size(), 150));
         for (const auto& pt : world_pts_4d) {
-            if (anchors.size() >= 64) {
+            if (anchors.size() >= 150) {
                 break;
             }
             if (pt.w() < 0.2f || !std::isfinite(pt.x()) || !std::isfinite(pt.y()) || !std::isfinite(pt.z())) {
@@ -592,12 +597,35 @@ size_t PoseGraphOptimizer::AddMetricKeyframe(
             if (p_c.z() < kMinValidDepthM || p_c.z() > kMaxValidDepthM) {
                 continue;
             }
-            const int u = static_cast<int>(std::lround((keyframe.depth_intrinsics.fx * p_c.x() / p_c.z()) + keyframe.depth_intrinsics.cx));
-            const int v = static_cast<int>(std::lround((keyframe.depth_intrinsics.fy * p_c.y() / p_c.z()) + keyframe.depth_intrinsics.cy));
-            if (u < 0 || u >= w || v < 0 || v >= h) {
+            const float uf = (keyframe.depth_intrinsics.fx * p_c.x() / p_c.z()) + keyframe.depth_intrinsics.cx;
+            const float vf = (keyframe.depth_intrinsics.fy * p_c.y() / p_c.z()) + keyframe.depth_intrinsics.cy;
+            if (uf < 0.0f || uf >= static_cast<float>(w - 1) ||
+                vf < 0.0f || vf >= static_cast<float>(h - 1)) {
                 continue;
             }
-            const float z_kf = keyframe.metric_depth_m[static_cast<size_t>(v * w + u)];
+            const int u0 = static_cast<int>(std::floor(uf));
+            const int v0 = static_cast<int>(std::floor(vf));
+            const int u1 = std::min(u0 + 1, w - 1);
+            const int v1 = std::min(v0 + 1, h - 1);
+            const float d00 = keyframe.metric_depth_m[static_cast<size_t>(v0 * w + u0)];
+            const float d10 = keyframe.metric_depth_m[static_cast<size_t>(v0 * w + u1)];
+            const float d01 = keyframe.metric_depth_m[static_cast<size_t>(v1 * w + u0)];
+            const float d11 = keyframe.metric_depth_m[static_cast<size_t>(v1 * w + u1)];
+            float z_kf = 0.0f;
+            if (std::isfinite(d00) && std::isfinite(d10) && std::isfinite(d01) && std::isfinite(d11) &&
+                d00 >= kMinValidDepthM && d10 >= kMinValidDepthM &&
+                d01 >= kMinValidDepthM && d11 >= kMinValidDepthM &&
+                d00 <= kMaxValidDepthM && d10 <= kMaxValidDepthM &&
+                d01 <= kMaxValidDepthM && d11 <= kMaxValidDepthM) {
+                const float du = uf - static_cast<float>(u0);
+                const float dv = vf - static_cast<float>(v0);
+                z_kf = (1.0f - dv) * ((1.0f - du) * d00 + du * d10) +
+                       dv * ((1.0f - du) * d01 + du * d11);
+            } else {
+                const int un = std::clamp(static_cast<int>(std::lround(uf)), 0, w - 1);
+                const int vn = std::clamp(static_cast<int>(std::lround(vf)), 0, h - 1);
+                z_kf = keyframe.metric_depth_m[static_cast<size_t>(vn * w + un)];
+            }
             if (std::isfinite(z_kf) && z_kf >= kMinValidDepthM && z_kf <= kMaxValidDepthM) {
                 anchors.push_back({z_kf, p_c.z(), pt.w()});
             }
@@ -837,6 +865,8 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSubsetG2o(
     const double max_a_bound = std::clamp(1.0 + scale_dev, 1.0, 2.5);
     const double surface_scale = std::clamp(static_cast<double>(cfg.surface_weight_scale), 0.05, 10.0);
     const double vio_scale = std::clamp(static_cast<double>(cfg.vio_prior_scale), 0.1, 10.0);
+    const bool lock_poses_to_vio =
+        (!cfg.allow_unverified_surface_pose_drift && loop_closure_count_ == 0 && !has_refined_edges_);
 
     g2o::SparseOptimizer optimizer;
     optimizer.setVerbose(false);
@@ -859,7 +889,7 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSubsetG2o(
         auto* v_pose = new g2o::VertexSE3Expmap();
         v_pose->setId(static_cast<int>(2 * k));
         v_pose->setEstimate(Matrix4fToSe3Quat(node.T_wc).inverse());
-        if (is_constant || (num_constant == 0 && !anchored_first_refined)) {
+        if (lock_poses_to_vio || is_constant || (num_constant == 0 && !anchored_first_refined)) {
             v_pose->setFixed(true);
             if (!is_constant) {
                 anchored_first_refined = true;
@@ -886,7 +916,7 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSubsetG2o(
         // Direct ARCore metric-depth observation edges when available, plus soft prior
         if (!node.metric_anchors.empty()) {
             const double anchor_norm =
-                (1.0 / static_cast<double>(node.metric_anchors.size())) * (1.0 / (0.12 * 0.12));
+                (1.0 / static_cast<double>(node.metric_anchors.size())) * (1.0 / (0.05 * 0.05));
             for (const auto& a : node.metric_anchors) {
                 auto* anchor_edge = new EdgeMetricDepthAnchor(1.0 / static_cast<double>(a.z_kf_m));
                 anchor_edge->setVertex(0, v_aff);
@@ -895,7 +925,7 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSubsetG2o(
                 info(0, 0) = anchor_norm * std::max(0.2, static_cast<double>(a.weight));
                 anchor_edge->setInformation(info);
                 auto* rk = new g2o::RobustKernelHuber();
-                rk->setDelta(0.15);
+                rk->setDelta(0.08);
                 anchor_edge->setRobustKernel(rk);
                 optimizer.addEdge(anchor_edge);
             }
@@ -906,7 +936,7 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSubsetG2o(
         prior_edge->setVertex(0, v_aff);
         prior_edge->setMeasurement(Eigen::Vector2d(1.0, 0.0));
         const double anchor_w =
-            !node.metric_anchors.empty() ? 2.0
+            !node.metric_anchors.empty() ? 25.0
             : (node.arcore_anchor_count >= 12 ? 25.0
                : (node.arcore_anchor_count > 0 ? 6.0 : 1.5));
         Eigen::Matrix2d prior_info = Eigen::Matrix2d::Zero();
@@ -1058,8 +1088,8 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSubsetG2o(
                 0.05, 1.0);
             const double pair_norm = (surface_scale * pair_conf) / static_cast<double>(pair_corrs.size());
             Eigen::Matrix2d info = Eigen::Matrix2d::Zero();
-            info(0, 0) = pair_norm * (1.0 / (0.03 * 0.03));
-            info(1, 1) = pair_norm * (1.0 / (0.15 * 0.15));
+            info(0, 0) = pair_norm * (1.0 / (0.04 * 0.04));
+            info(1, 1) = pair_norm * (1.0 / (0.06 * 0.06));
 
             for (const auto& c : pair_corrs) {
                 const double z_mean = 0.5 * ((1.0 / std::max(kMinInvDepthM, c.d_i)) +
@@ -1115,7 +1145,41 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSubsetG2o(
     }
 
     // Long-baseline covisible loop surface pairs for 360-deg ARCore-anchored large-object scans
-    if (!has_refined_edges_) {
+    if (lock_poses_to_vio) {
+        // Harmonize affine depth scales across up to 4 best non-adjacent covisible partners
+        // per node (poses remain fixed to VIO, so this cannot introduce pose drift).
+        for (size_t i = 0; i < total_n; ++i) {
+            if (node_to_local[i] < 0 || nodes_[i].icp_cloud.valid_count < 60) {
+                continue;
+            }
+            const Eigen::Vector3f fwd_i = nodes_[i].T_wc.block<3, 1>(0, 2).normalized();
+            std::vector<std::pair<float, size_t>> partners;
+            for (size_t j = 0; j < i; ++j) {
+                if (i < j + 4 || node_to_local[j] < 0 || nodes_[j].icp_cloud.valid_count < 60) {
+                    continue;
+                }
+                if (!pair_touches_refined_and_active(j, i)) {
+                    continue;
+                }
+                const Eigen::Vector3f fwd_j = nodes_[j].T_wc.block<3, 1>(0, 2).normalized();
+                if (fwd_i.dot(fwd_j) < 0.50f) {
+                    continue;
+                }
+                const float covis = 0.5f * (
+                    ComputeCovisibilityRatio(nodes_[j], nodes_[i]) +
+                    ComputeCovisibilityRatio(nodes_[i], nodes_[j]));
+                if (covis >= 0.35f) {
+                    partners.emplace_back(covis, j);
+                }
+            }
+            std::sort(partners.begin(), partners.end(),
+                      [](const auto& a, const auto& b) { return a.first > b.first; });
+            const size_t n_add = std::min<size_t>(4, partners.size());
+            for (size_t p = 0; p < n_add; ++p) {
+                add_surface_factors(partners[p].second, i, /*is_loop=*/false);
+            }
+        }
+    } else if (!has_refined_edges_) {
         const float cos_max_loop_angle =
             std::cos(kLoopSurfaceMaxAngleDeg * static_cast<float>(kPiD) / 180.0f);
         for (size_t i = min_loop_separation_; i < total_n; ++i) {
@@ -1155,7 +1219,7 @@ PoseGraphOptimizationResult PoseGraphOptimizer::OptimizeSubsetG2o(
     }
 
     // Soft per-node ARCore VIO pose prior on REFINED nodes when surface edges are present
-    if (surface_edges_added > 0) {
+    if (!lock_poses_to_vio && surface_edges_added > 0) {
         Eigen::Matrix<double, 6, 6> prior_pose_info = Eigen::Matrix<double, 6, 6>::Zero();
         prior_pose_info.block<3, 3>(0, 0) = (100.0 * vio_scale) * Eigen::Matrix3d::Identity();
         prior_pose_info.block<3, 3>(3, 3) = (400.0 * vio_scale) * Eigen::Matrix3d::Identity();

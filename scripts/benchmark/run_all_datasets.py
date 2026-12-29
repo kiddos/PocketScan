@@ -167,7 +167,7 @@ def main() -> int:
     parser.add_argument("--icp-sift-weight", type=float, default=3.0, help="SIFT reprojection weight in ICP (0 disables SIFT).")
     parser.add_argument("--sift-ransac", type=int, default=0, help="Enable SIFT RANSAC in ICP (0 or 1).")
     parser.add_argument("--max-fit-rel-err", type=float, default=0.0, help="Max weighted median relative depth error for fit-quality gate (0 disables).")
-    parser.add_argument("--extractor", default="surface_nets", choices=["surface_nets", "marching_cubes"], help="TSDF mesh extraction algorithm.")
+    parser.add_argument("--extractor", default="marching_cubes", choices=["surface_nets", "marching_cubes"], help="TSDF mesh extraction algorithm.")
     parser.add_argument("--export-mode", default="standard", choices=["standard", "tabletop_solid", "solidified_shell", "cutaway_solid"], help="Mesh export reconstruction mode.")
     parser.add_argument("--auto-remove-tabletop", type=int, default=1, choices=[0, 1], help="Auto-detect and remove tabletop plane in tabletop_solid mode (0 or 1).")
     parser.add_argument("--shell-thickness-mm", type=float, default=12.0, help="Solidified shell wall thickness in mm.")

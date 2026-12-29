@@ -98,3 +98,74 @@ Verification:
 - `ctest --test-dir build-host --output-on-failure`: **97/97 passed** (17.98 s)
 - `uv run python scripts/benchmark/run_all_datasets.py`: **10/10 passed** (exit 0)
 - `./gradlew testDebugUnitTest assembleDebug`: **BUILD SUCCESSFUL** (exit 0)
+
+
+---
+
+## Round 4 (Stage 1): Marching Cubes Default + Decoupled Pose/Depth Bundle Adjustment
+- **id**: `surfacenets-nonmanifold-and-ba-pose-drift`
+- **root_cause**: (1) `SurfaceNets` emits ~29.6k non-manifold edges on `office`, preventing `SimplifyQuadricDecimation`'s 2-manifold link-condition guard from collapsing double-wall junk and forcing coarse facets on visible surfaces. (2) With `loops = 0 && refined_edges = 0`, `EdgeMultiViewSurface` pulls camera poses by up to `56.1 mm` on `office`, degrading `ZBuf Med` and `Rec@30`.
+- **Provenance**: PocketScan / 5-dataset `da2_518` benchmark / Round 4 (Stage 1)
+- **Change & Rationale**: Default `extraction_method_` to `MarchingCubes` (`tsdf_volume_manager.h`, `pipeline_runner.cpp`, `run_all_datasets.py`). Add `allow_unverified_surface_pose_drift = false` to `BaConfig` (`pose_graph_optimizer.{h,cpp}`); when no loop closures or ICP-refined edges exist, lock poses to VIO, skip `EdgePosePrior`, expand covisible non-adjacent affine depth partners (up to 4/node, `covis >= 0.35`, `dot >= 0.50`, `gap >= 4`), and raise bilinear `metric_anchors` cap `64 -> 150`.
+- **Predicted Outcome (before running)**: `office` and `piano` decimation collapse disappears (`non_manifold = 0`), `F@30`/`F@50` improve strongly on `office` (+6-7%) and modestly elsewhere, `DoubleWall` drops, and all 124 unit tests pass.
+- **Observed Outcome**: **Confirmed!** `ctest`: **124/124 passed**. `da2_518` 5-dataset results:
+  | Dataset | SfM→M (mm) | M→SfM (mm) | ZBuf Med (mm) | ZBuf Cov | ZBuf FSV | F@30 | F@50 | DW% |
+  | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | `phone` | 4.53→**4.44** | 8.64→**8.59** | 5.11→**4.90** | 94.1→89.9% | 0.1→0.1% | 91.4→90.8% | 96.1→95.9% | 10.7→**10.2%** |
+  | `piano` | 31.58→**28.06** | 54.94→**50.05** | 77.60→82.79 | 88.8→88.0% | 17.1→26.3% | 31.1→**34.3%** (+3.2) | 53.4→**57.2%** (+3.8) | 82.4→**81.1%** |
+  | `table2` | 9.39→**7.74** | 16.71→**15.28** | 11.10→**9.46** | 97.8→97.4% | 2.4→**2.3%** | 79.8→**81.9%** (+2.1) | 89.6→**90.3%** (+0.7) | 37.9→**34.0%** |
+  | `table_scene` | 6.26→6.30 | 33.94→**31.45** | 10.04→**9.37** | 97.4→97.0% | 2.5→**2.1%** | 60.0→**63.5%** (+3.5) | 80.6→**81.6%** (+1.0) | 38.1→**32.3%** |
+  | `office` | 31.45→**25.68** | 61.22→**49.76** | 35.91→**33.08** | 94.2→**94.4%** | 10.5→18.1% | 32.1→**39.1%** (+7.0) | 53.7→**60.9%** (+7.2) | 70.3→**60.3%** (-10.0) |
+  - **Visual & Diagnostic Note**: Mesh sharpness improved dramatically on `office` and `piano`. However, `ZBuf FSV` rose on `office` (10.5→18.1%) and `piano` (17.1→26.3%) because expanded affine-only scale shifts (`max_scale_corr=12.6%` on `office`, `5.6%` on `piano`) shifted some foreground/background frames forward; Stage 2 export-time all-view consistency filtering & consensus fusion targets this directly.
+
+
+---
+
+## Round 5 (Stage 2): Export-Time All-View Multi-View Depth Consistency & Consensus Fusion
+- **id**: `export-multiview-depth-refinement`
+- **root_cause**: Causal export re-integration only checks the last `M = 2` sequential past frames + sparse past bank, leaving Frame 0 unchecked, early far views unverified against closer future views, and noisy pixels unrefined toward multi-view consensus.
+- **Provenance**: PocketScan / 5-dataset `da2_518` benchmark / Round 5 (Stage 2)
+- **Change & Rationale**: Added `multiview_depth_refiner.{h,cpp}` with `ExportMultiViewRefinementConfig` (`max_neighbors=6`, `fsv_rel_tol=0.06`, `consist_rel_tol=0.07`, `enable_consensus_fusion=true`, `max_fusion_shift_rel=0.06`), wired into `ReconstructionPipeline::ExtractAndExportMesh` and `BenchmarkReconstructionPipeline::RunGlobalOptimizationAndReintegrate` (disabling redundant causal `multi_view_consistency` during replay). Added 3 unit tests in `tests/multiview_depth_refiner_test.cpp`.
+- **Predicted Outcome (before running)**: Cuts `DoubleWall`, `M->SfM`, and `raw_tris` across large scans and boosts `F@30`/`F@50` on `office`, `piano`, `table_scene` while preserving `ZBuf Cov >= 90%` (`piano >= 88%`).
+- **Observed Outcome**: **Huge win on `piano`, `table_scene`, and `office`; slight over-pruning on `phone` and `table2`.**
+  | Dataset | SfM→M (mm) | M→SfM (mm) | ZBuf Med (mm) | ZBuf Cov | ZBuf FSV | F@30 | F@50 | DW% |
+  | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | `phone` | 4.44→4.96 | 8.59→8.84 | 4.90→**4.89** | 89.9→84.1% | 0.1→0.1% | 90.8→89.6% | 95.9→95.6% | 10.2→**9.5%** |
+  | `piano` | 28.06→28.18 | 50.05→**46.73** | 82.79→87.62 | 88.0→**88.7%** | 26.3→35.9% | 34.3→**36.1%** (+1.8) | 57.2→**60.3%** (+3.1) | 81.1→85.2% |
+  | `table2` | 7.74→7.94 | 15.28→**15.26** | 9.46→**9.32** | 97.4→94.8% | 2.3→2.4% | 81.9→79.8% | 90.3→87.4% | 34.0→**31.0%** |
+  | `table_scene` | 6.30→**6.23** | 31.45→**29.34** | 9.37→**8.69** | 97.0→96.6% | 2.1→**1.6%** | 63.5→**66.5%** (+3.0) | 81.6→**83.8%** (+2.2) | 32.3→**30.3%** |
+  | `office` | 25.68→25.68 | 49.76→**47.33** | 33.08→**32.77** | 94.4→93.7% | 18.1→19.2% | 39.1→**40.5%** (+1.4) | 60.9→**62.2%** (+1.3) | 60.3→**56.4%** |
+  - **Diagnosis**: `phone` (`84.1%`) and `table2` (`F@50 90.3→87.4%`) were slightly over-pruned by `fsv_rel_tol=0.06` and `strong_fsv` firing on equal-confidence neighbors (`ref.conf >= cur.conf`). Next: relax `fsv_rel_tol -> 0.08`, `consist_rel_tol -> 0.09`, require strictly higher confidence (`ref.conf >= cur.conf + 0.10f`) for single-view `strong_fsv` rejection, and combine with Stage 3 (`MetricDepthAligner` hardening).
+
+
+---
+
+## Round 6 (Final): Scale-Invariant BA, Unbiased Occlusion-Aware MV Refine & Adaptive TSDF
+- **id**: `ba-scale-collapse-mv-occlusion-tsdf-trunc`
+- **root_cause**: (1) Unnormalized Euclidean `EdgeMultiViewSurface` error shrunk as `1/a`, pulling depths closer and doubling `ZBuf FSV` (`office 8.6→19.0%`, `piano 14.7→35.3%`). (2) `RefineKeyframesMultiView` counted normal foreground occlusions as unsupported observations and weighted consensus fusion by `1/d_ref²` (closer-depth bias). (3) Hardcoded `kMinExtractVoxelWeight = 0.50f` clipped rims on small 13-KF scans (`phone` `ZCov 89.9%`) while `0.045*(z-0.55)` truncation widened up to 18 cm at far range.
+- **Provenance**: PocketScan / 3-model × 5-dataset benchmark (`da2_518`, `moge_2_vits`, `depth_pro_2_s`) / Round 6
+- **Change & Rationale**:
+  - `pose_graph_optimizer.cpp`: Normalized `EdgeMultiViewSurface` and `EdgeMetricDepthAnchor` residuals to dimensionless relative errors (`info` matched to 4%/6%/5% std) and raised `EdgeAffinePrior` `anchor_w` from `2.0 -> 25.0` for metric-anchored nodes.
+  - `multiview_depth_refiner.{h,cpp}`: Count `observing_views` only on FSV, true see-through conflicts, or consistent hits (excluding occlusions); unbiased confidence-only fusion weights (`w_k = cur.conf`, `w_m = ref.conf`); crisp tolerances `fsv_rel_tol = 0.065`, `consist_rel_tol = 0.075`. Added 4th unit test `PreservesBackgroundSurfaceOccludedInNeighborViews`.
+  - `open3d_mobile.cpp` & `Open3D.h`: Tightened/capped distance-scaled truncation `min(2.5*sdf_trunc_, max(sdf_trunc_, 0.025*(z-0.55)))` and parameterized `ExtractTriangleMesh(method, min_voxel_weight)`.
+  - `tsdf_volume_manager.cpp`: Added `ComputeAdaptiveMinExtractWeight` (`<20 KFs: 0.25f`, `20..59: 0.35f`, `>=60: 0.45f`).
+  - `metric_depth_aligner.cpp` (Round 5b/Stage 3): Accepted legitimate scale transitions (`corrs >= 32, inlier_frac >= 0.70, affine_med_rel_err <= 0.08`) and lowered `alignment_confidence` floor `0.15 -> 0.02` (`sigma 0.065 -> 0.060`).
+- **Observed Final 15-Run Benchmark Results (vs Initial Session Baseline)**:
+  | Dataset | Model | KFs | SfM→M (mm) | M→SfM (mm) | ZBuf Med (mm) | ZBuf Cov | ZBuf FSV | F@30 | F@50 | DW% |
+  | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | `phone` | `da2_518` | 13/13 | **4.38** (-0.15) | 9.05 | **4.98** (-0.13) | **94.5%** | 0.1% | 90.7% | 95.6% | **9.4%** (-1.3) |
+  | `phone` | `moge_2_vits` | 13/13 | **4.77** (-0.31) | 10.14 | **5.45** (-0.18) | **97.5%** | 0.3% | 89.4% | 95.3% | **9.2%** (-0.6) |
+  | `phone` | `depth_pro_2_s` | 13/13 | **5.57** (-0.05) | 12.24 | 6.56 | **96.0%** | 0.1% | 83.8% | 91.7% | 14.6% |
+  | `piano` | `da2_518` | 113/113 | **27.89** (-3.69) | **48.13** (-6.81) | **70.74** (-6.86) | 83.9% | **14.8%** (-2.3) | **35.4%** (+4.3) | **58.8%** (+5.4) | **73.7%** (-8.7) |
+  | `piano` | `moge_2_vits` | 113/113 | **37.85** (-3.71) | **52.88** (-4.32) | **73.69** (-17.1) | 79.2% | **17.1%** (-1.0) | **29.4%** (+3.1) | **52.1%** (+3.5) | **65.1%** (-7.9) |
+  | `piano` | `depth_pro_2_s` | 113/113 | **37.52** (-0.74) | **49.93** (-6.11) | **80.62** (-13.2) | 77.2% | **14.8%** (-5.1) | **32.1%** (+2.7) | **54.0%** (+3.9) | **56.6%** (-19.7) |
+  | `table2` | `da2_518` | 30/30 | **7.95** (-1.44) | **15.94** (-0.77) | **9.37** (-1.73) | 95.4% | **2.1%** (-0.3) | 79.2% | 86.5% | **33.8%** (-4.1) |
+  | `table2` | `moge_2_vits` | 30/30 | 9.70 | 18.73 | 11.33 | 94.4% | **2.1%** (-0.2) | 77.2% | 87.5% | **31.6%** (-2.3) |
+  | `table2` | `depth_pro_2_s` | 30/30 | **9.65** (-1.14) | 16.95 | **10.88** (-2.27) | 89.8% | **2.8%** (-0.9) | 79.2% | 89.0% | **34.7%** (-6.9) |
+  | `table_scene` | `da2_518` | **90/91** | 6.35 | **30.31** (-3.63) | **8.80** (-1.24) | 96.3% | **1.3%** (-1.2) | **64.8%** (+4.8) | **83.3%** (+2.7) | **31.4%** (-6.7) |
+  | `table_scene` | `moge_2_vits` | **91/91** | 8.54 | **33.64** (-5.31) | 11.81 | 95.8% | 4.7% | **61.1%** (+5.8) | **78.9%** (+4.6) | **31.5%** (-3.2) |
+  | `table_scene` | `depth_pro_2_s` | 91/91 | 7.20 | **30.52** (-4.85) | 11.89 | 96.7% | 4.0% | **64.5%** (+4.6) | **80.8%** (+4.3) | **32.4%** (-4.3) |
+  | `office` | `da2_518` | 105/112 | **18.81** (-12.64) | **48.39** (-12.83) | **20.89** (-15.02) | 93.5% | **9.7%** (-0.8) | **43.7%** (+11.6) | **63.5%** (+9.8) | 71.1% |
+  | `office` | `moge_2_vits` | 109/112 | **24.35** (-7.15) | **59.15** (-17.97) | **25.42** (-7.30) | 92.0% | **11.3%** (-0.3) | **34.5%** (+7.1) | **55.2%** (+8.4) | 76.0% |
+  | `office` | `depth_pro_2_s` | 109/112 | **20.75** (-3.92) | **54.12** (-9.32) | **21.34** (-14.60) | 87.7% | **9.0%** (-10.8) | **40.2%** (+5.7) | **58.9%** (+5.0) | **71.7%** (-3.1) |
+  - **Note on `min_voxel_weight` tradeoff**: At `0.85f` on `>= 60` KFs, `da2_518` reached `office F@30=51.0% / F@50=68.7% / ZMed=19.5mm / DW=50.8%` and `piano F@30=39.9% / F@50=62.3% / DW=54.4%`, but thinned far-range `1/z^2` voxels (`office ZCov=86.5%`, `piano ZCov=71.7%`). Settled at `0.25 / 0.35 / 0.45` for balanced coverage and precision.

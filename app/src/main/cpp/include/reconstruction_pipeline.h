@@ -16,6 +16,7 @@
 #include "keyframe_packet.h"
 #include "lock_free_ring_buffer.h"
 #include "metric_depth_aligner.h"
+#include "multiview_depth_refiner.h"
 #include "pose_graph_optimizer.h"
 #include "scan_config.h"
 #include "tsdf_volume_manager.h"
@@ -218,6 +219,12 @@ public:
     void SetMeshSmoothingMode(MeshSmoothingMode mode);
     void SetExportOptions(const MeshExportOptions& options);
     MeshExportOptions GetExportOptions() const;
+    void SetExportMultiViewRefinementConfig(const ExportMultiViewRefinementConfig& config) noexcept {
+        export_mv_config_ = config;
+    }
+    const ExportMultiViewRefinementConfig& GetExportMultiViewRefinementConfig() const noexcept {
+        return export_mv_config_;
+    }
     void SetMeshExtractionMethod(open3d::pipelines::integration::MeshExtractionMethod method);
     open3d::pipelines::integration::MeshExtractionMethod GetMeshExtractionMethod() const;
 
@@ -361,6 +368,7 @@ protected:
     MetricDepthAligner metric_aligner_;
     TsdfVolumeManager tsdf_manager_;
     PoseGraphOptimizer pose_graph_optimizer_;
+    ExportMultiViewRefinementConfig export_mv_config_{};
 
     // Bounded SPSC lock-free ring buffers (capacity = 4)
     LockFreeRingBuffer<KeyframePacket, kQueueCapacity> capture_to_depth_queue_;

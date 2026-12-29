@@ -272,7 +272,7 @@ int main(int argc, char** argv) {
     std::string depth_refinement = "bend";
     float max_rel_diff = TsdfVolumeManager::kDefaultMaxRelativeDepthDiff;
     std::string mesh_smoothing = "bilaplacian";
-    std::string extractor_str = "surface_nets";
+    std::string extractor_str = "marching_cubes";
     std::string export_mode_str = "standard";
     float plane_cut_ratio = 0.01f;
     int max_hole_edges = 500;
@@ -292,6 +292,12 @@ int main(int argc, char** argv) {
     std::string raw_mesh_path;
     int ba_enabled = 1;
     int covis_local_ba = 0;
+    int ba_surface_pose_drift = 0;
+    int mv_refine = 1;
+    int mv_neighbors = 6;
+    float mv_consist_tol = 0.075f;
+    float mv_fsv_tol = 0.065f;
+    int mv_fuse = 1;
     int icp_gicp = 1;
     int sift_ransac = 0;
     int loop_sift_ransac = 1;
@@ -357,6 +363,12 @@ int main(int argc, char** argv) {
         else if (arg == "--raw-mesh") raw_mesh_path = next_val();
         else if (arg == "--ba-enabled") ba_enabled = std::stoi(next_val());
         else if (arg == "--covis-local-ba") covis_local_ba = std::stoi(next_val());
+        else if (arg == "--ba-surface-pose-drift") ba_surface_pose_drift = std::stoi(next_val());
+        else if (arg == "--mv-refine") mv_refine = std::stoi(next_val());
+        else if (arg == "--mv-neighbors") mv_neighbors = std::stoi(next_val());
+        else if (arg == "--mv-consist-tol") mv_consist_tol = std::stof(next_val());
+        else if (arg == "--mv-fsv-tol") mv_fsv_tol = std::stof(next_val());
+        else if (arg == "--mv-fuse") mv_fuse = std::stoi(next_val());
         else if (arg == "--icp-gicp") icp_gicp = std::stoi(next_val());
         else if (arg == "--sift-ransac") sift_ransac = std::stoi(next_val());
         else if (arg == "--loop-sift-ransac") loop_sift_ransac = std::stoi(next_val());
@@ -699,7 +711,16 @@ int main(int argc, char** argv) {
     BaConfig ba_cfg = pose_graph.GetBaConfig();
     ba_cfg.enabled = (ba_enabled != 0);
     ba_cfg.use_covisibility_local_ba = (covis_local_ba != 0);
+    ba_cfg.allow_unverified_surface_pose_drift = (ba_surface_pose_drift != 0);
     pose_graph.SetBaConfig(ba_cfg);
+
+    ExportMultiViewRefinementConfig mv_cfg = pipeline.GetExportMultiViewRefinementConfig();
+    mv_cfg.enabled = (mv_refine != 0);
+    mv_cfg.max_neighbors = mv_neighbors;
+    mv_cfg.consist_rel_tol = mv_consist_tol;
+    mv_cfg.fsv_rel_tol = mv_fsv_tol;
+    mv_cfg.enable_consensus_fusion = (mv_fuse != 0);
+    pipeline.SetExportMultiViewRefinementConfig(mv_cfg);
     SequentialIcpConfig seq_icp_cfg = pose_graph.GetSequentialIcpConfig();
     seq_icp_cfg.use_plane_to_plane_gicp = (icp_gicp != 0);
     seq_icp_cfg.enable_relative_depth_scale = (icp_rel_scale != 0);

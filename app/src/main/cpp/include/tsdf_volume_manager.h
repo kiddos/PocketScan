@@ -348,7 +348,7 @@ private:
     float max_integration_depth_m_ = kMaxIntegrationDepthM;
     TsdfPostProcessConfig post_process_config_{};
     open3d::pipelines::integration::MeshExtractionMethod extraction_method_ =
-        open3d::pipelines::integration::MeshExtractionMethod::SurfaceNets;
+        open3d::pipelines::integration::MeshExtractionMethod::MarchingCubes;
 
     int integrated_keyframe_count_ = 0;
     double last_integration_latency_ms_ = 0.0;

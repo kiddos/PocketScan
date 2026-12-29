@@ -816,7 +816,7 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
             pose_graph_optimizer_.OptimizePoseGraph(ba_cfg.global_iterations);
         ba_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_ba_start).count();
         const bool will_reintegrate = opt.converged &&
-            (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 1.0f);
+            (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 0.5f);
         LOGI("ExtractAndExportMesh GlobalBA: converged=%d, loops=%zu, max_pose_corr=%.1fmm, max_scale_corr=%.1f%%, will_reintegrate=%d, %.1fms",
              opt.converged ? 1 : 0, opt.num_loop_closures,
              opt.max_pose_correction_m * 1000.0f, opt.max_scale_correction_pct,
@@ -835,20 +835,71 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
                          integrated_keyframes_.size());
                 } else {
                     const auto t_reint_start = std::chrono::steady_clock::now();
+                    std::vector<MetricKeyframe> refined_kfs;
+                    const std::vector<MetricKeyframe>* kfs_to_integrate = &integrated_keyframes_;
+                    bool disable_causal_consistency = false;
+                    if (export_mv_config_.enabled && integrated_keyframes_.size() >= 3) {
+                        MultiViewRefinementStats mv_stats;
+                        RefineKeyframesMultiView(
+                            integrated_keyframes_,
+                            tsdf_manager_.GetMinIntegrationDepthM(),
+                            tsdf_manager_.GetMaxIntegrationDepthM(),
+                            export_mv_config_,
+                            refined_kfs,
+                            &mv_stats);
+                        kfs_to_integrate = &refined_kfs;
+                        disable_causal_consistency = true;
+                    }
+                    const bool prev_mv_consistency = tsdf_manager_.IsMultiViewConsistencyEnabled();
+                    if (disable_causal_consistency) {
+                        tsdf_manager_.SetMultiViewConsistencyEnabled(false);
+                    }
                     tsdf_manager_.Reset();
-                    for (const auto& kf : integrated_keyframes_) {
+                    for (const auto& kf : *kfs_to_integrate) {
                         tsdf_manager_.IntegrateKeyframe(kf);
+                    }
+                    if (disable_causal_consistency) {
+                        tsdf_manager_.SetMultiViewConsistencyEnabled(prev_mv_consistency);
                     }
                     reint_ms =
                         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_reint_start).count();
                     LOGI("ExtractAndExportMesh: re-integrated %zu keyframes after g2o BA in %.1fms "
-                         "(loop_closures=%zu, max_pose_corr=%.4fm, max_scale_corr=%.1f%%)",
-                         integrated_keyframes_.size(), reint_ms,
+                         "(loop_closures=%zu, max_pose_corr=%.4fm, max_scale_corr=%.1f%%, mv_refine=%d)",
+                         kfs_to_integrate->size(), reint_ms,
                          opt.num_loop_closures,
                          opt.max_pose_correction_m,
-                         opt.max_scale_correction_pct);
+                         opt.max_scale_correction_pct,
+                         disable_causal_consistency ? 1 : 0);
                 }
             }
+        }
+    }
+
+    // Even when BA did not trigger re-integration, run export-time all-view refinement if enabled
+    if (reint_ms == 0.0f && export_mv_config_.enabled) {
+        std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
+        if (uncached_integrated_keyframes_ == 0 && integrated_keyframes_.size() >= 3) {
+            const auto t_reint_start = std::chrono::steady_clock::now();
+            std::vector<MetricKeyframe> refined_kfs;
+            MultiViewRefinementStats mv_stats;
+            RefineKeyframesMultiView(
+                integrated_keyframes_,
+                tsdf_manager_.GetMinIntegrationDepthM(),
+                tsdf_manager_.GetMaxIntegrationDepthM(),
+                export_mv_config_,
+                refined_kfs,
+                &mv_stats);
+            const bool prev_mv_consistency = tsdf_manager_.IsMultiViewConsistencyEnabled();
+            tsdf_manager_.SetMultiViewConsistencyEnabled(false);
+            tsdf_manager_.Reset();
+            for (const auto& kf : refined_kfs) {
+                tsdf_manager_.IntegrateKeyframe(kf);
+            }
+            tsdf_manager_.SetMultiViewConsistencyEnabled(prev_mv_consistency);
+            reint_ms =
+                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_reint_start).count();
+            LOGI("ExtractAndExportMesh: export-time MV refinement re-integrated %zu keyframes in %.1fms",
+                 refined_kfs.size(), reint_ms);
         }
     }
 

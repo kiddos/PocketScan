@@ -643,7 +643,7 @@ void ScalableTSDFVolume::Integrate(
     const double unit_len = voxel_length_ * volume_unit_resolution_;
     std::unordered_set<BlockCoord, BlockCoordHash> touched_blocks;
     auto compute_trunc = [this](double z_m) -> double {
-        return std::max(sdf_trunc_, 0.045 * std::max(0.0, z_m - 0.55));
+        return std::min(2.5 * sdf_trunc_, std::max(sdf_trunc_, 0.025 * std::max(0.0, z_m - 0.55)));
     };
 
     const int stride = std::clamp(std::min(width, height) / 96, 1, std::max(1, depth_sampling_stride_));
@@ -1258,7 +1258,8 @@ static constexpr int8_t kMcTriTable[256][16] = {
 }  // namespace
 
 std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
-    MeshExtractionMethod method) {
+    MeshExtractionMethod method,
+    float min_voxel_weight) {
     auto mesh = std::make_shared<geometry::TriangleMesh>();
     const int res = volume_unit_resolution_;
 
@@ -1269,7 +1270,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
         return d;
     };
 
-    constexpr float kMinExtractVoxelWeight = 0.50f;
+    const float kMinExtractVoxelWeight = min_voxel_weight;
     auto get_voxel = [&](int gx, int gy, int gz) -> const Voxel* {
         const int bx = floor_div(gx, res);
         const int by = floor_div(gy, res);

@@ -643,12 +643,22 @@ void TsdfVolumeManager::IntegrateKeyframe(const MetricKeyframe& keyframe) {
         keyframe.alignment_confidence);
 }
 
+namespace {
+float ComputeAdaptiveMinExtractWeight(int integrated_keyframe_count) {
+    if (integrated_keyframe_count < 20) return 0.25f;
+    if (integrated_keyframe_count < 60) return 0.35f;
+    return 0.45f;
+}
+}  // namespace
+
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriangleMesh() {
     std::lock_guard<std::mutex> lock(volume_mutex_);
     if (!volume_) {
         return nullptr;
     }
-    return volume_->ExtractTriangleMesh(extraction_method_);
+    return volume_->ExtractTriangleMesh(
+        extraction_method_,
+        ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_));
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriangleMesh(
@@ -657,7 +667,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriang
     if (!volume_) {
         return nullptr;
     }
-    return volume_->ExtractTriangleMesh(method);
+    return volume_->ExtractTriangleMesh(
+        method,
+        ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_));
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMesh(
@@ -827,7 +839,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractPostPr
             return nullptr;
         }
         cfg = post_process_config_;
-        raw_mesh = volume_->ExtractTriangleMesh(extraction_method_);
+        raw_mesh = volume_->ExtractTriangleMesh(
+            extraction_method_,
+            ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_));
     }
     if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
         return raw_mesh;
@@ -967,7 +981,9 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
              roi_enabled_snap ? 1 : 0,
              keyframes ? keyframes->size() : 0u,
              pocketscan::log::GetProcessRssMb());
-        raw_mesh = volume_->ExtractTriangleMesh(extraction_method_);
+        raw_mesh = volume_->ExtractTriangleMesh(
+            extraction_method_,
+            ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_));
     }
     const double extract_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_extract_start).count();

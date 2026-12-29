@@ -245,6 +245,7 @@ if(ANDROID)
     add_library(${CMAKE_PROJECT_NAME} SHARED
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
+        src/multiview_depth_refiner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
         ${POCKETSCAN_DEPTH_SOURCES}
@@ -496,6 +497,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/reconstruction_pipeline_jni_test.cpp
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
+        src/multiview_depth_refiner.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
         ${POCKETSCAN_DEPTH_SOURCES}
@@ -539,6 +541,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/scan_config_engine_test.cpp
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
+        src/multiview_depth_refiner.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
         ${POCKETSCAN_DEPTH_SOURCES}
@@ -580,7 +583,9 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/benchmark_arcore_tracker.cpp
         tests/benchmark_reconstruction_pipeline.cpp
         tests/reconstruction_quality_test.cpp
+        tests/multiview_depth_refiner_test.cpp
         src/reconstruction_pipeline.cpp
+        src/multiview_depth_refiner.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
         ${POCKETSCAN_DEPTH_SOURCES}
@@ -665,6 +670,7 @@ if(POCKETSCAN_BUILD_TOOLS)
         tests/benchmark_arcore_tracker.cpp
         tests/benchmark_reconstruction_pipeline.cpp
         src/reconstruction_pipeline.cpp
+        src/multiview_depth_refiner.cpp
         src/arcore_tracker.cpp
         ${POCKETSCAN_DEPTH_SOURCES}
         src/image_preprocess_neon.cpp

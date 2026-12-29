@@ -154,13 +154,38 @@ BenchmarkReconstructionPipeline::RunGlobalOptimizationAndReintegrate(bool respec
     res.max_scale_correction_pct = opt.max_scale_correction_pct;
 
     const bool cache_ok = !respect_cache_cap || (uncached_integrated_keyframes_ == 0);
-    if (cache_ok && opt.converged &&
-        (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 1.0f) &&
-        !integrated_keyframes_.empty()) {
-        pose_graph_optimizer_.ApplyOptimizedPosesToKeyframes(integrated_keyframes_);
+    const bool ba_needs_reint = opt.converged &&
+        (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 0.5f);
+    if (cache_ok && !integrated_keyframes_.empty() &&
+        (ba_needs_reint || (export_mv_config_.enabled && integrated_keyframes_.size() >= 3))) {
+        if (ba_needs_reint) {
+            pose_graph_optimizer_.ApplyOptimizedPosesToKeyframes(integrated_keyframes_);
+        }
+        std::vector<MetricKeyframe> refined_kfs;
+        const std::vector<MetricKeyframe>* kfs_to_integrate = &integrated_keyframes_;
+        bool disable_causal_consistency = false;
+        if (export_mv_config_.enabled && integrated_keyframes_.size() >= 3) {
+            MultiViewRefinementStats mv_stats;
+            RefineKeyframesMultiView(
+                integrated_keyframes_,
+                tsdf_manager_.GetMinIntegrationDepthM(),
+                tsdf_manager_.GetMaxIntegrationDepthM(),
+                export_mv_config_,
+                refined_kfs,
+                &mv_stats);
+            kfs_to_integrate = &refined_kfs;
+            disable_causal_consistency = true;
+        }
+        const bool prev_mv_consistency = tsdf_manager_.IsMultiViewConsistencyEnabled();
+        if (disable_causal_consistency) {
+            tsdf_manager_.SetMultiViewConsistencyEnabled(false);
+        }
         tsdf_manager_.Reset();
-        for (const auto& kf : integrated_keyframes_) {
+        for (const auto& kf : *kfs_to_integrate) {
             tsdf_manager_.IntegrateKeyframe(kf);
+        }
+        if (disable_causal_consistency) {
+            tsdf_manager_.SetMultiViewConsistencyEnabled(prev_mv_consistency);
         }
         res.reintegrated = true;
     }

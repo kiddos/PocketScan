@@ -18,6 +18,7 @@ struct BaConfig {
     bool enable_global_ba = true;
     bool lock_depth_shift = true;
     bool use_covisibility_local_ba = false;
+    bool allow_unverified_surface_pose_drift = false;
     int local_ba_graph_distance = 1;
     float local_ba_min_covisibility = 0.50f;
     float max_scale_deviation = 0.25f;
