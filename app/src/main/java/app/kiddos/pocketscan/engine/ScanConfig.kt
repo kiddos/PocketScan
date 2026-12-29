@@ -202,7 +202,7 @@ enum class MeshExtractionMethod(val displayName: String) {
 
     companion object {
         fun fromOrdinal(index: Int): MeshExtractionMethod =
-            entries.getOrElse(index) { SURFACE_NETS }
+            entries.getOrElse(index) { MARCHING_CUBES }
     }
 }
 
@@ -213,7 +213,7 @@ data class MeshExportOptions(
     val forceWatertight: Boolean = false,
     val poissonQuality: PoissonQualityPreset = PoissonQualityPreset.BALANCED,
     val poissonFlatBaseCut: Boolean = true,
-    val extractionMethod: MeshExtractionMethod = MeshExtractionMethod.SURFACE_NETS,
+    val extractionMethod: MeshExtractionMethod = MeshExtractionMethod.MARCHING_CUBES,
     val autoRemoveTabletop: Boolean = true,
     val shellThicknessMm: Float = 12f,
     val shellClosingRadiusMm: Float = 6f,
@@ -229,12 +229,32 @@ data class BaSettings(
     val enableGlobalBa: Boolean = true,
     val lockDepthShift: Boolean = true,
     val useCovisibilityLocalBa: Boolean = false,
+    val allowUnverifiedSurfacePoseDrift: Boolean = false,
     val maxScaleDeviation: Float = 0.25f,
     val surfaceWeightScale: Float = 1.0f,
     val vioPriorScale: Float = 1.0f,
     val slidingWindowInterval: Int = 5,
     val slidingWindowSize: Int = 8,
     val globalIterations: Int = 15
+)
+
+/**
+ * Runtime export-time all-view multi-view depth refinement parameters matching C++
+ * `pocketscan::ExportMultiViewRefinementConfig`.
+ */
+data class ExportMultiViewRefinementSettings(
+    val enabled: Boolean = true,
+    val maxNeighbors: Int = 6,
+    val minBaselineM: Float = 0.03f,
+    val maxNeighborDistM: Float = 2.5f,
+    val minViewCos: Float = 0.25f,
+    val fsvRelTol: Float = 0.065f,
+    val consistRelTol: Float = 0.075f,
+    val reprojPxTol256: Float = 2.5f,
+    val minFsvRejectViews: Int = 2,
+    val minUnsupportedObsViews: Int = 3,
+    val enableConsensusFusion: Boolean = true,
+    val maxFusionShiftRel: Float = 0.06f
 )
 
 /**
@@ -274,7 +294,8 @@ data class ScanConfig(
     val meshSmoothingMode: MeshSmoothingMode = MeshSmoothingMode.BI_LAPLACIAN,
     val exportOptions: MeshExportOptions = MeshExportOptions(),
     val baSettings: BaSettings = BaSettings(),
-    val sequentialIcpSettings: SequentialIcpSettings = SequentialIcpSettings()
+    val sequentialIcpSettings: SequentialIcpSettings = SequentialIcpSettings(),
+    val exportMultiViewRefinement: ExportMultiViewRefinementSettings = ExportMultiViewRefinementSettings()
 ) {
     val voxelSizeMeters: Float get() = qualityPreset.voxelSizeMeters
     val sdfTruncMeters: Float get() = qualityPreset.sdfTruncMeters

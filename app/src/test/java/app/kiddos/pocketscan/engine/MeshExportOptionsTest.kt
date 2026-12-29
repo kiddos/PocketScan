@@ -23,9 +23,9 @@ class MeshExportOptionsTest {
 
         assertEquals(0, MeshExtractionMethod.SURFACE_NETS.ordinal)
         assertEquals(1, MeshExtractionMethod.MARCHING_CUBES.ordinal)
-        assertEquals(MeshExtractionMethod.SURFACE_NETS, MeshExtractionMethod.fromOrdinal(-1))
+        assertEquals(MeshExtractionMethod.MARCHING_CUBES, MeshExtractionMethod.fromOrdinal(-1))
         assertEquals(MeshExtractionMethod.MARCHING_CUBES, MeshExtractionMethod.fromOrdinal(1))
-        assertEquals(MeshExtractionMethod.SURFACE_NETS, MeshExtractionMethod.fromOrdinal(99))
+        assertEquals(MeshExtractionMethod.MARCHING_CUBES, MeshExtractionMethod.fromOrdinal(99))
 
         val defaults = MeshExportOptions()
         assertEquals(MeshExportMode.STANDARD_TSDF, defaults.mode)
@@ -34,7 +34,7 @@ class MeshExportOptionsTest {
         assertFalse(defaults.forceWatertight)
         assertEquals(PoissonQualityPreset.BALANCED, defaults.poissonQuality)
         assertTrue(defaults.poissonFlatBaseCut)
-        assertEquals(MeshExtractionMethod.SURFACE_NETS, defaults.extractionMethod)
+        assertEquals(MeshExtractionMethod.MARCHING_CUBES, defaults.extractionMethod)
         assertTrue(defaults.autoRemoveTabletop)
         assertEquals(12f, defaults.shellThicknessMm, 1e-6f)
         assertEquals(6f, defaults.shellClosingRadiusMm, 1e-6f)
@@ -67,5 +67,29 @@ class MeshExportOptionsTest {
         )
         assertTrue(watertight.isWatertight)
         assertEquals(0, watertight.boundaryEdgeCount)
+    }
+
+    @Test
+    fun `BaSettings and ExportMultiViewRefinementSettings defaults match native C++ expectations`() {
+        val ba = BaSettings()
+        assertTrue(ba.enabled)
+        assertTrue(ba.enableGlobalBa)
+        assertTrue(ba.lockDepthShift)
+        assertFalse(ba.useCovisibilityLocalBa)
+        assertFalse(ba.allowUnverifiedSurfacePoseDrift)
+
+        val mv = ExportMultiViewRefinementSettings()
+        assertTrue(mv.enabled)
+        assertEquals(6, mv.maxNeighbors)
+        assertEquals(0.03f, mv.minBaselineM, 1e-6f)
+        assertEquals(2.5f, mv.maxNeighborDistM, 1e-6f)
+        assertEquals(0.25f, mv.minViewCos, 1e-6f)
+        assertEquals(0.065f, mv.fsvRelTol, 1e-6f)
+        assertEquals(0.075f, mv.consistRelTol, 1e-6f)
+        assertEquals(2.5f, mv.reprojPxTol256, 1e-6f)
+        assertEquals(2, mv.minFsvRejectViews)
+        assertEquals(3, mv.minUnsupportedObsViews)
+        assertTrue(mv.enableConsensusFusion)
+        assertEquals(0.06f, mv.maxFusionShiftRel, 1e-6f)
     }
 }

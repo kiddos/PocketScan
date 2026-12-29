@@ -539,6 +539,7 @@ class ArScanFragment : Fragment() {
                 enableGlobalBa = sheet.switchEnableGlobalBa.isChecked,
                 lockDepthShift = sheet.switchLockDepthShift.isChecked,
                 useCovisibilityLocalBa = sheet.switchCovisLocalBa.isChecked,
+                allowUnverifiedSurfacePoseDrift = scanConfig.baSettings.allowUnverifiedSurfacePoseDrift,
                 maxScaleDeviation = sheet.seekMaxScaleDev.progress / 100f,
                 surfaceWeightScale = 0.1f + sheet.seekSurfaceWeight.progress / 10f,
                 vioPriorScale = 0.2f + sheet.seekVioPrior.progress / 10f,
@@ -763,6 +764,7 @@ class ArScanFragment : Fragment() {
                     engine.setCaptureEnabled(false)
                     engine.setBaConfig(configSnapshot.baSettings)
                     engine.setSequentialIcpConfig(configSnapshot.sequentialIcpSettings)
+                    engine.setExportMultiViewRefinementConfig(configSnapshot.exportMultiViewRefinement)
                     engine.setDepthRefinementMode(configSnapshot.depthRefinementMode)
                     engine.setMeshSmoothingMode(configSnapshot.meshSmoothingMode)
                 }

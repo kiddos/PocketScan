@@ -882,6 +882,7 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     jboolean enable_global_ba,
     jboolean lock_depth_shift,
     jboolean use_covisibility_local_ba,
+    jboolean allow_unverified_surface_pose_drift,
     jfloat max_scale_deviation,
     jfloat surface_weight_scale,
     jfloat vio_prior_scale,
@@ -897,6 +898,7 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     cfg.enable_global_ba = (enable_global_ba == JNI_TRUE);
     cfg.lock_depth_shift = (lock_depth_shift == JNI_TRUE);
     cfg.use_covisibility_local_ba = (use_covisibility_local_ba == JNI_TRUE);
+    cfg.allow_unverified_surface_pose_drift = (allow_unverified_surface_pose_drift == JNI_TRUE);
     cfg.max_scale_deviation = static_cast<float>(max_scale_deviation);
     cfg.surface_weight_scale = static_cast<float>(surface_weight_scale);
     cfg.vio_prior_scale = static_cast<float>(vio_prior_scale);
@@ -904,11 +906,53 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     cfg.sliding_window_size = static_cast<int>(sliding_window_size);
     cfg.global_iterations = static_cast<int>(global_iterations);
     pipeline->SetBaConfig(cfg);
-    LOGI("nativeSetBaConfig: enabled=%d, global_ba=%d, lock_shift=%d, covis_lba=%d, max_scale_dev=%.2f, surf_w=%.2f, vio_w=%.2f, sw_int=%d, sw_size=%d, global_iters=%d",
+    LOGI("nativeSetBaConfig: enabled=%d, global_ba=%d, lock_shift=%d, covis_lba=%d, surf_pose_drift=%d, max_scale_dev=%.2f, surf_w=%.2f, vio_w=%.2f, sw_int=%d, sw_size=%d, global_iters=%d",
          cfg.enabled ? 1 : 0, cfg.enable_global_ba ? 1 : 0, cfg.lock_depth_shift ? 1 : 0,
-         cfg.use_covisibility_local_ba ? 1 : 0,
+         cfg.use_covisibility_local_ba ? 1 : 0, cfg.allow_unverified_surface_pose_drift ? 1 : 0,
          cfg.max_scale_deviation, cfg.surface_weight_scale, cfg.vio_prior_scale,
          cfg.sliding_window_interval, cfg.sliding_window_size, cfg.global_iterations);
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMultiViewRefinementConfig(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled,
+    jint max_neighbors,
+    jfloat min_baseline_m,
+    jfloat max_neighbor_dist_m,
+    jfloat min_view_cos,
+    jfloat fsv_rel_tol,
+    jfloat consist_rel_tol,
+    jfloat reproj_px_tol_256,
+    jint min_fsv_reject_views,
+    jint min_unsupported_obs_views,
+    jboolean enable_consensus_fusion,
+    jfloat max_fusion_shift_rel) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return;
+    }
+    pocketscan::ExportMultiViewRefinementConfig cfg;
+    cfg.enabled = (enabled == JNI_TRUE);
+    cfg.max_neighbors = std::clamp(static_cast<int>(max_neighbors), 1, 16);
+    cfg.min_baseline_m = std::clamp(static_cast<float>(min_baseline_m), 0.0f, 1.0f);
+    cfg.max_neighbor_dist_m = std::clamp(static_cast<float>(max_neighbor_dist_m), 0.5f, 10.0f);
+    cfg.min_view_cos = std::clamp(static_cast<float>(min_view_cos), -1.0f, 0.99f);
+    cfg.fsv_rel_tol = std::clamp(static_cast<float>(fsv_rel_tol), 0.01f, 0.50f);
+    cfg.consist_rel_tol = std::clamp(static_cast<float>(consist_rel_tol), 0.01f, 0.50f);
+    cfg.reproj_px_tol_256 = std::clamp(static_cast<float>(reproj_px_tol_256), 0.5f, 15.0f);
+    cfg.min_fsv_reject_views = std::clamp(static_cast<int>(min_fsv_reject_views), 1, 8);
+    cfg.min_unsupported_obs_views = std::clamp(static_cast<int>(min_unsupported_obs_views), 1, 12);
+    cfg.enable_consensus_fusion = (enable_consensus_fusion == JNI_TRUE);
+    cfg.max_fusion_shift_rel = std::clamp(static_cast<float>(max_fusion_shift_rel), 0.0f, 0.30f);
+    pipeline->SetExportMultiViewRefinementConfig(cfg);
+    LOGI("nativeSetExportMultiViewRefinementConfig: enabled=%d, max_nb=%d, base=%.2fm, dist=%.2fm, cos=%.2f, fsv=%.3f, consist=%.3f, reproj=%.1fpx, fsv_rej=%d, unsup_rej=%d, fuse=%d, max_shift=%.3f",
+         cfg.enabled ? 1 : 0, cfg.max_neighbors, cfg.min_baseline_m, cfg.max_neighbor_dist_m,
+         cfg.min_view_cos, cfg.fsv_rel_tol, cfg.consist_rel_tol, cfg.reproj_px_tol_256,
+         cfg.min_fsv_reject_views, cfg.min_unsupported_obs_views,
+         cfg.enable_consensus_fusion ? 1 : 0, cfg.max_fusion_shift_rel);
 }
 
 JNIEXPORT void JNICALL

@@ -166,7 +166,7 @@ class ModelViewerFragment : Fragment() {
                 forceWatertight = args.getBoolean(ARG_FORCE_WATERTIGHT, false),
                 poissonQuality = PoissonQualityPreset.fromDepth(args.getInt(ARG_POISSON_DEPTH, 9)),
                 poissonFlatBaseCut = args.getBoolean(ARG_POISSON_FLAT_BASE, true),
-                extractionMethod = MeshExtractionMethod.fromOrdinal(args.getInt(ARG_EXTRACTION_METHOD, 0)),
+                extractionMethod = MeshExtractionMethod.fromOrdinal(args.getInt(ARG_EXTRACTION_METHOD, MeshExtractionMethod.MARCHING_CUBES.ordinal)),
                 autoRemoveTabletop = args.getBoolean(ARG_AUTO_REMOVE_TABLETOP, true),
                 shellThicknessMm = args.getFloat(ARG_SHELL_THICKNESS_MM, 12f),
                 shellClosingRadiusMm = args.getFloat(ARG_SHELL_CLOSING_MM, 6f),

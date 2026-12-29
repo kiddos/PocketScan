@@ -105,6 +105,7 @@ class NativeReconstructionEngine {
             setMaxDepthMeters(config.maxDepthMeters)
             setBaConfig(config.baSettings)
             setSequentialIcpConfig(config.sequentialIcpSettings)
+            setExportMultiViewRefinementConfig(config.exportMultiViewRefinement)
             setExportOptions(config.exportOptions)
         }
         return ok
@@ -151,6 +152,7 @@ class NativeReconstructionEngine {
             setMaxDepthMeters(config.maxDepthMeters)
             setBaConfig(config.baSettings)
             setSequentialIcpConfig(config.sequentialIcpSettings)
+            setExportMultiViewRefinementConfig(config.exportMultiViewRefinement)
             setExportOptions(config.exportOptions)
         }
         return ok
@@ -409,12 +411,35 @@ class NativeReconstructionEngine {
                     settings.enableGlobalBa,
                     settings.lockDepthShift,
                     settings.useCovisibilityLocalBa,
+                    settings.allowUnverifiedSurfacePoseDrift,
                     settings.maxScaleDeviation,
                     settings.surfaceWeightScale,
                     settings.vioPriorScale,
                     settings.slidingWindowInterval,
                     settings.slidingWindowSize,
                     settings.globalIterations
+                )
+            }
+        }
+    }
+
+    fun setExportMultiViewRefinementConfig(settings: ExportMultiViewRefinementSettings) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetExportMultiViewRefinementConfig(
+                    nativeHandle,
+                    settings.enabled,
+                    settings.maxNeighbors,
+                    settings.minBaselineM,
+                    settings.maxNeighborDistM,
+                    settings.minViewCos,
+                    settings.fsvRelTol,
+                    settings.consistRelTol,
+                    settings.reprojPxTol256,
+                    settings.minFsvRejectViews,
+                    settings.minUnsupportedObsViews,
+                    settings.enableConsensusFusion,
+                    settings.maxFusionShiftRel
                 )
             }
         }
@@ -556,12 +581,29 @@ class NativeReconstructionEngine {
         enableGlobalBa: Boolean,
         lockDepthShift: Boolean,
         useCovisibilityLocalBa: Boolean,
+        allowUnverifiedSurfacePoseDrift: Boolean,
         maxScaleDeviation: Float,
         surfaceWeightScale: Float,
         vioPriorScale: Float,
         slidingWindowInterval: Int,
         slidingWindowSize: Int,
         globalIterations: Int
+    )
+
+    external fun nativeSetExportMultiViewRefinementConfig(
+        handle: Long,
+        enabled: Boolean,
+        maxNeighbors: Int,
+        minBaselineM: Float,
+        maxNeighborDistM: Float,
+        minViewCos: Float,
+        fsvRelTol: Float,
+        consistRelTol: Float,
+        reprojPxTol256: Float,
+        minFsvRejectViews: Int,
+        minUnsupportedObsViews: Int,
+        enableConsensusFusion: Boolean,
+        maxFusionShiftRel: Float
     )
 
     external fun nativeSetSequentialIcpConfig(

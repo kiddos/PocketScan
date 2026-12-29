@@ -1089,5 +1089,94 @@ TEST(ScanConfigEngineTest, DisableRoiClippingAndSetMaxDepthMeters) {
     std::filesystem::remove_all(cache_dir);
 }
 
+TEST(ScanConfigEngineTest, BaAndExportMultiViewRefinementConfigForwardAndClampViaJni) {
+    ScopedMockJniEnv mock_jni;
+    JNIEnv* env = &mock_jni.env;
+    ASSERT_EQ(JNI_OnLoad(&mock_jni.vm, nullptr), JNI_VERSION_1_6);
+
+    const auto models_dir = GetModelsDir();
+    ASSERT_FALSE(models_dir.empty());
+    const std::string model_path =
+        (models_dir / "depth_anything_v2_small_fp16.tflite").string();
+    const std::filesystem::path cache_dir =
+        std::filesystem::temp_directory_path() / "pocketscan_mv_ba_jni_cache";
+    std::filesystem::remove_all(cache_dir);
+    std::filesystem::create_directories(cache_dir);
+
+    jlong handle =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeCreateEngine(
+            env,
+            nullptr,
+            nullptr,
+            mock_jni.MakeJString(cache_dir.string()),
+            mock_jni.MakeJString(model_path),
+            0.005f,
+            0.020f);
+    ASSERT_NE(handle, 0);
+
+    auto* pipeline = reinterpret_cast<ReconstructionPipeline*>(static_cast<intptr_t>(handle));
+    ASSERT_NE(pipeline, nullptr);
+
+    // Forward valid BA config including allow_unverified_surface_pose_drift
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
+        env, nullptr, handle,
+        JNI_TRUE, JNI_TRUE, JNI_TRUE, JNI_FALSE, JNI_TRUE,
+        0.20f, 1.5f, 0.8f, 4, 10, 18);
+    const BaConfig ba = pipeline->GetBaConfig();
+    EXPECT_TRUE(ba.enabled);
+    EXPECT_TRUE(ba.enable_global_ba);
+    EXPECT_TRUE(ba.lock_depth_shift);
+    EXPECT_FALSE(ba.use_covisibility_local_ba);
+    EXPECT_TRUE(ba.allow_unverified_surface_pose_drift);
+    EXPECT_FLOAT_EQ(ba.max_scale_deviation, 0.20f);
+    EXPECT_FLOAT_EQ(ba.surface_weight_scale, 1.5f);
+    EXPECT_FLOAT_EQ(ba.vio_prior_scale, 0.8f);
+    EXPECT_EQ(ba.sliding_window_interval, 4);
+    EXPECT_EQ(ba.sliding_window_size, 10);
+    EXPECT_EQ(ba.global_iterations, 18);
+
+    // Forward valid MV refinement config
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMultiViewRefinementConfig(
+        env, nullptr, handle,
+        JNI_FALSE, 8, 0.05f, 3.2f, 0.35f,
+        0.08f, 0.09f, 3.0f, 3, 4, JNI_FALSE, 0.10f);
+    auto mv = pipeline->GetExportMultiViewRefinementConfig();
+    EXPECT_FALSE(mv.enabled);
+    EXPECT_EQ(mv.max_neighbors, 8);
+    EXPECT_FLOAT_EQ(mv.min_baseline_m, 0.05f);
+    EXPECT_FLOAT_EQ(mv.max_neighbor_dist_m, 3.2f);
+    EXPECT_FLOAT_EQ(mv.min_view_cos, 0.35f);
+    EXPECT_FLOAT_EQ(mv.fsv_rel_tol, 0.08f);
+    EXPECT_FLOAT_EQ(mv.consist_rel_tol, 0.09f);
+    EXPECT_FLOAT_EQ(mv.reproj_px_tol_256, 3.0f);
+    EXPECT_EQ(mv.min_fsv_reject_views, 3);
+    EXPECT_EQ(mv.min_unsupported_obs_views, 4);
+    EXPECT_FALSE(mv.enable_consensus_fusion);
+    EXPECT_FLOAT_EQ(mv.max_fusion_shift_rel, 0.10f);
+
+    // Verify out-of-range MV refinement values are clamped safely
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMultiViewRefinementConfig(
+        env, nullptr, handle,
+        JNI_TRUE, 99, -1.0f, 50.0f, 5.0f,
+        -0.5f, 2.0f, 99.0f, 0, 99, JNI_TRUE, 1.5f);
+    mv = pipeline->GetExportMultiViewRefinementConfig();
+    EXPECT_TRUE(mv.enabled);
+    EXPECT_EQ(mv.max_neighbors, 16);
+    EXPECT_FLOAT_EQ(mv.min_baseline_m, 0.0f);
+    EXPECT_FLOAT_EQ(mv.max_neighbor_dist_m, 10.0f);
+    EXPECT_FLOAT_EQ(mv.min_view_cos, 0.99f);
+    EXPECT_FLOAT_EQ(mv.fsv_rel_tol, 0.01f);
+    EXPECT_FLOAT_EQ(mv.consist_rel_tol, 0.50f);
+    EXPECT_FLOAT_EQ(mv.reproj_px_tol_256, 15.0f);
+    EXPECT_EQ(mv.min_fsv_reject_views, 1);
+    EXPECT_EQ(mv.min_unsupported_obs_views, 12);
+    EXPECT_TRUE(mv.enable_consensus_fusion);
+    EXPECT_FLOAT_EQ(mv.max_fusion_shift_rel, 0.30f);
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
+        env, nullptr, handle);
+    std::filesystem::remove_all(cache_dir);
+}
+
 }  // namespace
 }  // namespace pocketscan

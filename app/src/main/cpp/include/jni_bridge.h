@@ -413,12 +413,31 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     jboolean enable_global_ba,
     jboolean lock_depth_shift,
     jboolean use_covisibility_local_ba,
+    jboolean allow_unverified_surface_pose_drift,
     jfloat max_scale_deviation,
     jfloat surface_weight_scale,
     jfloat vio_prior_scale,
     jint sliding_window_interval,
     jint sliding_window_size,
     jint global_iterations);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMultiViewRefinementConfig(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jboolean enabled,
+    jint max_neighbors,
+    jfloat min_baseline_m,
+    jfloat max_neighbor_dist_m,
+    jfloat min_view_cos,
+    jfloat fsv_rel_tol,
+    jfloat consist_rel_tol,
+    jfloat reproj_px_tol_256,
+    jint min_fsv_reject_views,
+    jint min_unsupported_obs_views,
+    jboolean enable_consensus_fusion,
+    jfloat max_fusion_shift_rel);
 
 JNIEXPORT void JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequentialIcpConfig(
