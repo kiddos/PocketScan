@@ -15,10 +15,13 @@
 #include "depth_estimator.h"
 #include "keyframe_packet.h"
 #include "lock_free_ring_buffer.h"
+#include "g2o_bundle_adjuster.h"
+#include "loop_closure_icp_refiner.h"
 #include "metric_depth_aligner.h"
 #include "multiview_depth_refiner.h"
-#include "pose_graph_optimizer.h"
+#include "pose_graph.h"
 #include "scan_config.h"
+#include "sift_anchor_estimator.h"
 #include "tsdf_volume_manager.h"
 
 namespace pocketscan {
@@ -91,7 +94,7 @@ struct PipelineConfig {
 
 /**
  * Queue payload sent from `depth_worker_` to `tsdf_worker_`.
- * Keeps PoseGraphOptimizer inputs off `MetricKeyframe` so the cached re-integration
+ * Keeps PoseGraph inputs off `MetricKeyframe` so the cached re-integration
  * vector stays lightweight.
  */
 struct TsdfQueueItem {
@@ -113,7 +116,8 @@ struct TsdfQueueItem {
  *
  * Responsibilities:
  *   1. Owns `ArCoreTracker`, `DepthEstimator`, `MetricDepthAligner`,
- *      `TsdfVolumeManager`, `PoseGraphOptimizer`, and two bounded SPSC lock-free
+ *      `TsdfVolumeManager`, `PoseGraph`, `LoopClosureIcpRefiner`,
+ *      `G2oBundleAdjuster`, `SiftAnchorEstimator`, and two bounded SPSC lock-free
  *      ring buffers (`capture_to_depth_queue_`, `depth_to_tsdf_queue_`).
  *   2. Spawns two dedicated background threads (`depth_worker_`, `tsdf_worker_`)
  *      on `Init()` and joins them cleanly on `Shutdown()`.
@@ -375,8 +379,17 @@ public:
     TsdfVolumeManager& GetTsdfVolumeManager() noexcept { return tsdf_manager_; }
     const TsdfVolumeManager& GetTsdfVolumeManager() const noexcept { return tsdf_manager_; }
 
-    PoseGraphOptimizer& GetPoseGraphOptimizer() noexcept { return pose_graph_optimizer_; }
-    const PoseGraphOptimizer& GetPoseGraphOptimizer() const noexcept { return pose_graph_optimizer_; }
+    PoseGraph& GetPoseGraph() noexcept { return pose_graph_; }
+    const PoseGraph& GetPoseGraph() const noexcept { return pose_graph_; }
+
+    LoopClosureIcpRefiner& GetLoopClosureIcpRefiner() noexcept { return loop_icp_refiner_; }
+    const LoopClosureIcpRefiner& GetLoopClosureIcpRefiner() const noexcept { return loop_icp_refiner_; }
+
+    G2oBundleAdjuster& GetBundleAdjuster() noexcept { return bundle_adjuster_; }
+    const G2oBundleAdjuster& GetBundleAdjuster() const noexcept { return bundle_adjuster_; }
+
+    SiftAnchorEstimator& GetSiftAnchorEstimator() noexcept { return sift_anchor_estimator_; }
+    const SiftAnchorEstimator& GetSiftAnchorEstimator() const noexcept { return sift_anchor_estimator_; }
 
 protected:
     void ProcessMetricKeyframeOnTsdfWorker(const MetricKeyframe& metric_kf);
@@ -387,7 +400,10 @@ protected:
     DepthEstimator depth_estimator_;
     MetricDepthAligner metric_aligner_;
     TsdfVolumeManager tsdf_manager_;
-    PoseGraphOptimizer pose_graph_optimizer_;
+    PoseGraph pose_graph_;
+    LoopClosureIcpRefiner loop_icp_refiner_;
+    G2oBundleAdjuster bundle_adjuster_;
+    SiftAnchorEstimator sift_anchor_estimator_;
     ExportMultiViewRefinementConfig export_mv_config_{};
 
     // Bounded SPSC lock-free ring buffers

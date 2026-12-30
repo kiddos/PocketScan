@@ -174,7 +174,10 @@ bool ReconstructionPipeline::Init(const PipelineConfig& config) {
 
     arcore_tracker_.ResetKeyframeState();
     metric_aligner_.Reset();
-    pose_graph_optimizer_.Reset();
+    pose_graph_.Reset();
+    loop_icp_refiner_.Reset();
+    bundle_adjuster_.Reset();
+    sift_anchor_estimator_.Reset();
     ClearCachedKeyframes();
     ClearPreviewMesh();
 
@@ -308,7 +311,10 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
 
     arcore_tracker_.SetAuxiliaryWorldPoints({});
     metric_aligner_.Reset();
-    pose_graph_optimizer_.Reset();
+    pose_graph_.Reset();
+    loop_icp_refiner_.Reset();
+    bundle_adjuster_.Reset();
+    sift_anchor_estimator_.Reset();
     ClearCachedKeyframes();
     ClearPreviewMesh();
 
@@ -421,8 +427,10 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
             const float max_valid = std::clamp(roi_diag * 0.80f, 2.50f, 4.50f);
             tsdf_manager_.SetMaxIntegrationDepthM(max_valid);
             metric_aligner_.SetMaxDepthRangeM(max_valid, max_valid + 0.60f);
-            pose_graph_optimizer_.SetMaxLoopTranslationM(
-                std::clamp(roi_diag * 0.18f, PoseGraphOptimizer::kDefaultMaxLoopTranslationM, 0.90f));
+            const float max_loop_trans =
+                std::clamp(roi_diag * 0.18f, LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM, 0.90f);
+            loop_icp_refiner_.SetMaxLoopTranslationM(max_loop_trans);
+            bundle_adjuster_.SetMaxLoopTranslationM(max_loop_trans);
             KeyframeGatekeeperConfig gk_cfg = arcore_tracker_.GetGatekeeperConfig();
             gk_cfg.max_auxiliary_point_depth_m = max_valid;
             arcore_tracker_.SetGatekeeperConfig(gk_cfg);
@@ -431,8 +439,10 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
             metric_aligner_.SetMaxDepthRangeM(
                 MetricDepthAligner::kMaxValidDepthM,
                 MetricDepthAligner::kMaxRecoveredDepthM);
-            pose_graph_optimizer_.SetMaxLoopTranslationM(
-                PoseGraphOptimizer::kDefaultMaxLoopTranslationM);
+            loop_icp_refiner_.SetMaxLoopTranslationM(
+                LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM);
+            bundle_adjuster_.SetMaxLoopTranslationM(
+                LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM);
             KeyframeGatekeeperConfig gk_cfg = arcore_tracker_.GetGatekeeperConfig();
             gk_cfg.max_auxiliary_point_depth_m = 4.50f;
             arcore_tracker_.SetGatekeeperConfig(gk_cfg);
@@ -453,8 +463,10 @@ void ReconstructionPipeline::SetMaxDepthMeters(float max_depth_m) {
     const float clamped = std::clamp(max_depth_m, 0.50f, 6.00f);
     tsdf_manager_.SetMaxIntegrationDepthM(clamped);
     metric_aligner_.SetMaxDepthRangeM(clamped, clamped + 0.60f);
-    pose_graph_optimizer_.SetMaxLoopTranslationM(
-        std::clamp(clamped * 0.20f, PoseGraphOptimizer::kDefaultMaxLoopTranslationM, 0.90f));
+    const float max_loop_trans =
+        std::clamp(clamped * 0.20f, LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM, 0.90f);
+    loop_icp_refiner_.SetMaxLoopTranslationM(max_loop_trans);
+    bundle_adjuster_.SetMaxLoopTranslationM(max_loop_trans);
     KeyframeGatekeeperConfig gk_cfg = arcore_tracker_.GetGatekeeperConfig();
     gk_cfg.max_auxiliary_point_depth_m = clamped;
     arcore_tracker_.SetGatekeeperConfig(gk_cfg);
@@ -467,19 +479,19 @@ void ReconstructionPipeline::SetTargetDepthResolution(int width, int height) {
 }
 
 void ReconstructionPipeline::SetBaConfig(const BaConfig& config) {
-    pose_graph_optimizer_.SetBaConfig(config);
+    bundle_adjuster_.SetBaConfig(config);
 }
 
 BaConfig ReconstructionPipeline::GetBaConfig() const {
-    return pose_graph_optimizer_.GetBaConfig();
+    return bundle_adjuster_.GetBaConfig();
 }
 
 void ReconstructionPipeline::SetSequentialIcpConfig(const SequentialIcpConfig& config) {
-    pose_graph_optimizer_.SetSequentialIcpConfig(config);
+    loop_icp_refiner_.SetSequentialIcpConfig(config);
 }
 
 SequentialIcpConfig ReconstructionPipeline::GetSequentialIcpConfig() const {
-    return pose_graph_optimizer_.GetSequentialIcpConfig();
+    return loop_icp_refiner_.GetSequentialIcpConfig();
 }
 
 void ReconstructionPipeline::SetAlignerConfig(const MetricDepthAlignerConfig& config) {
@@ -648,7 +660,10 @@ void ReconstructionPipeline::ResetVolume() {
     depth_to_tsdf_queue_.Clear();
     arcore_tracker_.ResetKeyframeState();
     metric_aligner_.Reset();
-    pose_graph_optimizer_.Reset();
+    pose_graph_.Reset();
+    loop_icp_refiner_.Reset();
+    bundle_adjuster_.Reset();
+    sift_anchor_estimator_.Reset();
     ClearCachedKeyframes();
     ClearPreviewMesh();
     tsdf_manager_.Reset();
@@ -785,8 +800,8 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
         }
     }
 
-    const size_t node_count = pose_graph_optimizer_.GetNodeCount();
-    const BaConfig ba_cfg = pose_graph_optimizer_.GetBaConfig();
+    const size_t node_count = pose_graph_.GetNodeCount();
+    const BaConfig ba_cfg = bundle_adjuster_.GetBaConfig();
     const TsdfPostProcessConfig pp_cfg = tsdf_manager_.GetPostProcessConfig();
     const double alloc_mb = static_cast<double>(tsdf_manager_.GetAllocatedBytesEstimate()) / (1024.0 * 1024.0);
     {
@@ -813,7 +828,7 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
     if (ba_cfg.enabled && ba_cfg.enable_global_ba && node_count >= 2) {
         const auto t_ba_start = std::chrono::steady_clock::now();
         const PoseGraphOptimizationResult opt =
-            pose_graph_optimizer_.OptimizePoseGraph(ba_cfg.global_iterations);
+            bundle_adjuster_.OptimizePoseGraph(pose_graph_, ba_cfg.global_iterations);
         ba_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_ba_start).count();
         const bool will_reintegrate = opt.converged &&
             (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 0.5f);
@@ -829,7 +844,7 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
                      uncached_integrated_keyframes_, integrated_keyframes_.size());
             } else if (!integrated_keyframes_.empty()) {
                 const size_t updated =
-                    pose_graph_optimizer_.ApplyOptimizedPosesToKeyframes(integrated_keyframes_);
+                    pose_graph_.ApplyOptimizedPosesToKeyframes(integrated_keyframes_);
                 if (updated == 0) {
                     LOGW("ExtractAndExportMesh: ApplyOptimizedPosesToKeyframes updated 0 of %zu keyframes; skipping re-integration",
                          integrated_keyframes_.size());
@@ -994,7 +1009,7 @@ std::vector<Eigen::Vector4f> ReconstructionPipeline::GetLatestSparsePoints(
 
 std::vector<Eigen::Vector4f> ReconstructionPipeline::GetLatestSiftPoints(
     size_t max_points) const {
-    return pose_graph_optimizer_.GetLatestSiftPoints(max_points);
+    return sift_anchor_estimator_.GetLatestSiftPoints(pose_graph_, max_points);
 }
 
 void ReconstructionPipeline::GetCameraTextureUvs(float* out_uvs) const noexcept {
@@ -1515,7 +1530,8 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     SiftAlignmentAnchors sift_anchors;
     if (prelim_primary_corrs < metric_aligner_.GetConfig().min_correspondences) {
         used_sift_fallback = true;
-        sift_anchors = pose_graph_optimizer_.EstimateSiftMetricAnchors(
+        sift_anchors = sift_anchor_estimator_.EstimateSiftMetricAnchors(
+            pose_graph_,
             resized_rgb.data(),
             dst_w,
             dst_h,
@@ -1563,7 +1579,7 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
 
     if (!align_res.valid) {
         if (used_sift_fallback && sift_anchors.extracted_2d_keypoints.size() >= 8) {
-            pose_graph_optimizer_.AddBootstrapSiftFrame(
+            sift_anchor_estimator_.AddBootstrapSiftFrame(
                 packet.frame_id,
                 packet.T_wc,
                 scaled_K,
@@ -1622,14 +1638,16 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
 
 void ReconstructionPipeline::ProcessTsdfQueueItem(TsdfQueueItem&& item) {
     if (item.add_to_pose_graph) {
-        pose_graph_optimizer_.AddMetricKeyframe(
+        const size_t idx = pose_graph_.AddMetricKeyframe(
             item.metric_kf,
             item.pgo_world_pts,
             item.depth_scale,
             item.depth_shift,
             item.arcore_anchor_count,
             item.precomputed_2d_sift.empty() ? nullptr : &item.precomputed_2d_sift);
-        arcore_tracker_.SetAuxiliaryWorldPoints(pose_graph_optimizer_.GetRecentSiftPoints(512, 4));
+        loop_icp_refiner_.ProcessNewKeyframe(pose_graph_, idx);
+        arcore_tracker_.SetAuxiliaryWorldPoints(
+            sift_anchor_estimator_.GetRecentSiftPoints(pose_graph_, 512, 4));
     }
     ProcessMetricKeyframeOnTsdfWorker(item.metric_kf);
 }
@@ -1651,13 +1669,14 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
     const int integrated_count = tsdf_manager_.GetIntegratedKeyframeCount();
     keyframe_count_.store(integrated_count, std::memory_order_relaxed);
 
-    const BaConfig ba_cfg = pose_graph_optimizer_.GetBaConfig();
+    const BaConfig ba_cfg = bundle_adjuster_.GetBaConfig();
     if (ba_cfg.enabled &&
         ba_cfg.sliding_window_interval > 0 &&
         integrated_count >= ba_cfg.sliding_window_interval &&
         (integrated_count % ba_cfg.sliding_window_interval == 0)) {
         const PoseGraphOptimizationResult sw_opt =
-            pose_graph_optimizer_.OptimizeSlidingWindow(
+            bundle_adjuster_.OptimizeSlidingWindow(
+                pose_graph_,
                 static_cast<size_t>(std::max(4, ba_cfg.sliding_window_size)),
                 /*max_iterations=*/8);
         if (sw_opt.converged) {
@@ -1667,10 +1686,11 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
             Eigen::Matrix4f latest_T_wc = Eigen::Matrix4f::Identity();
             float latest_a = 1.0f;
             float latest_b = 0.0f;
-            if (pose_graph_optimizer_.GetLatestNodeState(latest_T_wc, latest_a, latest_b)) {
+            if (pose_graph_.GetLatestNodeState(latest_T_wc, latest_a, latest_b)) {
                 metric_aligner_.UpdateReferenceKeyframePose(latest_T_wc, latest_a, latest_b);
             }
-            arcore_tracker_.SetAuxiliaryWorldPoints(pose_graph_optimizer_.GetRecentSiftPoints(512, 4));
+            arcore_tracker_.SetAuxiliaryWorldPoints(
+                sift_anchor_estimator_.GetRecentSiftPoints(pose_graph_, 512, 4));
         } else {
             LOGW("TsdfWorker: sliding-window BA did not converge at kf=%d", integrated_count);
         }

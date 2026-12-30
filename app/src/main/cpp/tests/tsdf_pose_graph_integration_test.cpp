@@ -16,7 +16,9 @@
 #include "keyframe_packet.h"
 #include "lock_free_ring_buffer.h"
 #include "metric_depth_aligner.h"
-#include "pose_graph_optimizer.h"
+#include "g2o_bundle_adjuster.h"
+#include "loop_closure_icp_refiner.h"
+#include "pose_graph.h"
 #include "test_helpers.h"
 #include "tsdf_volume_manager.h"
 
@@ -195,7 +197,9 @@ TEST(TsdfPoseGraphIntegrationTest, EndToEndMultiThreadCaptureToDepthToPoseGraphA
     ASSERT_TRUE(depth_estimator.InitializeFromFile(
         (models_dir / "depth_anything_v2_small_fp16.tflite").string()));
     MetricDepthAligner aligner;
-    PoseGraphOptimizer pose_graph;
+    PoseGraph pose_graph;
+    LoopClosureIcpRefiner loop_refiner;
+    G2oBundleAdjuster bundle_adjuster;
     TsdfVolumeManager tsdf_manager(/*voxel_length=*/0.005f, /*sdf_trunc=*/0.020f);
     // In ARCore GL->CV converted coordinates, T_wc_gl = Identity has CV camera looking along -Z_w
     tsdf_manager.SetRoiBoundingBox(-0.60f, -0.60f, -1.35f, 0.80f, 0.60f, -0.15f);
@@ -276,7 +280,8 @@ TEST(TsdfPoseGraphIntegrationTest, EndToEndMultiThreadCaptureToDepthToPoseGraphA
         while (!depth_done.load(std::memory_order_acquire) || !depth_to_tsdf_queue.Empty()) {
             MetricKeyframe mkf;
             if (depth_to_tsdf_queue.TryPop(mkf)) {
-                pose_graph.AddMetricKeyframe(mkf);
+                const size_t idx = pose_graph.AddMetricKeyframe(mkf);
+                loop_refiner.ProcessNewKeyframe(pose_graph, idx);
                 tsdf_manager.IntegrateKeyframe(mkf);
             }
         }
@@ -291,7 +296,7 @@ TEST(TsdfPoseGraphIntegrationTest, EndToEndMultiThreadCaptureToDepthToPoseGraphA
     EXPECT_GT(tsdf_manager.GetAllocatedBlockCount(), 0u);
     EXPECT_LE(tsdf_manager.GetSlidingWindowSize(), 2u);
 
-    const PoseGraphOptimizationResult pg_res = pose_graph.OptimizePoseGraph();
+    const PoseGraphOptimizationResult pg_res = bundle_adjuster.OptimizePoseGraph(pose_graph);
     EXPECT_TRUE(pg_res.converged);
 
     auto raw_mesh = tsdf_manager.ExtractTriangleMesh();

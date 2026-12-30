@@ -139,7 +139,10 @@ set(POCKETSCAN_POSE_GRAPH_SOURCES
     src/sift_features.cpp
     src/ac_ransac.cpp
     src/projective_icp.cpp
-    src/pose_graph_optimizer.cpp
+    src/pose_graph.cpp
+    src/loop_closure_icp_refiner.cpp
+    src/g2o_bundle_adjuster.cpp
+    src/sift_anchor_estimator.cpp
 )
 
 set(POCKETSCAN_DEPTH_SOURCES

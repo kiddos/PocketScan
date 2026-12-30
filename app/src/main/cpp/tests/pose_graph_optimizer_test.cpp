@@ -15,7 +15,10 @@
 #include "g2o/types/sba/vertex_se3_expmap.h"
 #include "keyframe_packet.h"
 #include "ac_ransac.h"
-#include "pose_graph_optimizer.h"
+#include "g2o_bundle_adjuster.h"
+#include "loop_closure_icp_refiner.h"
+#include "pose_graph.h"
+#include "sift_anchor_estimator.h"
 #include "projective_icp.h"
 #include "se3_math.h"
 #include "sift_features.h"
@@ -56,19 +59,20 @@ TEST(PoseGraphOptimizerTest, ComputesCovisibilityFromShared3DLandmarks) {
     // Slightly shifted camera still viewing all 25 landmarks
     PoseGraphNode node_b = node_a;
     node_b.T_wc(0, 3) = 0.03f;
-    const float covis_high = PoseGraphOptimizer::ComputeCovisibilityRatio(node_a, node_b);
+    const float covis_high = PoseGraph::ComputeCovisibilityRatio(node_a, node_b);
     EXPECT_GT(covis_high, 0.90f);
 
     // Camera rotated 180 degrees facing away from the landmarks
     PoseGraphNode node_away = node_a;
     node_away.T_wc.block<3, 3>(0, 0) =
         Eigen::AngleAxisf(kPi, Eigen::Vector3f::UnitY()).toRotationMatrix();
-    const float covis_zero = PoseGraphOptimizer::ComputeCovisibilityRatio(node_a, node_away);
+    const float covis_zero = PoseGraph::ComputeCovisibilityRatio(node_a, node_away);
     EXPECT_EQ(covis_zero, 0.0f);
 }
 
 TEST(PoseGraphOptimizerTest, LoopClosureRefines360DegreeDriftedTrajectory) {
-    PoseGraphOptimizer optimizer;
+    PoseGraph optimizer;
+    G2oBundleAdjuster bundle_adjuster;
     const Intrinsics K{200.0f, 200.0f, 128.0f, 128.0f, 256, 256};
 
     // 3D landmarks on target object at the origin (0, 0, 0)
@@ -125,7 +129,7 @@ TEST(PoseGraphOptimizerTest, LoopClosureRefines360DegreeDriftedTrajectory) {
     const float initial_loop_err =
         (drifted_keyframes.back().T_wc.block<3, 1>(0, 3) - gt_poses.back().block<3, 1>(0, 3)).norm();
 
-    const PoseGraphOptimizationResult opt_res = optimizer.OptimizePoseGraph(/*max_iterations=*/15);
+    const PoseGraphOptimizationResult opt_res = bundle_adjuster.OptimizePoseGraph(optimizer, /*max_iterations=*/15);
     EXPECT_TRUE(opt_res.converged);
     EXPECT_LT(opt_res.final_cost, opt_res.initial_cost);
     EXPECT_GT(opt_res.max_pose_correction_m, 0.02f);
@@ -246,11 +250,12 @@ TEST(PoseGraphOptimizerTest, JointPoseAndAffineDepthBundleAdjustment) {
     MetricKeyframe kf0 = make_plane_kf(1, T0, 1.0f);
     MetricKeyframe kf1 = make_plane_kf(2, T1_drifted, 1.20f);
 
-    PoseGraphOptimizer pgo;
+    PoseGraph pgo;
+    G2oBundleAdjuster bundle_adjuster;
     pgo.AddMetricKeyframe(kf0, {}, 1.0f, 0.0f, /*arcore_anchor_count=*/24);
     pgo.AddMetricKeyframe(kf1, {}, 1.0f, 0.0f, /*arcore_anchor_count=*/0);
 
-    const PoseGraphOptimizationResult opt = pgo.OptimizePoseGraph(/*max_iterations=*/15);
+    const PoseGraphOptimizationResult opt = bundle_adjuster.OptimizePoseGraph(pgo, /*max_iterations=*/15);
     EXPECT_TRUE(opt.converged);
     EXPECT_LT(opt.final_cost, opt.initial_cost * 0.5);
     EXPECT_LT(opt.max_pose_correction_m, 0.05f);
@@ -272,7 +277,7 @@ TEST(PoseGraphOptimizerTest, JointPoseAndAffineDepthBundleAdjustment) {
 }
 
 TEST(PoseGraphOptimizerTest, SequentialIcpConfigClampsAndPersistsAcrossCalls) {
-    PoseGraphOptimizer pgo;
+    LoopClosureIcpRefiner pgo;
     const SequentialIcpConfig defaults = pgo.GetSequentialIcpConfig();
     EXPECT_TRUE(defaults.enabled);
     EXPECT_TRUE(defaults.use_plane_to_plane_gicp);
@@ -574,11 +579,12 @@ TEST(PoseGraphOptimizerTest, AcRansacNfaAcceptsInliersRejectsOutliersAndLowerBou
 }
 
 TEST(PoseGraphOptimizerTest, CovisibilityLocalBaBfsPartitionsRefinedConstantIgnoredAndClosesLoop) {
-    PoseGraphOptimizer opt;
-    BaConfig ba_cfg = opt.GetBaConfig();
+    PoseGraph opt;
+    G2oBundleAdjuster ba;
+    BaConfig ba_cfg = ba.GetBaConfig();
     ba_cfg.use_covisibility_local_ba = true;
     ba_cfg.local_ba_graph_distance = 1;
-    opt.SetBaConfig(ba_cfg);
+    ba.SetBaConfig(ba_cfg);
 
     Intrinsics K{300.0f, 300.0f, 160.0f, 120.0f, 320, 240};
     for (size_t i = 0; i < 15; ++i) {
@@ -587,7 +593,7 @@ TEST(PoseGraphOptimizerTest, CovisibilityLocalBaBfsPartitionsRefinedConstantIgno
         opt.AddKeyframe(i, static_cast<int64_t>(i * 1000000), T, K);
     }
     // Advance Local BA watermark to 15 before adding keyframe 15 + loop closure
-    opt.OptimizeSlidingWindow(8, 5);
+    ba.OptimizeSlidingWindow(opt, 8, 5);
 
     Eigen::Matrix4f T15 = Eigen::Matrix4f::Identity();
     T15(0, 3) = 15.0f * 0.60f;
@@ -603,20 +609,20 @@ TEST(PoseGraphOptimizerTest, CovisibilityLocalBaBfsPartitionsRefinedConstantIgno
     //   d=1: 14, 1 (REFINED)
     //   d=2: 13, 0, 2 (CONSTANT)
     //   d>=3: 3..12 (IGNORED)
-    const auto states = opt.ComputeCovisibilityLocalBaStates(15);
+    const auto states = ba.ComputeCovisibilityLocalBaStates(opt, 15);
     ASSERT_EQ(states.size(), 16u);
-    EXPECT_EQ(states[15], PoseGraphOptimizer::NodeBaState::kRefined);
-    EXPECT_EQ(states[14], PoseGraphOptimizer::NodeBaState::kRefined);
-    EXPECT_EQ(states[1], PoseGraphOptimizer::NodeBaState::kRefined);
-    EXPECT_EQ(states[13], PoseGraphOptimizer::NodeBaState::kConstant);
-    EXPECT_EQ(states[0], PoseGraphOptimizer::NodeBaState::kConstant);
-    EXPECT_EQ(states[2], PoseGraphOptimizer::NodeBaState::kConstant);
+    EXPECT_EQ(states[15], G2oBundleAdjuster::NodeBaState::kRefined);
+    EXPECT_EQ(states[14], G2oBundleAdjuster::NodeBaState::kRefined);
+    EXPECT_EQ(states[1], G2oBundleAdjuster::NodeBaState::kRefined);
+    EXPECT_EQ(states[13], G2oBundleAdjuster::NodeBaState::kConstant);
+    EXPECT_EQ(states[0], G2oBundleAdjuster::NodeBaState::kConstant);
+    EXPECT_EQ(states[2], G2oBundleAdjuster::NodeBaState::kConstant);
     for (size_t i = 3; i <= 12; ++i) {
-        EXPECT_EQ(states[i], PoseGraphOptimizer::NodeBaState::kIgnored);
+        EXPECT_EQ(states[i], G2oBundleAdjuster::NodeBaState::kIgnored);
     }
 
     const auto nodes_before = opt.GetNodesSnapshot();
-    const auto res = opt.OptimizeSlidingWindow(8, 10);
+    const auto res = ba.OptimizeSlidingWindow(opt, 8, 10);
     EXPECT_TRUE(res.converged);
     const auto nodes_after = opt.GetNodesSnapshot();
     // CONSTANT and IGNORED nodes remain untouched
@@ -626,8 +632,9 @@ TEST(PoseGraphOptimizerTest, CovisibilityLocalBaBfsPartitionsRefinedConstantIgno
 }
 
 TEST(PoseGraphOptimizerTest, GetLatestSiftPointsTransformsToWorldAndRespectsCap) {
-    PoseGraphOptimizer opt;
-    EXPECT_TRUE(opt.GetLatestSiftPoints().empty());
+    PoseGraph opt;
+    SiftAnchorEstimator sift_estimator;
+    EXPECT_TRUE(sift_estimator.GetLatestSiftPoints(opt).empty());
 
     constexpr int kW = 160;
     constexpr int kH = 120;
@@ -658,7 +665,7 @@ TEST(PoseGraphOptimizerTest, GetLatestSiftPointsTransformsToWorldAndRespectsCap)
 
     opt.AddMetricKeyframe(kf);
 
-    const auto pts = opt.GetLatestSiftPoints(512);
+    const auto pts = sift_estimator.GetLatestSiftPoints(opt, 512);
     ASSERT_FALSE(pts.empty());
     for (const auto& p : pts) {
         EXPECT_TRUE(p.allFinite());
@@ -670,12 +677,12 @@ TEST(PoseGraphOptimizerTest, GetLatestSiftPointsTransformsToWorldAndRespectsCap)
         EXPECT_LT(p.x(), 2.5f);
     }
 
-    const auto capped = opt.GetLatestSiftPoints(5);
+    const auto capped = sift_estimator.GetLatestSiftPoints(opt, 5);
     EXPECT_LE(capped.size(), 5u);
     EXPECT_EQ(capped.size(), std::min<size_t>(5, pts.size()));
 
     opt.Reset();
-    EXPECT_TRUE(opt.GetLatestSiftPoints().empty());
+    EXPECT_TRUE(sift_estimator.GetLatestSiftPoints(opt).empty());
 }
 
 TEST(PoseGraphOptimizerTest, EstimateSiftMetricAnchorsTriangulatesFromBootstrapAndMatchesPureRotation) {
@@ -714,7 +721,8 @@ TEST(PoseGraphOptimizerTest, EstimateSiftMetricAnchorsTriangulatesFromBootstrapA
         return rgb;
     };
 
-    PoseGraphOptimizer opt;
+    PoseGraph opt;
+    SiftAnchorEstimator sift_estimator;
     const Eigen::Matrix4f T0 = Eigen::Matrix4f::Identity();
     Eigen::Matrix4f T1 = Eigen::Matrix4f::Identity();
     T1(0, 3) = 0.12f;  // 12 cm lateral translation baseline
@@ -725,10 +733,10 @@ TEST(PoseGraphOptimizerTest, EstimateSiftMetricAnchorsTriangulatesFromBootstrapA
     std::vector<SiftKeypoint> kps0;
     ExtractSiftKeypoints2D(rgb0.data(), kW, kH, kps0);
     ASSERT_GE(kps0.size(), 20u);
-    opt.AddBootstrapSiftFrame(0, T0, K, kps0);
+    sift_estimator.AddBootstrapSiftFrame(0, T0, K, kps0);
 
     const SiftAlignmentAnchors anchors1 =
-        opt.EstimateSiftMetricAnchors(rgb1.data(), kW, kH, K, T1, 0.10f, 3.0f);
+        sift_estimator.EstimateSiftMetricAnchors(opt, rgb1.data(), kW, kH, K, T1, 0.10f, 3.0f);
     ASSERT_GE(anchors1.triangulated_world_pts.size(), 12u);
 
     std::vector<float> z_vals;
@@ -740,7 +748,8 @@ TEST(PoseGraphOptimizerTest, EstimateSiftMetricAnchorsTriangulatesFromBootstrapA
     EXPECT_NEAR(z_vals[z_vals.size() / 2], 1.0f, 0.05f);
 
     // Verify pure rotation uses matched 3D landmarks when no high-parallax frame is present
-    PoseGraphOptimizer opt_rot;
+    PoseGraph opt_rot;
+    SiftAnchorEstimator sift_estimator_rot;
     MetricKeyframe kf1;
     kf1.frame_id = 1;
     kf1.timestamp_ns = 2000000;
@@ -751,7 +760,7 @@ TEST(PoseGraphOptimizerTest, EstimateSiftMetricAnchorsTriangulatesFromBootstrapA
     kf1.alignment_confidence = 1.0f;
     opt_rot.AddMetricKeyframe(kf1, {}, 1.0f, 0.0f, anchors1.triangulated_world_pts.size(), &anchors1.extracted_2d_keypoints);
 
-    const auto recent_pts = opt_rot.GetRecentSiftPoints(512, 4);
+    const auto recent_pts = sift_estimator_rot.GetRecentSiftPoints(opt_rot, 512, 4);
     EXPECT_FALSE(recent_pts.empty());
 
     Eigen::Matrix4f T2 = T1;
@@ -759,7 +768,7 @@ TEST(PoseGraphOptimizerTest, EstimateSiftMetricAnchorsTriangulatesFromBootstrapA
         Eigen::AngleAxisf(8.0f * 3.14159265f / 180.0f, Eigen::Vector3f::UnitY()).toRotationMatrix();
     const auto rgb2 = render_plane_view(T2);
     const SiftAlignmentAnchors anchors2 =
-        opt_rot.EstimateSiftMetricAnchors(rgb2.data(), kW, kH, K, T2, 0.10f, 3.0f);
+        sift_estimator_rot.EstimateSiftMetricAnchors(opt_rot, rgb2.data(), kW, kH, K, T2, 0.10f, 3.0f);
     EXPECT_TRUE(anchors2.triangulated_world_pts.empty());
     EXPECT_GE(anchors2.matched_landmark_world_pts.size(), 12u);
 }
@@ -805,8 +814,9 @@ TEST(PoseGraphOptimizerTest, TwoPhaseBaPreventsMonocularSurfacePosePullWithLoopC
     // 4 keyframes viewing the same tilted plane; middle frames carry a strong +18%
     // monocular depth bias, while the loop edge between KF 0 and KF 3 has only a 20 mm error.
     constexpr int kN = 4;
-    PoseGraphOptimizer pgo;
-    pgo.SetBaConfig(BaConfig{});  // default: allow_unverified_surface_pose_drift = false
+    PoseGraph pgo;
+    G2oBundleAdjuster bundle_adjuster;
+    bundle_adjuster.SetBaConfig(BaConfig{});  // default: allow_unverified_surface_pose_drift = false
 
     for (int i = 0; i < kN; ++i) {
         Eigen::Matrix4f T = Eigen::Matrix4f::Identity();
@@ -820,7 +830,7 @@ TEST(PoseGraphOptimizerTest, TwoPhaseBaPreventsMonocularSurfacePosePullWithLoopC
     T_loop(0, 3) = 0.03f * static_cast<float>(kN - 1) - 0.020f;
     ASSERT_TRUE(pgo.AddLoopClosureEdge(0, kN - 1, T_loop, /*weight=*/10.0f, /*covis=*/0.95f));
 
-    const PoseGraphOptimizationResult opt = pgo.OptimizePoseGraph(/*max_iterations=*/15);
+    const PoseGraphOptimizationResult opt = bundle_adjuster.OptimizePoseGraph(pgo, /*max_iterations=*/15);
     EXPECT_TRUE(opt.converged);
     // Pose corrections must stay bounded by the 20 mm loop error, not pulled by biased depth.
     EXPECT_LE(opt.max_pose_correction_m, 0.025f);
@@ -866,10 +876,12 @@ TEST(PoseGraphOptimizerTest, SlidingWindowBaLocksPosesWhenLoopClosureIsOutsideWi
         return kf;
     };
 
-    PoseGraphOptimizer pgo;
+    PoseGraph pgo;
+    LoopClosureIcpRefiner loop_refiner;
+    G2oBundleAdjuster bundle_adjuster;
     SequentialIcpConfig seq_cfg;
     seq_cfg.enabled = false;
-    pgo.SetSequentialIcpConfig(seq_cfg);
+    loop_refiner.SetSequentialIcpConfig(seq_cfg);
 
     constexpr int kN = 12;
     for (int i = 0; i < kN; ++i) {
@@ -887,7 +899,7 @@ TEST(PoseGraphOptimizerTest, SlidingWindowBaLocksPosesWhenLoopClosureIsOutsideWi
     EXPECT_TRUE(pgo.HasLoopClosure());
 
     const PoseGraphOptimizationResult sw =
-        pgo.OptimizeSlidingWindow(/*window_size=*/6, /*max_iterations=*/8);
+        bundle_adjuster.OptimizeSlidingWindow(pgo, /*window_size=*/6, /*max_iterations=*/8);
     EXPECT_TRUE(sw.converged);
     EXPECT_FLOAT_EQ(sw.max_pose_correction_m, 0.0f);
     EXPECT_GT(sw.max_scale_correction_pct, 1.0f);
@@ -1158,13 +1170,16 @@ TEST(PoseGraphOptimizerTest, HybridSiftVerifiedAcceptanceUnlocksNoisyDepthDriftA
     const auto s1 = make_sift(T1_true);
 
     auto run_pair = [&](const Eigen::Matrix4f& T1_in, bool enable_sift_gate) {
-        PoseGraphOptimizer pgo;
-        SequentialIcpConfig cfg = pgo.GetSequentialIcpConfig();
+        PoseGraph pgo;
+        LoopClosureIcpRefiner loop_refiner;
+        SequentialIcpConfig cfg = loop_refiner.GetSequentialIcpConfig();
         cfg.enable_sift_verified_acceptance = enable_sift_gate;
-        pgo.SetSequentialIcpConfig(cfg);
-        pgo.AddMetricKeyframe(make_kf(1, T0, T0, 0.0f), {}, 1.0f, 0.0f, 30, &s0);
-        pgo.AddMetricKeyframe(make_kf(2, T1_true, T1_in, 1.0f), {}, 1.0f, 0.0f, 30, &s1);
-        return pgo.GetIcpEdgeLogs();
+        loop_refiner.SetSequentialIcpConfig(cfg);
+        const size_t idx0 = pgo.AddMetricKeyframe(make_kf(1, T0, T0, 0.0f), {}, 1.0f, 0.0f, 30, &s0);
+        loop_refiner.ProcessNewKeyframe(pgo, idx0);
+        const size_t idx1 = pgo.AddMetricKeyframe(make_kf(2, T1_true, T1_in, 1.0f), {}, 1.0f, 0.0f, 30, &s1);
+        loop_refiner.ProcessNewKeyframe(pgo, idx1);
+        return loop_refiner.GetIcpEdgeLogs();
     };
 
     // 1. Drifted pair: old depth-only gate rejects (depth RMSE > 5mm), new SIFT-verified gate accepts!

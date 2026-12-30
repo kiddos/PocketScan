@@ -55,12 +55,13 @@ BenchmarkReconstructionPipeline::ProcessMockFrameWithDisparity(
         out.align_result.num_correspondences, std::memory_order_relaxed);
 
     if (integrate) {
-        pose_graph_optimizer_.AddMetricKeyframe(
+        const size_t idx = pose_graph_.AddMetricKeyframe(
             out.metric_keyframe,
             pkt.world_pts,
             out.align_result.scale,
             out.align_result.shift,
             out.align_result.arcore_correspondences);
+        loop_icp_refiner_.ProcessNewKeyframe(pose_graph_, idx);
         tsdf_manager_.IntegrateKeyframe(out.metric_keyframe);
     }
 
@@ -78,20 +79,21 @@ BenchmarkReconstructionPipeline::ProcessMockFrameWithDisparity(
         const int integrated_count = tsdf_manager_.GetIntegratedKeyframeCount();
         keyframe_count_.store(integrated_count, std::memory_order_relaxed);
 
-        const BaConfig ba_cfg = pose_graph_optimizer_.GetBaConfig();
+        const BaConfig ba_cfg = bundle_adjuster_.GetBaConfig();
         if (ba_cfg.enabled &&
             ba_cfg.sliding_window_interval > 0 &&
             integrated_count >= ba_cfg.sliding_window_interval &&
             (integrated_count % ba_cfg.sliding_window_interval == 0)) {
             const PoseGraphOptimizationResult sw_opt =
-                pose_graph_optimizer_.OptimizeSlidingWindow(
+                bundle_adjuster_.OptimizeSlidingWindow(
+                    pose_graph_,
                     static_cast<size_t>(std::max(4, ba_cfg.sliding_window_size)),
                     /*max_iterations=*/8);
             if (sw_opt.converged) {
                 Eigen::Matrix4f latest_T_wc = Eigen::Matrix4f::Identity();
                 float latest_a = 1.0f;
                 float latest_b = 0.0f;
-                if (pose_graph_optimizer_.GetLatestNodeState(latest_T_wc, latest_a, latest_b)) {
+                if (pose_graph_.GetLatestNodeState(latest_T_wc, latest_a, latest_b)) {
                     metric_aligner_.UpdateReferenceKeyframePose(latest_T_wc, latest_a, latest_b);
                 }
             }
@@ -140,14 +142,14 @@ BenchmarkReconstructionPipeline::RunGlobalOptimizationAndReintegrate(bool respec
     res.cached_keyframes = integrated_keyframes_.size();
     res.uncached_keyframes = uncached_integrated_keyframes_;
 
-    const BaConfig ba_cfg = pose_graph_optimizer_.GetBaConfig();
-    if (!ba_cfg.enabled || !ba_cfg.enable_global_ba || pose_graph_optimizer_.GetNodeCount() < 2) {
+    const BaConfig ba_cfg = bundle_adjuster_.GetBaConfig();
+    if (!ba_cfg.enabled || !ba_cfg.enable_global_ba || pose_graph_.GetNodeCount() < 2) {
         return res;
     }
 
     res.ran = true;
     const PoseGraphOptimizationResult opt =
-        pose_graph_optimizer_.OptimizePoseGraph(ba_cfg.global_iterations);
+        bundle_adjuster_.OptimizePoseGraph(pose_graph_, ba_cfg.global_iterations);
     res.converged = opt.converged;
     res.num_loop_closures = opt.num_loop_closures;
     res.max_pose_correction_m = opt.max_pose_correction_m;
@@ -159,7 +161,7 @@ BenchmarkReconstructionPipeline::RunGlobalOptimizationAndReintegrate(bool respec
     if (cache_ok && !integrated_keyframes_.empty() &&
         (ba_needs_reint || (export_mv_config_.enabled && integrated_keyframes_.size() >= 3))) {
         if (ba_needs_reint) {
-            pose_graph_optimizer_.ApplyOptimizedPosesToKeyframes(integrated_keyframes_);
+            pose_graph_.ApplyOptimizedPosesToKeyframes(integrated_keyframes_);
         }
         std::vector<MetricKeyframe> refined_kfs;
         const std::vector<MetricKeyframe>* kfs_to_integrate = &integrated_keyframes_;

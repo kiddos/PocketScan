@@ -469,7 +469,7 @@ TEST(ReconstructionPipelineJniTest, ResetVolumeClearsQueuesStateAndTelemetryCoun
     ASSERT_TRUE(pipeline.FlushInFlightQueues(10000));
     EXPECT_EQ(pipeline.GetKeyframeCount(), 2);
     EXPECT_GT(pipeline.GetTsdfVolumeManager().GetAllocatedBlockCount(), 0u);
-    EXPECT_EQ(pipeline.GetPoseGraphOptimizer().GetNodeCount(), 2u);
+    EXPECT_EQ(pipeline.GetPoseGraph().GetNodeCount(), 2u);
 
     pipeline.ResetVolume();
 
@@ -479,7 +479,7 @@ TEST(ReconstructionPipelineJniTest, ResetVolumeClearsQueuesStateAndTelemetryCoun
     EXPECT_FLOAT_EQ(reset_progress.last_scale_factor, 1.0f);
     EXPECT_EQ(reset_progress.matched_sparse_points, 0);
     EXPECT_EQ(pipeline.GetTsdfVolumeManager().GetAllocatedBlockCount(), 0u);
-    EXPECT_EQ(pipeline.GetPoseGraphOptimizer().GetNodeCount(), 0u);
+    EXPECT_EQ(pipeline.GetPoseGraph().GetNodeCount(), 0u);
     EXPECT_EQ(pipeline.GetArCoreTracker().GetAcceptedKeyframeCount(), 0u);
 
     pipeline.Shutdown();
@@ -986,10 +986,10 @@ TEST(ReconstructionPipelineJniTest, DroppedDepthToTsdfItemsDoNotCreateOrphanPose
     EXPECT_GT(pipeline.GetDepthToTsdfQueue().DroppedCount(), 0u);
     ASSERT_TRUE(pipeline.FlushInFlightQueues(5000));
     EXPECT_EQ(
-        pipeline.GetPoseGraphOptimizer().GetNodeCount(),
+        pipeline.GetPoseGraph().GetNodeCount(),
         static_cast<size_t>(pipeline.GetKeyframeCount()));
     EXPECT_EQ(
-        pipeline.GetPoseGraphOptimizer().GetNodeCount(),
+        pipeline.GetPoseGraph().GetNodeCount(),
         ReconstructionPipeline::kDepthToTsdfQueueCapacity);
 }
 

@@ -13,7 +13,9 @@
 #include "depth_estimator.h"
 #include "image_preprocess_neon.h"
 #include "metric_depth_aligner.h"
-#include "pose_graph_optimizer.h"
+#include "g2o_bundle_adjuster.h"
+#include "loop_closure_icp_refiner.h"
+#include "pose_graph.h"
 #include "projective_icp.h"
 #include "reconstruction_pipeline.h"
 #include "test_helpers.h"
@@ -238,16 +240,19 @@ TEST(ReconstructionQualityTest, ProjectiveIcpAndLoopClosureReintegrationImproveG
         drifted_kfs[i].T_wc = drifted_poses[i];
     }
 
-    // 1. Register into PoseGraphOptimizer and verify ICP loop closure & pose correction
-    PoseGraphOptimizer pgo;
-    pgo.SetMinLoopSeparation(8);
-    pgo.SetMaxLoopTranslationM(0.25f);
+    // 1. Register into PoseGraph and verify ICP loop closure & pose correction
+    PoseGraph pgo;
+    LoopClosureIcpRefiner loop_refiner;
+    G2oBundleAdjuster bundle_adjuster;
+    loop_refiner.SetMinLoopSeparation(8);
+    loop_refiner.SetMaxLoopTranslationM(0.25f);
     for (int i = 0; i < kNumViews; ++i) {
-        pgo.AddMetricKeyframe(drifted_kfs[i]);
+        const size_t idx = pgo.AddMetricKeyframe(drifted_kfs[i]);
+        loop_refiner.ProcessNewKeyframe(pgo, idx);
     }
     EXPECT_TRUE(pgo.HasLoopClosure());
 
-    const PoseGraphOptimizationResult opt = pgo.OptimizePoseGraph(20);
+    const PoseGraphOptimizationResult opt = bundle_adjuster.OptimizePoseGraph(pgo, 20);
     EXPECT_TRUE(opt.converged);
     EXPECT_GT(opt.max_pose_correction_m, 0.01f);
 

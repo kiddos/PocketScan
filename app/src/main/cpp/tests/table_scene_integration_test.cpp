@@ -14,7 +14,10 @@
 #include "lock_free_ring_buffer.h"
 #include "mesh_reconstruction.h"
 #include "metric_depth_aligner.h"
-#include "pose_graph_optimizer.h"
+#include "g2o_bundle_adjuster.h"
+#include "loop_closure_icp_refiner.h"
+#include "pose_graph.h"
+#include "sift_anchor_estimator.h"
 #include "projective_icp.h"
 #include "test_helpers.h"
 #include "tsdf_volume_manager.h"
@@ -117,7 +120,9 @@ TEST(TableSceneIntegrationTest, FullLoopRealTrajectoryBaLoopClosureAndTsdfAccura
 
     BenchmarkArCoreTracker tracker;
     LockFreeRingBuffer<KeyframePacket, 4> capture_queue;
-    PoseGraphOptimizer pose_graph;
+    PoseGraph pose_graph;
+    LoopClosureIcpRefiner loop_refiner;
+    G2oBundleAdjuster bundle_adjuster;
     TsdfVolumeManager tsdf(/*voxel_length=*/0.005f, /*sdf_trunc=*/0.020f);
     tsdf.SetRoiBoundingBox(roi_box);
     tsdf.SetMultiViewConsistencyEnabled(true);
@@ -200,10 +205,11 @@ TEST(TableSceneIntegrationTest, FullLoopRealTrajectoryBaLoopClosureAndTsdfAccura
             mkf.T_wc = mkf.T_wc * T_drift;
         }
 
-        pose_graph.AddMetricKeyframe(
+        const size_t idx = pose_graph.AddMetricKeyframe(
             mkf, pkt.world_pts, align_res.scale, align_res.shift, pkt.world_pts.size());
+        loop_refiner.ProcessNewKeyframe(pose_graph, idx);
         if (pose_graph.GetNodeCount() >= 5 && (pose_graph.GetNodeCount() % 5 == 0)) {
-            pose_graph.OptimizeSlidingWindow(8, 8);
+            bundle_adjuster.OptimizeSlidingWindow(pose_graph, 8, 8);
         }
         tsdf.IntegrateKeyframe(mkf);
         aligned_keyframes.push_back(std::move(mkf));
@@ -215,7 +221,7 @@ TEST(TableSceneIntegrationTest, FullLoopRealTrajectoryBaLoopClosureAndTsdfAccura
     const float median_mae = frame_maes[frame_maes.size() / 2];
     EXPECT_LT(median_mae, 0.12f) << "Median aligned depth MAE against sparse_points too high";
 
-    const PoseGraphOptimizationResult pg_res = pose_graph.OptimizePoseGraph(15);
+    const PoseGraphOptimizationResult pg_res = bundle_adjuster.OptimizePoseGraph(pose_graph, 15);
     EXPECT_TRUE(pg_res.converged);
     EXPECT_GE(pose_graph.GetLoopClosureCount(), 1u);
 
@@ -360,7 +366,8 @@ TEST(TableSceneIntegrationTest, ZeroArCoreSiftBootstrappingAndTrackingOnRealRgbF
     }
 
     MetricDepthAligner aligner;
-    PoseGraphOptimizer pose_graph;
+    PoseGraph pose_graph;
+    SiftAnchorEstimator sift_estimator;
     TsdfVolumeManager tsdf(/*voxel_length=*/0.005f, /*sdf_trunc=*/0.020f);
     tsdf.SetRoiBoundingBox(roi_box);
 
@@ -398,7 +405,8 @@ TEST(TableSceneIntegrationTest, ZeroArCoreSiftBootstrappingAndTrackingOnRealRgbF
         // Empty world_pts to exercise zero-ARCore SIFT bootstrapping & triangulation.
         pkt.world_pts.clear();
 
-        SiftAlignmentAnchors sift_anchors = pose_graph.EstimateSiftMetricAnchors(
+        SiftAlignmentAnchors sift_anchors = sift_estimator.EstimateSiftMetricAnchors(
+            pose_graph,
             resized_rgb.data(),
             target_w,
             target_h,
@@ -424,7 +432,7 @@ TEST(TableSceneIntegrationTest, ZeroArCoreSiftBootstrappingAndTrackingOnRealRgbF
 
         if (!align_res.valid) {
             if (sift_anchors.extracted_2d_keypoints.size() >= 8) {
-                pose_graph.AddBootstrapSiftFrame(
+                sift_estimator.AddBootstrapSiftFrame(
                     pkt.frame_id,
                     pkt.T_wc,
                     scaled_K,

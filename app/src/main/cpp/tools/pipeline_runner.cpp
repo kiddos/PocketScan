@@ -29,7 +29,9 @@
 #include "lock_free_ring_buffer.h"
 #include "metric_depth_aligner.h"
 #include "pocketscan_log.h"
-#include "pose_graph_optimizer.h"
+#include "g2o_bundle_adjuster.h"
+#include "loop_closure_icp_refiner.h"
+#include "pose_graph.h"
 #include "projective_icp.h"
 #include "reconstruction_pipeline.h"
 #include "tsdf_volume_manager.h"
@@ -720,12 +722,14 @@ int main(int argc, char** argv) {
     }
     aligner.SetConfig(align_cfg);
 
-    auto& pose_graph = pipeline.GetPoseGraphOptimizer();
-    BaConfig ba_cfg = pose_graph.GetBaConfig();
+    auto& pose_graph = pipeline.GetPoseGraph();
+    auto& loop_refiner = pipeline.GetLoopClosureIcpRefiner();
+    auto& bundle_adjuster = pipeline.GetBundleAdjuster();
+    BaConfig ba_cfg = bundle_adjuster.GetBaConfig();
     ba_cfg.enabled = (ba_enabled != 0);
     ba_cfg.use_covisibility_local_ba = (covis_local_ba != 0);
     ba_cfg.allow_unverified_surface_pose_drift = (ba_surface_pose_drift != 0);
-    pose_graph.SetBaConfig(ba_cfg);
+    bundle_adjuster.SetBaConfig(ba_cfg);
 
     ExportMultiViewRefinementConfig mv_cfg = pipeline.GetExportMultiViewRefinementConfig();
     mv_cfg.enabled = (mv_refine != 0);
@@ -734,7 +738,7 @@ int main(int argc, char** argv) {
     mv_cfg.fsv_rel_tol = mv_fsv_tol;
     mv_cfg.enable_consensus_fusion = (mv_fuse != 0);
     pipeline.SetExportMultiViewRefinementConfig(mv_cfg);
-    SequentialIcpConfig seq_icp_cfg = pose_graph.GetSequentialIcpConfig();
+    SequentialIcpConfig seq_icp_cfg = loop_refiner.GetSequentialIcpConfig();
     seq_icp_cfg.enabled = (icp_enabled != 0);
     seq_icp_cfg.enable_loop_icp = (icp_enabled != 0);
     seq_icp_cfg.enable_depth_term = (icp_depth_term != 0);
@@ -751,7 +755,7 @@ int main(int argc, char** argv) {
         seq_icp_cfg.prior_translation_reg = icp_prior_reg_override;
         seq_icp_cfg.prior_rotation_reg = icp_prior_reg_override;
     }
-    pose_graph.SetSequentialIcpConfig(seq_icp_cfg);
+    loop_refiner.SetSequentialIcpConfig(seq_icp_cfg);
 
     // Optional synthetic cumulative VIO random-walk drift injection on accepted keyframes
     // (keeps keyframe 0 anchored at GT and transforms each frame's sparse points into its
@@ -856,9 +860,11 @@ int main(int argc, char** argv) {
     aligner.SetMaxDepthRangeM(max_valid_depth, max_valid_depth + 0.60f);
     tsdf.SetMaxIntegrationDepthM(max_valid_depth);
     if (max_valid_depth > 2.50f || roi_diag > 2.60f) {
-        pose_graph.SetMaxLoopTranslationM(
+        const float max_loop_trans =
             std::clamp(std::max(roi_diag * 0.18f, max_valid_depth * 0.20f),
-                       PoseGraphOptimizer::kDefaultMaxLoopTranslationM, 0.90f));
+                       LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM, 0.90f);
+        loop_refiner.SetMaxLoopTranslationM(max_loop_trans);
+        bundle_adjuster.SetMaxLoopTranslationM(max_loop_trans);
     }
 
     std::ofstream csv(fs::path(out_dir) / "keyframe_metrics.csv");
@@ -965,7 +971,7 @@ int main(int argc, char** argv) {
             clouds.push_back(BuildOrganizedSurfaceCloud(kf));
         }
 
-        const SequentialIcpConfig seq_cfg = pose_graph.GetSequentialIcpConfig();
+        const SequentialIcpConfig seq_cfg = loop_refiner.GetSequentialIcpConfig();
         // Build lightweight PoseGraphNodes directly from cached keyframes + clouds for
         // covisibility computation (since mode=="eval_icp" skips TSDF/pose-graph integration).
         std::vector<PoseGraphNode> eval_nodes;
@@ -1020,18 +1026,18 @@ int main(int argc, char** argv) {
         };
         std::vector<EvalPair> seq_pairs;
         for (size_t k = 1; k < cached_kfs.size(); ++k) {
-            const float covis = PoseGraphOptimizer::ComputeCovisibilityRatio(eval_nodes[k - 1], eval_nodes[k]);
+            const float covis = PoseGraph::ComputeCovisibilityRatio(eval_nodes[k - 1], eval_nodes[k]);
             seq_pairs.push_back({"seq", k - 1, k, covis});
         }
 
-        // Build loop-closure pairs using PoseGraphOptimizer's candidate selection criteria
+        // Build loop-closure pairs using LoopClosureIcpRefiner's candidate selection criteria
         std::vector<EvalPair> loop_pairs;
         const float loop_max_trans = (max_valid_depth > 2.50f || roi_diag > 2.60f)
             ? std::clamp(std::max(roi_diag * 0.18f, max_valid_depth * 0.20f),
-                         PoseGraphOptimizer::kDefaultMaxLoopTranslationM, 0.90f)
-            : PoseGraphOptimizer::kDefaultMaxLoopTranslationM;
-        const float loop_max_ang_rad = PoseGraphOptimizer::kDefaultMaxLoopAngleDeg * kPiF / 180.0f;
-        const size_t min_sep = PoseGraphOptimizer::kDefaultMinLoopSeparation;
+                         LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM, 0.90f)
+            : LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM;
+        const float loop_max_ang_rad = LoopClosureIcpRefiner::kDefaultMaxLoopAngleDeg * kPiF / 180.0f;
+        const size_t min_sep = LoopClosureIcpRefiner::kDefaultMinLoopSeparation;
         for (size_t k = min_sep; k < cached_kfs.size(); ++k) {
             const Eigen::Vector3f t_curr = cached_kfs[k].T_wc.block<3, 1>(0, 3);
             const Eigen::Matrix3f R_curr = cached_kfs[k].T_wc.block<3, 3>(0, 0);
@@ -1045,9 +1051,9 @@ int main(int argc, char** argv) {
                 const float tr = std::clamp((R_rel.trace() - 1.0f) * 0.5f, -1.0f, 1.0f);
                 if (std::acos(tr) > loop_max_ang_rad) continue;
                 const float covis = 0.5f * (
-                    PoseGraphOptimizer::ComputeCovisibilityRatio(eval_nodes[j], eval_nodes[k]) +
-                    PoseGraphOptimizer::ComputeCovisibilityRatio(eval_nodes[k], eval_nodes[j]));
-                if (covis >= PoseGraphOptimizer::kDefaultMinCovisibilityRatio &&
+                    PoseGraph::ComputeCovisibilityRatio(eval_nodes[j], eval_nodes[k]) +
+                    PoseGraph::ComputeCovisibilityRatio(eval_nodes[k], eval_nodes[j]));
+                if (covis >= LoopClosureIcpRefiner::kDefaultMinCovisibilityRatio &&
                     (covis > best_covis || (std::abs(covis - best_covis) < 0.05f && dist < best_dist))) {
                     best_covis = covis;
                     best_dist = dist;
@@ -1069,8 +1075,8 @@ int main(int argc, char** argv) {
                                         cached_kfs[j].T_wc.block<3, 1>(0, 3)).norm();
                     if (dist > std::max(0.45f, loop_max_trans)) continue;
                     const float covis = 0.5f * (
-                        PoseGraphOptimizer::ComputeCovisibilityRatio(eval_nodes[j], eval_nodes[k]) +
-                        PoseGraphOptimizer::ComputeCovisibilityRatio(eval_nodes[k], eval_nodes[j]));
+                        PoseGraph::ComputeCovisibilityRatio(eval_nodes[j], eval_nodes[k]) +
+                        PoseGraph::ComputeCovisibilityRatio(eval_nodes[k], eval_nodes[j]));
                     if (covis >= 0.30f && covis > best_covis) {
                         best_covis = covis;
                         best_j = j;
@@ -1381,7 +1387,7 @@ int main(int argc, char** argv) {
 
     // Export structured ICP edge log (every SeqICP & LoopICP evaluation during the scan)
     {
-        const auto icp_logs = pose_graph.GetIcpEdgeLogs();
+        const auto icp_logs = loop_refiner.GetIcpEdgeLogs();
         std::ofstream edge_csv(fs::path(out_dir) / "icp_edges_log.csv");
         edge_csv << "edge_type,src_idx,dst_idx,covis,accepted,converged,reason,"
                  << "inliers,sift_raw,sift_inliers,dofs,depth_dofs,sift_dofs,"

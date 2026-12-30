@@ -50,8 +50,9 @@ public:
 
     /**
      * Synchronously aligns a captured `KeyframePacket` against a precomputed
-     * disparity map, and optionally inserts it into `PoseGraphOptimizer`,
-     * integrates it into `TsdfVolumeManager`, and runs sliding-window BA.
+     * disparity map, and optionally inserts it into `PoseGraph`, runs
+     * `LoopClosureIcpRefiner`, integrates it into `TsdfVolumeManager`, and runs
+     * sliding-window BA via `G2oBundleAdjuster`.
      */
     OfflineKeyframeResult ProcessMockFrameWithDisparity(
         const KeyframePacket& pkt,
