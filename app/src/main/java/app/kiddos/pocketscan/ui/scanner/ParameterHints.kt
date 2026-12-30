@@ -162,9 +162,9 @@ object ParameterHints {
 
     val seqIcpSiftWeight = ParameterHint(
         title = "SIFT Reprojection Weight",
-        defaultAndRange = "Default: 3.0x • Range: Off (0.0x) – 6.0x (0.5x step)",
+        defaultAndRange = "Default: 6.0x • Range: Off (0.0x) – 10.0x (0.5x step)",
         significance = "Weight of the hybrid 2D RootSIFT reprojection residual added to depth ICP. Constrains lateral and yaw DOFs where pure depth geometry is ambiguous (e.g., flat walls or tables).",
-        howToChange = "Drag the slider. Set to 0 (Off) for geometry-only ICP; keep around 2.0x–4.0x on textured scenes with flat surfaces."
+        howToChange = "Drag the slider. Set to 0 (Off) for geometry-only ICP; keep around 5.0x–7.0x on textured scenes with flat surfaces."
     )
 
     val seqIcpMaxDist = ParameterHint(

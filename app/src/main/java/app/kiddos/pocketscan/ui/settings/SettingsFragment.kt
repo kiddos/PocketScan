@@ -460,8 +460,8 @@ class SettingsFragment : Fragment() {
 
         addSlider(
             label = "SIFT Reprojection Weight",
-            maxProgress = 12,
-            initialProgress = (icp.siftReprojWeight * 2f).roundToInt().coerceIn(0, 12),
+            maxProgress = 20,
+            initialProgress = (icp.siftReprojWeight * 2f).roundToInt().coerceIn(0, 20),
             valueColor = "#60A5FA",
             hint = ParameterHints.seqIcpSiftWeight,
             formatValue = { p -> if (p <= 0) "Off" else String.format(Locale.US, "%.1fx", p * 0.5f) }

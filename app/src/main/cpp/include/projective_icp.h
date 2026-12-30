@@ -20,6 +20,7 @@ struct OrganizedSurfaceCloud {
 
 struct IcpConfig {
     // Cloud and correspondence gates
+    bool enable_depth_term = true;
     int min_cloud_points = 60;
     int min_iter_inliers = 35;
     int min_final_inliers = 40;
@@ -56,10 +57,13 @@ struct IcpConfig {
 
     // Hybrid VLFeat SIFT 2D reprojection term (complements depth ICP on lateral/yaw DOFs)
     bool enable_sift_visual_term = true;
-    double sift_reproj_weight = 3.0;
+    double sift_reproj_weight = 6.0;
     double sift_huber_px = 3.0;
     double sift_coarse_gate_px = 30.0;
     double sift_fine_gate_px = 10.0;
+    double max_final_sift_rmse_px = 6.0;
+    double min_sift_inlier_retention = 0.70;
+    double max_sift_coarse_rmse_ratio = 1.05;
     float sift_lowe_ratio = 0.75f;
     int sift_min_matches = 8;
 
@@ -85,12 +89,15 @@ struct IcpConfig {
 
 struct SequentialIcpConfig {
     bool enabled = true;
+    bool enable_loop_icp = true;
+    bool enable_depth_term = true;
+    bool enable_sift_verified_acceptance = true;
     bool use_plane_to_plane_gicp = true;
     bool enable_relative_depth_scale = true;
     bool enable_sift_ransac = false;
     bool enable_loop_sift_ransac = true;
     bool use_ac_ransac = true;
-    float sift_reproj_weight = 3.0f;
+    float sift_reproj_weight = 6.0f;
     int min_cloud_points = 60;
     float min_covisibility = 0.25f;
     float max_correspondence_dist_m = 0.05f;
@@ -98,11 +105,20 @@ struct SequentialIcpConfig {
     float prior_rotation_reg = 0.05f;
     int max_iterations = 6;
     int min_inliers = 100;
+    int min_sift_seq_inliers = 12;
+    int sift_verified_min_depth_inliers = 60;
     int min_well_constrained_dofs = 3;
     float max_rmse_m = 0.005f;
+    float max_sift_rmse_px = 3.0f;
+    float min_sift_rmse_drop_px = 1.0f;
     float max_same_gate_rmse_ratio = 0.70f;
+    float sift_verified_max_depth_ratio = 1.02f;
     float max_delta_translation_m = 0.020f;
     float max_delta_rotation_deg = 2.5f;
+    int loop_min_sift_inliers = 12;
+    float loop_max_sift_rmse_px = 4.0f;
+    float loop_sift_max_delta_translation_m = 0.15f;
+    float loop_sift_max_delta_rotation_deg = 12.0f;
     float edge_weight = 1.5f;
 };
 
@@ -110,14 +126,38 @@ struct IcpRefinementResult {
     bool converged = false;
     Eigen::Matrix4f T_ij = Eigen::Matrix4f::Identity();
     int inlier_count = 0;
+    int sift_raw_matches = 0;
     int sift_inlier_count = 0;
     int well_constrained_dofs = 0;
+    int depth_well_constrained_dofs = 0;
+    int sift_well_constrained_dofs = 0;
     float initial_rmse_m = 0.0f;
     float rmse_m = 0.0f;
+    float initial_sift_reproj_rmse_px = 0.0f;
     float sift_reproj_rmse_px = 0.0f;
     float same_gate_rmse_ratio = 1.0f;
+    float sift_same_gate_rmse_ratio = 1.0f;
     float delta_translation_m = 0.0f;
     float delta_rotation_deg = 0.0f;
+    float estimated_source_scale = 1.0f;
+    bool has_term_step_comparison = false;
+    float depth_step_t_mm = 0.0f;
+    float depth_step_r_deg = 0.0f;
+    float sift_step_t_mm = 0.0f;
+    float sift_step_r_deg = 0.0f;
+    float depth_sift_step_t_cos = 0.0f;
+    float depth_sift_step_r_cos = 0.0f;
+};
+
+struct IcpPairTermDiagnostics {
+    int depth_inliers = 0;
+    float depth_rmse_mm = 0.0f;
+    float depth_signed_mean_mm = 0.0f;
+    int depth_dofs = 0;
+    int sift_raw_matches = 0;
+    int sift_inliers = 0;
+    float sift_rmse_px = 0.0f;
+    int sift_dofs = 0;
 };
 
 /**
@@ -147,5 +187,15 @@ IcpRefinementResult RefineRelativePoseProjectiveIcp(
     float prior_translation_reg = 0.02f,
     float prior_rotation_reg = 0.02f,
     int max_iterations = 8);
+
+/**
+ * Evaluates dense depth ICP and sparse SIFT reprojection residuals & observability
+ * at a given relative pose T_ij (e.g., ground-truth pose for bias analysis).
+ */
+IcpPairTermDiagnostics EvaluateIcpTermsAtPose(
+    const OrganizedSurfaceCloud& target_i,
+    const OrganizedSurfaceCloud& source_j,
+    const Eigen::Matrix4f& T_ij,
+    const IcpConfig& config);
 
 }  // namespace pocketscan

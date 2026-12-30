@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -298,6 +299,9 @@ int main(int argc, char** argv) {
     float mv_consist_tol = 0.075f;
     float mv_fsv_tol = 0.065f;
     int mv_fuse = 1;
+    int icp_enabled = 1;
+    int icp_depth_term = 1;
+    int icp_sift_verified_gate = 1;
     int icp_gicp = 1;
     int sift_ransac = 0;
     int loop_sift_ransac = 1;
@@ -307,6 +311,9 @@ int main(int argc, char** argv) {
     int icp_rel_scale = 1;
     float icp_scale_reg = 0.01f;
     float icp_sift_weight = -1.0f;
+    float pose_drift_t_mm = 0.0f;
+    float pose_drift_r_deg = 0.0f;
+    int pose_drift_seed = 42;
     float min_trans_delta = ArCoreTracker::kMinTranslationDeltaMeters;
     float min_rot_deg = 10.0f;
 
@@ -369,6 +376,9 @@ int main(int argc, char** argv) {
         else if (arg == "--mv-consist-tol") mv_consist_tol = std::stof(next_val());
         else if (arg == "--mv-fsv-tol") mv_fsv_tol = std::stof(next_val());
         else if (arg == "--mv-fuse") mv_fuse = std::stoi(next_val());
+        else if (arg == "--icp-enabled") icp_enabled = std::stoi(next_val());
+        else if (arg == "--icp-depth-term") icp_depth_term = std::stoi(next_val());
+        else if (arg == "--icp-sift-verified-gate") icp_sift_verified_gate = std::stoi(next_val());
         else if (arg == "--icp-gicp") icp_gicp = std::stoi(next_val());
         else if (arg == "--sift-ransac") sift_ransac = std::stoi(next_val());
         else if (arg == "--loop-sift-ransac") loop_sift_ransac = std::stoi(next_val());
@@ -378,6 +388,9 @@ int main(int argc, char** argv) {
         else if (arg == "--icp-rel-scale") icp_rel_scale = std::stoi(next_val());
         else if (arg == "--icp-scale-reg") icp_scale_reg = std::stof(next_val());
         else if (arg == "--icp-sift-weight") icp_sift_weight = std::stof(next_val());
+        else if (arg == "--pose-drift-t-mm") pose_drift_t_mm = std::stof(next_val());
+        else if (arg == "--pose-drift-r-deg") pose_drift_r_deg = std::stof(next_val());
+        else if (arg == "--pose-drift-seed") pose_drift_seed = std::stoi(next_val());
         else if (arg == "--min-trans-delta") min_trans_delta = std::stof(next_val());
         else if (arg == "--min-rot-deg") min_rot_deg = std::stof(next_val());
         else if (arg == "--roi" && i + 6 < argc) {
@@ -722,6 +735,10 @@ int main(int argc, char** argv) {
     mv_cfg.enable_consensus_fusion = (mv_fuse != 0);
     pipeline.SetExportMultiViewRefinementConfig(mv_cfg);
     SequentialIcpConfig seq_icp_cfg = pose_graph.GetSequentialIcpConfig();
+    seq_icp_cfg.enabled = (icp_enabled != 0);
+    seq_icp_cfg.enable_loop_icp = (icp_enabled != 0);
+    seq_icp_cfg.enable_depth_term = (icp_depth_term != 0);
+    seq_icp_cfg.enable_sift_verified_acceptance = (icp_sift_verified_gate != 0);
     seq_icp_cfg.use_plane_to_plane_gicp = (icp_gicp != 0);
     seq_icp_cfg.enable_relative_depth_scale = (icp_rel_scale != 0);
     seq_icp_cfg.enable_sift_ransac = (sift_ransac != 0);
@@ -735,6 +752,56 @@ int main(int argc, char** argv) {
         seq_icp_cfg.prior_rotation_reg = icp_prior_reg_override;
     }
     pose_graph.SetSequentialIcpConfig(seq_icp_cfg);
+
+    // Optional synthetic cumulative VIO random-walk drift injection on accepted keyframes
+    // (keeps keyframe 0 anchored at GT and transforms each frame's sparse points into its
+    // drifted VIO frame so local depth alignment stays physically consistent while trajectory drifts).
+    std::vector<Eigen::Matrix4f> initial_input_poses_cv;
+    initial_input_poses_cv.reserve(accepted_packets.size());
+    if ((pose_drift_t_mm > 0.0f || pose_drift_r_deg > 0.0f) && mode != "eval_icp") {
+        std::mt19937 drift_rng(static_cast<uint32_t>(pose_drift_seed));
+        std::normal_distribution<float> n01(0.0f, 1.0f);
+        const float sigma_t_axis = (pose_drift_t_mm * 0.001f) / std::sqrt(3.0f);
+        const float sigma_r_axis = (pose_drift_r_deg * kPiF / 180.0f) / std::sqrt(3.0f);
+
+        Eigen::Matrix4f T_vio_prev = accepted_packets[0].T_wc;
+        initial_input_poses_cv.push_back(T_vio_prev);
+        for (size_t k = 1; k < accepted_packets.size(); ++k) {
+            const Eigen::Matrix4f T_gt_rel =
+                accepted_meta[k - 1].T_wc_cv.inverse() * accepted_meta[k].T_wc_cv;
+            Eigen::Vector3f dt(n01(drift_rng) * sigma_t_axis,
+                               n01(drift_rng) * sigma_t_axis,
+                               n01(drift_rng) * sigma_t_axis);
+            Eigen::Vector3f dr(n01(drift_rng) * sigma_r_axis,
+                               n01(drift_rng) * sigma_r_axis,
+                               n01(drift_rng) * sigma_r_axis);
+            Eigen::Matrix4f dP = Eigen::Matrix4f::Identity();
+            const float ang = dr.norm();
+            if (ang > 1e-6f) {
+                dP.block<3, 3>(0, 0) = Eigen::AngleAxisf(ang, dr / ang).toRotationMatrix();
+            }
+            dP.block<3, 1>(0, 3) = dt;
+
+            const Eigen::Matrix4f T_vio_k = T_vio_prev * (dP * T_gt_rel);
+            const Eigen::Matrix4f T_world_drift = T_vio_k * accepted_meta[k].T_wc_cv.inverse();
+            const Eigen::Matrix3f R_wd = T_world_drift.block<3, 3>(0, 0);
+            const Eigen::Vector3f t_wd = T_world_drift.block<3, 1>(0, 3);
+
+            accepted_packets[k].T_wc = T_vio_k;
+            for (auto& pt : accepted_packets[k].world_pts) {
+                const Eigen::Vector3f p_drifted = R_wd * pt.head<3>() + t_wd;
+                pt.head<3>() = p_drifted;
+            }
+            T_vio_prev = T_vio_k;
+            initial_input_poses_cv.push_back(T_vio_k);
+        }
+        std::cout << "Injected synthetic VIO drift: step_t=" << pose_drift_t_mm
+                  << "mm step_r=" << pose_drift_r_deg << "deg seed=" << pose_drift_seed << "\n";
+    } else {
+        for (const auto& pkt : accepted_packets) {
+            initial_input_poses_cv.push_back(pkt.T_wc);
+        }
+    }
 
     auto& tsdf = pipeline.GetTsdfVolumeManager();
     tsdf.ConfigureVolume(voxel_size, sdf_trunc, 16, 4);
@@ -899,6 +966,30 @@ int main(int argc, char** argv) {
         }
 
         const SequentialIcpConfig seq_cfg = pose_graph.GetSequentialIcpConfig();
+        // Build lightweight PoseGraphNodes directly from cached keyframes + clouds for
+        // covisibility computation (since mode=="eval_icp" skips TSDF/pose-graph integration).
+        std::vector<PoseGraphNode> eval_nodes;
+        eval_nodes.reserve(cached_kfs.size());
+        for (size_t k = 0; k < cached_kfs.size(); ++k) {
+            PoseGraphNode nd;
+            nd.frame_id = cached_kfs[k].frame_id;
+            nd.T_wc = cached_kfs[k].T_wc;
+            nd.intrinsics = cached_kfs[k].depth_intrinsics;
+            const Eigen::Matrix3f R_wc = nd.T_wc.block<3, 3>(0, 0);
+            const Eigen::Vector3f t_wc = nd.T_wc.block<3, 1>(0, 3);
+            const auto& cl = clouds[k];
+            const int stride = std::max(1, std::min(cl.intrinsics.width, cl.intrinsics.height) / 12);
+            for (int v = 0; v < cl.intrinsics.height; v += stride) {
+                for (int u = 0; u < cl.intrinsics.width; u += stride) {
+                    const Eigen::Vector3f& p_c = cl.points_c[static_cast<size_t>(v * cl.intrinsics.width + u)];
+                    if (p_c.z() > 0.08f) {
+                        nd.world_landmarks.push_back(R_wc * p_c + t_wc);
+                    }
+                }
+            }
+            eval_nodes.push_back(std::move(nd));
+        }
+
         auto pose_err = [](const Eigen::Matrix4f& T_est, const Eigen::Matrix4f& T_gt,
                            float& out_dt_mm, float& out_dr_deg) {
             const Eigen::Matrix4f E = T_est * T_gt.inverse();
@@ -921,51 +1012,214 @@ int main(int argc, char** argv) {
             return P;
         };
 
+        struct EvalPair {
+            std::string pair_type;  // "seq" or "loop"
+            size_t src_idx = 0;
+            size_t dst_idx = 0;
+            float covis = 0.0f;
+        };
+        std::vector<EvalPair> seq_pairs;
+        for (size_t k = 1; k < cached_kfs.size(); ++k) {
+            const float covis = PoseGraphOptimizer::ComputeCovisibilityRatio(eval_nodes[k - 1], eval_nodes[k]);
+            seq_pairs.push_back({"seq", k - 1, k, covis});
+        }
+
+        // Build loop-closure pairs using PoseGraphOptimizer's candidate selection criteria
+        std::vector<EvalPair> loop_pairs;
+        const float loop_max_trans = (max_valid_depth > 2.50f || roi_diag > 2.60f)
+            ? std::clamp(std::max(roi_diag * 0.18f, max_valid_depth * 0.20f),
+                         PoseGraphOptimizer::kDefaultMaxLoopTranslationM, 0.90f)
+            : PoseGraphOptimizer::kDefaultMaxLoopTranslationM;
+        const float loop_max_ang_rad = PoseGraphOptimizer::kDefaultMaxLoopAngleDeg * kPiF / 180.0f;
+        const size_t min_sep = PoseGraphOptimizer::kDefaultMinLoopSeparation;
+        for (size_t k = min_sep; k < cached_kfs.size(); ++k) {
+            const Eigen::Vector3f t_curr = cached_kfs[k].T_wc.block<3, 1>(0, 3);
+            const Eigen::Matrix3f R_curr = cached_kfs[k].T_wc.block<3, 3>(0, 0);
+            size_t best_j = k;
+            float best_covis = 0.0f;
+            float best_dist = loop_max_trans;
+            for (size_t j = 0; j + min_sep <= k; ++j) {
+                const float dist = (t_curr - cached_kfs[j].T_wc.block<3, 1>(0, 3)).norm();
+                if (dist > loop_max_trans) continue;
+                const Eigen::Matrix3f R_rel = cached_kfs[j].T_wc.block<3, 3>(0, 0).transpose() * R_curr;
+                const float tr = std::clamp((R_rel.trace() - 1.0f) * 0.5f, -1.0f, 1.0f);
+                if (std::acos(tr) > loop_max_ang_rad) continue;
+                const float covis = 0.5f * (
+                    PoseGraphOptimizer::ComputeCovisibilityRatio(eval_nodes[j], eval_nodes[k]) +
+                    PoseGraphOptimizer::ComputeCovisibilityRatio(eval_nodes[k], eval_nodes[j]));
+                if (covis >= PoseGraphOptimizer::kDefaultMinCovisibilityRatio &&
+                    (covis > best_covis || (std::abs(covis - best_covis) < 0.05f && dist < best_dist))) {
+                    best_covis = covis;
+                    best_dist = dist;
+                    best_j = j;
+                }
+            }
+            if (best_j < k) {
+                loop_pairs.push_back({"loop", best_j, k, best_covis});
+            }
+        }
+        // Fallback for short scans (e.g. phone with 13 KFs): gather wider-baseline pairs (sep >= 4)
+        if (loop_pairs.size() < 5 && cached_kfs.size() >= 6) {
+            const size_t wide_sep = 4;
+            for (size_t k = wide_sep; k < cached_kfs.size(); ++k) {
+                size_t best_j = k;
+                float best_covis = 0.0f;
+                for (size_t j = 0; j + wide_sep <= k; ++j) {
+                    const float dist = (cached_kfs[k].T_wc.block<3, 1>(0, 3) -
+                                        cached_kfs[j].T_wc.block<3, 1>(0, 3)).norm();
+                    if (dist > std::max(0.45f, loop_max_trans)) continue;
+                    const float covis = 0.5f * (
+                        PoseGraphOptimizer::ComputeCovisibilityRatio(eval_nodes[j], eval_nodes[k]) +
+                        PoseGraphOptimizer::ComputeCovisibilityRatio(eval_nodes[k], eval_nodes[j]));
+                    if (covis >= 0.30f && covis > best_covis) {
+                        best_covis = covis;
+                        best_j = j;
+                    }
+                }
+                if (best_j < k) {
+                    loop_pairs.push_back({"loop_wide", best_j, k, best_covis});
+                }
+            }
+        }
+
+        // Dump GT-pose term residual diagnostics for every sequential and loop pair
+        std::ofstream gt_csv(fs::path(out_dir) / "icp_gt_diag.csv");
+        gt_csv << "pair_type,src_idx,dst_idx,covis,baseline_mm,angle_deg,"
+               << "depth_inliers,depth_rmse_mm,depth_signed_mean_mm,depth_dofs,"
+               << "sift_raw,sift_inliers,sift_rmse_px,sift_dofs\n";
+        auto dump_gt_diag = [&](const std::vector<EvalPair>& pairs, float corr_dist) {
+            IcpConfig gt_cfg;
+            gt_cfg.max_correspondence_dist_m = corr_dist;
+            gt_cfg.use_plane_to_plane_gicp = (icp_gicp != 0);
+            for (const auto& pr : pairs) {
+                const Eigen::Matrix4f T_gt_ij =
+                    cached_kfs[pr.src_idx].T_wc.inverse() * cached_kfs[pr.dst_idx].T_wc;
+                const float base_mm = T_gt_ij.block<3, 1>(0, 3).norm() * 1000.0f;
+                const float tr = std::clamp((T_gt_ij.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f);
+                const float ang_deg = std::acos(tr) * 180.0f / kPiF;
+                const IcpPairTermDiagnostics d =
+                    EvaluateIcpTermsAtPose(clouds[pr.src_idx], clouds[pr.dst_idx], T_gt_ij, gt_cfg);
+                gt_csv << pr.pair_type << "," << pr.src_idx << "," << pr.dst_idx << ","
+                       << std::fixed << std::setprecision(3) << pr.covis << ","
+                       << std::setprecision(2) << base_mm << "," << ang_deg << ","
+                       << d.depth_inliers << "," << d.depth_rmse_mm << ","
+                       << d.depth_signed_mean_mm << "," << d.depth_dofs << ","
+                       << d.sift_raw_matches << "," << d.sift_inliers << ","
+                       << d.sift_rmse_px << "," << d.sift_dofs << "\n";
+            }
+        };
+        dump_gt_diag(seq_pairs, seq_cfg.max_correspondence_dist_m);
+        dump_gt_diag(loop_pairs, std::max(0.10f, loop_max_trans));
+        std::cout << "[ICP_EVAL] seq_pairs=" << seq_pairs.size()
+                  << " loop_pairs=" << loop_pairs.size() << "\n";
+
         struct Regime {
             const char* name;
+            const char* pair_group;   // "seq" or "loop"
+            const char* pert_label;
+            const char* variant;
             float pert_t_m;
             float pert_r_deg;
             float corr_dist_m;
             int max_iters;
             float prior_reg;
+            bool enable_depth;
             bool use_gicp;
             bool enable_sift;
+            double sift_weight;
+            bool enable_ransac;
         };
-        const Regime regimes[] = {
-            {"unperturbed_p2pl_depth", 0.000f, 0.0f, seq_cfg.max_correspondence_dist_m, seq_cfg.max_iterations, seq_cfg.prior_translation_reg, false, false},
-            {"unperturbed_gicp_depth", 0.000f, 0.0f, seq_cfg.max_correspondence_dist_m, seq_cfg.max_iterations, seq_cfg.prior_translation_reg, true, false},
-            {"unperturbed_p2pl_sift",  0.000f, 0.0f, seq_cfg.max_correspondence_dist_m, seq_cfg.max_iterations, seq_cfg.prior_translation_reg, false, true},
-            {"unperturbed_gicp_sift",  0.000f, 0.0f, seq_cfg.max_correspondence_dist_m, seq_cfg.max_iterations, seq_cfg.prior_translation_reg, true, true},
-            {"drift_15mm_p2pl_depth",  0.015f, 1.5f, seq_cfg.max_correspondence_dist_m, seq_cfg.max_iterations, seq_cfg.prior_translation_reg, false, false},
-            {"drift_15mm_gicp_depth",  0.015f, 1.5f, seq_cfg.max_correspondence_dist_m, seq_cfg.max_iterations, seq_cfg.prior_translation_reg, true, false},
-            {"drift_15mm_p2pl_sift",   0.015f, 1.5f, seq_cfg.max_correspondence_dist_m, seq_cfg.max_iterations, seq_cfg.prior_translation_reg, false, true},
-            {"drift_15mm_gicp_sift",   0.015f, 1.5f, seq_cfg.max_correspondence_dist_m, seq_cfg.max_iterations, seq_cfg.prior_translation_reg, true, true},
-            {"drift_35mm_p2pl_depth",  0.035f, 3.5f, 0.12f, 10, 0.015f, false, false},
-            {"drift_35mm_gicp_depth",  0.035f, 3.5f, 0.12f, 10, 0.015f, true, false},
-            {"drift_35mm_p2pl_sift",   0.035f, 3.5f, 0.12f, 10, 0.015f, false, true},
-            {"drift_35mm_gicp_sift",   0.035f, 3.5f, 0.12f, 10, 0.015f, true, true},
+        const float seq_cd = seq_cfg.max_correspondence_dist_m;
+        const int seq_it = seq_cfg.max_iterations;
+        const float seq_pr = seq_cfg.prior_translation_reg;
+        const float loop_cd = std::max(0.12f, loop_max_trans);
+        const std::vector<Regime> regimes = {
+            // Sequential: unperturbed (0mm, 0deg)
+            {"seq_0mm_depth_only",       "seq",  "0mm_0deg",   "depth_only",       0.000f, 0.0f, seq_cd, seq_it, seq_pr, true,  true, false, 0.0,  false},
+            {"seq_0mm_sift_w1",          "seq",  "0mm_0deg",   "sift_only_w1",     0.000f, 0.0f, seq_cd, seq_it, seq_pr, false, true, true,  1.0,  false},
+            {"seq_0mm_sift_w3",          "seq",  "0mm_0deg",   "sift_only_w3",     0.000f, 0.0f, seq_cd, seq_it, seq_pr, false, true, true,  3.0,  false},
+            {"seq_0mm_sift_w10",         "seq",  "0mm_0deg",   "sift_only_w10",    0.000f, 0.0f, seq_cd, seq_it, seq_pr, false, true, true,  10.0, false},
+            {"seq_0mm_sift_ransac",      "seq",  "0mm_0deg",   "sift_only_ransac", 0.000f, 0.0f, seq_cd, seq_it, seq_pr, false, true, true,  3.0,  true},
+            {"seq_0mm_hybrid_w1",        "seq",  "0mm_0deg",   "hybrid_w1",        0.000f, 0.0f, seq_cd, seq_it, seq_pr, true,  true, true,  1.0,  false},
+            {"seq_0mm_hybrid_w3",        "seq",  "0mm_0deg",   "hybrid_w3",        0.000f, 0.0f, seq_cd, seq_it, seq_pr, true,  true, true,  3.0,  false},
+            {"seq_0mm_hybrid_w10",       "seq",  "0mm_0deg",   "hybrid_w10",       0.000f, 0.0f, seq_cd, seq_it, seq_pr, true,  true, true,  10.0, false},
+            // Sequential: moderate drift (15mm, 1.5deg)
+            {"seq_15mm_depth_only",      "seq",  "15mm_1.5deg","depth_only",       0.015f, 1.5f, seq_cd, seq_it, seq_pr, true,  true, false, 0.0,  false},
+            {"seq_15mm_sift_w1",         "seq",  "15mm_1.5deg","sift_only_w1",     0.015f, 1.5f, seq_cd, seq_it, seq_pr, false, true, true,  1.0,  false},
+            {"seq_15mm_sift_w3",         "seq",  "15mm_1.5deg","sift_only_w3",     0.015f, 1.5f, seq_cd, seq_it, seq_pr, false, true, true,  3.0,  false},
+            {"seq_15mm_sift_w10",        "seq",  "15mm_1.5deg","sift_only_w10",    0.015f, 1.5f, seq_cd, seq_it, seq_pr, false, true, true,  10.0, false},
+            {"seq_15mm_sift_ransac",     "seq",  "15mm_1.5deg","sift_only_ransac", 0.015f, 1.5f, seq_cd, seq_it, seq_pr, false, true, true,  3.0,  true},
+            {"seq_15mm_hybrid_w1",       "seq",  "15mm_1.5deg","hybrid_w1",        0.015f, 1.5f, seq_cd, seq_it, seq_pr, true,  true, true,  1.0,  false},
+            {"seq_15mm_hybrid_w3",       "seq",  "15mm_1.5deg","hybrid_w3",        0.015f, 1.5f, seq_cd, seq_it, seq_pr, true,  true, true,  3.0,  false},
+            {"seq_15mm_hybrid_w10",      "seq",  "15mm_1.5deg","hybrid_w10",       0.015f, 1.5f, seq_cd, seq_it, seq_pr, true,  true, true,  10.0, false},
+            // Sequential: larger drift (35mm, 3.5deg)
+            {"seq_35mm_depth_only",      "seq",  "35mm_3.5deg","depth_only",       0.035f, 3.5f, 0.12f,  10,     0.015f, true,  true, false, 0.0,  false},
+            {"seq_35mm_sift_w1",         "seq",  "35mm_3.5deg","sift_only_w1",     0.035f, 3.5f, 0.12f,  10,     0.015f, false, true, true,  1.0,  false},
+            {"seq_35mm_sift_w3",         "seq",  "35mm_3.5deg","sift_only_w3",     0.035f, 3.5f, 0.12f,  10,     0.015f, false, true, true,  3.0,  false},
+            {"seq_35mm_sift_w10",        "seq",  "35mm_3.5deg","sift_only_w10",    0.035f, 3.5f, 0.12f,  10,     0.015f, false, true, true,  10.0, false},
+            {"seq_35mm_sift_ransac",     "seq",  "35mm_3.5deg","sift_only_ransac", 0.035f, 3.5f, 0.12f,  10,     0.015f, false, true, true,  3.0,  true},
+            {"seq_35mm_hybrid_w1",       "seq",  "35mm_3.5deg","hybrid_w1",        0.035f, 3.5f, 0.12f,  10,     0.015f, true,  true, true,  1.0,  false},
+            {"seq_35mm_hybrid_w3",       "seq",  "35mm_3.5deg","hybrid_w3",        0.035f, 3.5f, 0.12f,  10,     0.015f, true,  true, true,  3.0,  false},
+            {"seq_35mm_hybrid_w10",      "seq",  "35mm_3.5deg","hybrid_w10",       0.035f, 3.5f, 0.12f,  10,     0.015f, true,  true, true,  10.0, false},
+            {"seq_35mm_hybrid_w3_ransac","seq",  "35mm_3.5deg","hybrid_w3_ransac", 0.035f, 3.5f, 0.12f,  10,     0.015f, true,  true, true,  3.0,  true},
+            // Loop-closure pairs: unperturbed (0mm, 0deg)
+            {"loop_0mm_depth_only",      "loop", "0mm_0deg",   "depth_only",       0.000f, 0.0f, loop_cd, 10,    0.015f, true,  true, false, 0.0,  false},
+            {"loop_0mm_sift_w1",         "loop", "0mm_0deg",   "sift_only_w1",     0.000f, 0.0f, loop_cd, 10,    0.015f, false, true, true,  1.0,  false},
+            {"loop_0mm_sift_w3",         "loop", "0mm_0deg",   "sift_only_w3",     0.000f, 0.0f, loop_cd, 10,    0.015f, false, true, true,  3.0,  false},
+            {"loop_0mm_sift_w10",        "loop", "0mm_0deg",   "sift_only_w10",    0.000f, 0.0f, loop_cd, 10,    0.015f, false, true, true,  10.0, false},
+            {"loop_0mm_sift_ransac",     "loop", "0mm_0deg",   "sift_only_ransac", 0.000f, 0.0f, loop_cd, 10,    0.015f, false, true, true,  3.0,  true},
+            {"loop_0mm_hybrid_w1",       "loop", "0mm_0deg",   "hybrid_w1",        0.000f, 0.0f, loop_cd, 10,    0.015f, true,  true, true,  1.0,  true},
+            {"loop_0mm_hybrid_w3",       "loop", "0mm_0deg",   "hybrid_w3",        0.000f, 0.0f, loop_cd, 10,    0.015f, true,  true, true,  3.0,  true},
+            {"loop_0mm_hybrid_w10",      "loop", "0mm_0deg",   "hybrid_w10",       0.000f, 0.0f, loop_cd, 10,    0.015f, true,  true, true,  10.0, true},
+            // Loop-closure pairs: moderate drift (35mm, 3.5deg)
+            {"loop_35mm_depth_only",     "loop", "35mm_3.5deg","depth_only",       0.035f, 3.5f, loop_cd, 10,    0.015f, true,  true, false, 0.0,  false},
+            {"loop_35mm_sift_w1",        "loop", "35mm_3.5deg","sift_only_w1",     0.035f, 3.5f, loop_cd, 10,    0.015f, false, true, true,  1.0,  false},
+            {"loop_35mm_sift_w3",        "loop", "35mm_3.5deg","sift_only_w3",     0.035f, 3.5f, loop_cd, 10,    0.015f, false, true, true,  3.0,  false},
+            {"loop_35mm_sift_w10",       "loop", "35mm_3.5deg","sift_only_w10",    0.035f, 3.5f, loop_cd, 10,    0.015f, false, true, true,  10.0, false},
+            {"loop_35mm_sift_ransac",    "loop", "35mm_3.5deg","sift_only_ransac", 0.035f, 3.5f, loop_cd, 10,    0.015f, false, true, true,  3.0,  true},
+            {"loop_35mm_hybrid_w1",      "loop", "35mm_3.5deg","hybrid_w1",        0.035f, 3.5f, loop_cd, 10,    0.015f, true,  true, true,  1.0,  true},
+            {"loop_35mm_hybrid_w3",      "loop", "35mm_3.5deg","hybrid_w3",        0.035f, 3.5f, loop_cd, 10,    0.015f, true,  true, true,  3.0,  true},
+            {"loop_35mm_hybrid_w10",     "loop", "35mm_3.5deg","hybrid_w10",       0.035f, 3.5f, loop_cd, 10,    0.015f, true,  true, true,  10.0, true},
+            // Loop-closure pairs: large drift (80mm, 6.0deg)
+            {"loop_80mm_depth_only",     "loop", "80mm_6.0deg","depth_only",       0.080f, 6.0f, std::max(0.18f, loop_cd), 10, 0.015f, true,  true, false, 0.0,  false},
+            {"loop_80mm_sift_w1",        "loop", "80mm_6.0deg","sift_only_w1",     0.080f, 6.0f, std::max(0.18f, loop_cd), 10, 0.015f, false, true, true,  1.0,  false},
+            {"loop_80mm_sift_w3",        "loop", "80mm_6.0deg","sift_only_w3",     0.080f, 6.0f, std::max(0.18f, loop_cd), 10, 0.015f, false, true, true,  3.0,  false},
+            {"loop_80mm_sift_w10",       "loop", "80mm_6.0deg","sift_only_w10",    0.080f, 6.0f, std::max(0.18f, loop_cd), 10, 0.015f, false, true, true,  10.0, false},
+            {"loop_80mm_sift_ransac",    "loop", "80mm_6.0deg","sift_only_ransac", 0.080f, 6.0f, std::max(0.18f, loop_cd), 10, 0.015f, false, true, true,  3.0,  true},
+            {"loop_80mm_hybrid_w1",      "loop", "80mm_6.0deg","hybrid_w1",        0.080f, 6.0f, std::max(0.18f, loop_cd), 10, 0.015f, true,  true, true,  1.0,  true},
+            {"loop_80mm_hybrid_w3",      "loop", "80mm_6.0deg","hybrid_w3",        0.080f, 6.0f, std::max(0.18f, loop_cd), 10, 0.015f, true,  true, true,  3.0,  true},
+            {"loop_80mm_hybrid_w10",     "loop", "80mm_6.0deg","hybrid_w10",       0.080f, 6.0f, std::max(0.18f, loop_cd), 10, 0.015f, true,  true, true,  10.0, true},
         };
 
         std::ofstream icp_csv(fs::path(out_dir) / "icp_eval.csv");
-        icp_csv << "regime,pair_idx,valid_i,valid_j,converged,seq_accepted,inliers,sift_inliers,dofs,"
-                << "init_rmse_mm,final_rmse_mm,sift_px,same_gate_ratio,err_t_before_mm,err_t_after_mm,"
-                << "err_r_before_deg,err_r_after_deg,delta_t_mm,delta_r_deg\n";
+        icp_csv << "pair_group,pair_type,pert_label,variant,regime,src_idx,dst_idx,valid_i,valid_j,"
+                << "converged,accepted,inliers,sift_raw,sift_inliers,dofs,depth_dofs,sift_dofs,"
+                << "init_rmse_mm,final_rmse_mm,init_sift_px,final_sift_px,same_gate_ratio,sift_same_gate_ratio,"
+                << "err_t_before_mm,err_t_after_mm,err_r_before_deg,err_r_after_deg,"
+                << "delta_t_mm,delta_r_deg,est_scale,has_step_cmp,"
+                << "depth_step_t_mm,depth_step_r_deg,sift_step_t_mm,sift_step_r_deg,step_t_cos,step_r_cos\n";
 
         for (const auto& reg : regimes) {
-            int total_pairs = 0, converged = 0, seq_accepted = 0, improved_t = 0, improved_r = 0;
-            int rej_inliers = 0, rej_dofs = 0, rej_rmse = 0, rej_ratio = 0, rej_delta = 0;
-            std::vector<float> rmses, ratios, dt_before, dt_after, dr_before, dr_after, delta_ts, sift_pxs;
+            const bool is_loop_group = (std::string(reg.pair_group) == "loop");
+            const auto& pairs = is_loop_group ? loop_pairs : seq_pairs;
+            if (pairs.empty()) continue;
+
+            int total_pairs = 0, converged = 0, accepted_cnt = 0, improved_t = 0, improved_r = 0;
+            std::vector<float> rmses, ratios, dt_before, dt_after, dr_before, dr_after, sift_pxs;
             std::vector<int> dofs_list, inliers_list, sift_inls_list;
 
-            for (size_t k = 1; k < cached_kfs.size(); ++k) {
+            for (size_t pidx = 0; pidx < pairs.size(); ++pidx) {
+                const auto& pr = pairs[pidx];
                 ++total_pairs;
-                const Eigen::Matrix4f T_gt_ij = cached_kfs[k - 1].T_wc.inverse() * cached_kfs[k].T_wc;
+                const Eigen::Matrix4f T_gt_ij =
+                    cached_kfs[pr.src_idx].T_wc.inverse() * cached_kfs[pr.dst_idx].T_wc;
                 const Eigen::Matrix4f P = (reg.pert_t_m > 0.0f || reg.pert_r_deg > 0.0f)
-                    ? make_perturbation(reg.pert_t_m, reg.pert_r_deg, k)
+                    ? make_perturbation(reg.pert_t_m, reg.pert_r_deg, pr.dst_idx * 31u + pr.src_idx + 1u)
                     : Eigen::Matrix4f::Identity();
                 const Eigen::Matrix4f T_prior = P * T_gt_ij;
 
                 IcpConfig cfg;
+                cfg.enable_depth_term = reg.enable_depth;
                 cfg.max_correspondence_dist_m = reg.corr_dist_m;
                 const float eff_prior_reg = (icp_prior_reg_override >= 0.0f)
                     ? icp_prior_reg_override
@@ -977,16 +1231,15 @@ int main(int argc, char** argv) {
                 }
                 cfg.enable_relative_depth_scale = (icp_rel_scale != 0);
                 cfg.prior_scale_reg = static_cast<double>(icp_scale_reg);
-                if (icp_sift_weight >= 0.0f) {
-                    cfg.sift_reproj_weight = static_cast<double>(icp_sift_weight);
-                }
+                cfg.sift_reproj_weight = reg.sift_weight;
                 cfg.max_iterations = reg.max_iters;
                 cfg.use_plane_to_plane_gicp = reg.use_gicp;
                 cfg.enable_sift_visual_term = reg.enable_sift;
-                cfg.enable_sift_ransac = seq_cfg.enable_sift_ransac;
+                cfg.enable_sift_ransac = reg.enable_ransac;
+                cfg.use_ac_ransac = (ac_ransac != 0);
 
                 const IcpRefinementResult res = RefineRelativePoseProjectiveIcp(
-                    clouds[k - 1], clouds[k], T_prior, cfg);
+                    clouds[pr.src_idx], clouds[pr.dst_idx], T_prior, cfg);
 
                 float et0 = 0.0f, er0 = 0.0f, et1 = 0.0f, er1 = 0.0f;
                 pose_err(T_prior, T_gt_ij, et0, er0);
@@ -1001,7 +1254,6 @@ int main(int argc, char** argv) {
                     inliers_list.push_back(res.inlier_count);
                     sift_inls_list.push_back(res.sift_inlier_count);
                     sift_pxs.push_back(res.sift_reproj_rmse_px);
-                    delta_ts.push_back(res.delta_translation_m * 1000.0f);
                     dt_before.push_back(et0);
                     dt_after.push_back(et1);
                     dr_before.push_back(er0);
@@ -1009,32 +1261,80 @@ int main(int argc, char** argv) {
                     if (et1 < et0) ++improved_t;
                     if (er1 < er0) ++improved_r;
 
-                    const bool ok_inl = (res.inlier_count >= seq_cfg.min_inliers);
-                    const bool ok_dof = (res.well_constrained_dofs >= seq_cfg.min_well_constrained_dofs);
-                    const bool ok_rmse = (res.rmse_m < seq_cfg.max_rmse_m);
-                    const bool ok_ratio = (res.same_gate_rmse_ratio < seq_cfg.max_same_gate_rmse_ratio);
-                    const bool ok_delta = (res.delta_translation_m <= seq_cfg.max_delta_translation_m &&
-                                           res.delta_rotation_deg <= seq_cfg.max_delta_rotation_deg);
-                    if (!ok_inl) ++rej_inliers;
-                    if (!ok_dof) ++rej_dofs;
-                    if (!ok_rmse) ++rej_rmse;
-                    if (!ok_ratio) ++rej_ratio;
-                    if (!ok_delta) ++rej_delta;
-                    acc = ok_inl && ok_dof && ok_rmse && ok_ratio && ok_delta;
-                    if (acc) ++seq_accepted;
+                    if (is_loop_group) {
+                        const float d_max_dt = std::min(loop_max_trans, 0.05f);
+                        const float d_max_dr = 8.0f;
+                        const float s_max_dt = std::min(loop_max_trans, seq_cfg.loop_sift_max_delta_translation_m);
+                        const float s_max_dr = seq_cfg.loop_sift_max_delta_rotation_deg;
+                        const bool depth_ok = reg.enable_depth &&
+                              res.inlier_count >= 60 &&
+                              res.well_constrained_dofs >= 2 &&
+                              res.rmse_m <= 0.015f &&
+                              res.same_gate_rmse_ratio < 0.75f &&
+                              res.delta_translation_m <= d_max_dt &&
+                              res.delta_rotation_deg <= d_max_dr;
+                        const bool d_non_reg = !reg.enable_depth ||
+                              (res.inlier_count >= seq_cfg.sift_verified_min_depth_inliers &&
+                               res.same_gate_rmse_ratio <= seq_cfg.sift_verified_max_depth_ratio);
+                        const bool sift_ok = reg.enable_sift &&
+                              (!reg.enable_depth || seq_cfg.enable_sift_verified_acceptance) &&
+                              res.sift_inlier_count >= seq_cfg.loop_min_sift_inliers &&
+                              res.well_constrained_dofs >= 2 &&
+                              res.sift_well_constrained_dofs >= 2 &&
+                              res.sift_reproj_rmse_px <= seq_cfg.loop_max_sift_rmse_px &&
+                              res.sift_same_gate_rmse_ratio < 0.75f &&
+                              (res.initial_sift_reproj_rmse_px - res.sift_reproj_rmse_px) >= seq_cfg.min_sift_rmse_drop_px &&
+                              d_non_reg &&
+                              res.delta_translation_m <= s_max_dt &&
+                              res.delta_rotation_deg <= s_max_dr;
+                        acc = depth_ok || sift_ok;
+                    } else {
+                        const bool ok_delta =
+                              res.delta_translation_m <= seq_cfg.max_delta_translation_m &&
+                              res.delta_rotation_deg <= seq_cfg.max_delta_rotation_deg;
+                        const bool depth_ok = reg.enable_depth &&
+                              res.inlier_count >= seq_cfg.min_inliers &&
+                              res.well_constrained_dofs >= seq_cfg.min_well_constrained_dofs &&
+                              res.rmse_m < seq_cfg.max_rmse_m &&
+                              res.same_gate_rmse_ratio < seq_cfg.max_same_gate_rmse_ratio;
+                        const bool d_non_reg = !reg.enable_depth ||
+                              (res.inlier_count >= seq_cfg.sift_verified_min_depth_inliers &&
+                               res.same_gate_rmse_ratio <= seq_cfg.sift_verified_max_depth_ratio);
+                        const bool sift_ok = reg.enable_sift &&
+                              (!reg.enable_depth || seq_cfg.enable_sift_verified_acceptance) &&
+                              res.sift_inlier_count >= seq_cfg.min_sift_seq_inliers &&
+                              res.well_constrained_dofs >= seq_cfg.min_well_constrained_dofs &&
+                              res.sift_well_constrained_dofs >= 2 &&
+                              res.sift_reproj_rmse_px < seq_cfg.max_sift_rmse_px &&
+                              res.sift_same_gate_rmse_ratio < seq_cfg.max_same_gate_rmse_ratio &&
+                              (res.initial_sift_reproj_rmse_px - res.sift_reproj_rmse_px) >= seq_cfg.min_sift_rmse_drop_px &&
+                              d_non_reg;
+                        acc = ok_delta && (depth_ok || sift_ok);
+                    }
+                    if (acc) ++accepted_cnt;
                 }
 
-                icp_csv << reg.name << "," << k << ","
-                        << clouds[k - 1].valid_count << "," << clouds[k].valid_count << ","
+                icp_csv << reg.pair_group << "," << pr.pair_type << ","
+                        << reg.pert_label << "," << reg.variant << "," << reg.name << ","
+                        << pr.src_idx << "," << pr.dst_idx << ","
+                        << clouds[pr.src_idx].valid_count << "," << clouds[pr.dst_idx].valid_count << ","
                         << (res.converged ? 1 : 0) << "," << (acc ? 1 : 0) << ","
-                        << res.inlier_count << "," << res.sift_inlier_count << "," << res.well_constrained_dofs << ","
+                        << res.inlier_count << "," << res.sift_raw_matches << "," << res.sift_inlier_count << ","
+                        << res.well_constrained_dofs << "," << res.depth_well_constrained_dofs << ","
+                        << res.sift_well_constrained_dofs << ","
                         << std::fixed << std::setprecision(2)
                         << (res.initial_rmse_m * 1000.0f) << "," << (res.rmse_m * 1000.0f) << ","
-                        << res.sift_reproj_rmse_px << ","
+                        << res.initial_sift_reproj_rmse_px << "," << res.sift_reproj_rmse_px << ","
                         << std::setprecision(3) << res.same_gate_rmse_ratio << ","
+                        << res.sift_same_gate_rmse_ratio << ","
                         << std::setprecision(2) << et0 << "," << et1 << ","
                         << er0 << "," << er1 << ","
-                        << (res.delta_translation_m * 1000.0f) << "," << res.delta_rotation_deg << "\n";
+                        << (res.delta_translation_m * 1000.0f) << "," << res.delta_rotation_deg << ","
+                        << std::setprecision(4) << res.estimated_source_scale << ","
+                        << (res.has_term_step_comparison ? 1 : 0) << ","
+                        << std::setprecision(2) << res.depth_step_t_mm << "," << res.depth_step_r_deg << ","
+                        << res.sift_step_t_mm << "," << res.sift_step_r_deg << ","
+                        << std::setprecision(3) << res.depth_sift_step_t_cos << "," << res.depth_sift_step_r_cos << "\n";
             }
 
             auto med_f = [](std::vector<float> v) -> float {
@@ -1051,7 +1351,7 @@ int main(int argc, char** argv) {
             std::cout << "[ICP_EVAL] " << reg.name
                       << " pairs=" << total_pairs
                       << " conv=" << converged
-                      << " seq_acc=" << seq_accepted
+                      << " acc=" << accepted_cnt
                       << " med_inl=" << med_i(inliers_list)
                       << " med_sift=" << med_i(sift_inls_list)
                       << "(" << std::fixed << std::setprecision(2) << med_f(sift_pxs) << "px)"
@@ -1077,6 +1377,120 @@ int main(int argc, char** argv) {
         } else if (respect_cache_cap && global_opt.uncached_keyframes > 0) {
             std::cout << "Skipped re-integration because uncached_kfs=" << global_opt.uncached_keyframes << " (> 0)\n";
         }
+    }
+
+    // Export structured ICP edge log (every SeqICP & LoopICP evaluation during the scan)
+    {
+        const auto icp_logs = pose_graph.GetIcpEdgeLogs();
+        std::ofstream edge_csv(fs::path(out_dir) / "icp_edges_log.csv");
+        edge_csv << "edge_type,src_idx,dst_idx,covis,accepted,converged,reason,"
+                 << "inliers,sift_raw,sift_inliers,dofs,depth_dofs,sift_dofs,"
+                 << "init_rmse_mm,final_rmse_mm,init_sift_px,final_sift_px,"
+                 << "same_gate_ratio,sift_same_gate_ratio,delta_t_mm,delta_r_deg,"
+                 << "est_scale,has_step_cmp,depth_step_t_mm,depth_step_r_deg,"
+                 << "sift_step_t_mm,sift_step_r_deg,step_t_cos,step_r_cos\n";
+        int seq_tot = 0, seq_acc = 0, loop_tot = 0, loop_acc = 0;
+        for (const auto& e : icp_logs) {
+            if (e.is_loop) {
+                ++loop_tot;
+                if (e.accepted) ++loop_acc;
+            } else {
+                ++seq_tot;
+                if (e.accepted) ++seq_acc;
+            }
+            const auto& r = e.result;
+            edge_csv << (e.is_loop ? "loop" : "seq") << ","
+                     << e.source_idx << "," << e.target_idx << ","
+                     << std::fixed << std::setprecision(3) << e.covisibility << ","
+                     << (e.accepted ? 1 : 0) << "," << (r.converged ? 1 : 0) << "," << e.reason << ","
+                     << r.inlier_count << "," << r.sift_raw_matches << "," << r.sift_inlier_count << ","
+                     << r.well_constrained_dofs << "," << r.depth_well_constrained_dofs << ","
+                     << r.sift_well_constrained_dofs << ","
+                     << std::setprecision(2) << (r.initial_rmse_m * 1000.0f) << ","
+                     << (r.rmse_m * 1000.0f) << ","
+                     << r.initial_sift_reproj_rmse_px << "," << r.sift_reproj_rmse_px << ","
+                     << std::setprecision(3) << r.same_gate_rmse_ratio << ","
+                     << r.sift_same_gate_rmse_ratio << ","
+                     << std::setprecision(2) << (r.delta_translation_m * 1000.0f) << ","
+                     << r.delta_rotation_deg << ","
+                     << std::setprecision(4) << r.estimated_source_scale << ","
+                     << (r.has_term_step_comparison ? 1 : 0) << ","
+                     << std::setprecision(2) << r.depth_step_t_mm << "," << r.depth_step_r_deg << ","
+                     << r.sift_step_t_mm << "," << r.sift_step_r_deg << ","
+                     << std::setprecision(3) << r.depth_sift_step_t_cos << "," << r.depth_sift_step_r_cos << "\n";
+        }
+        std::cout << "[ICP_EDGES] seq=" << seq_acc << "/" << seq_tot
+                  << " loop=" << loop_acc << "/" << loop_tot << "\n";
+    }
+
+    // Export trajectory evaluation (ATE & RPE of input VIO poses vs final optimized poses against GT)
+    {
+        std::ofstream traj_csv(fs::path(out_dir) / "trajectory_eval.csv");
+        traj_csv << "kf_idx,frame_id,ate_in_t_mm,ate_in_r_deg,ate_opt_t_mm,ate_opt_r_deg,"
+                 << "rpe_in_t_mm,rpe_in_r_deg,rpe_opt_t_mm,rpe_opt_r_deg\n";
+        auto pose_err_tr = [](const Eigen::Matrix4f& T_est, const Eigen::Matrix4f& T_gt,
+                              float& out_t_mm, float& out_r_deg) {
+            const Eigen::Matrix4f E = T_est * T_gt.inverse();
+            out_t_mm = E.block<3, 1>(0, 3).norm() * 1000.0f;
+            const float tr = std::clamp((E.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f);
+            out_r_deg = std::acos(tr) * 180.0f / kPiF;
+        };
+        std::vector<Eigen::Matrix4f> opt_poses_cv;
+        opt_poses_cv.reserve(accepted_packets.size());
+        for (size_t k = 0; k < accepted_packets.size(); ++k) {
+            Eigen::Matrix4f T_opt = initial_input_poses_cv[k];
+            pose_graph.GetOptimizedPose(accepted_packets[k].frame_id, T_opt);
+            opt_poses_cv.push_back(T_opt);
+        }
+        double ate_in_t_sq = 0.0, ate_opt_t_sq = 0.0;
+        double ate_in_r_sq = 0.0, ate_opt_r_sq = 0.0;
+        double rpe_in_t_sq = 0.0, rpe_opt_t_sq = 0.0;
+        double rpe_in_r_sq = 0.0, rpe_opt_r_sq = 0.0;
+        int n_ate = 0, n_rpe = 0;
+        for (size_t k = 0; k < accepted_packets.size(); ++k) {
+            float ate_in_t = 0.0f, ate_in_r = 0.0f, ate_opt_t = 0.0f, ate_opt_r = 0.0f;
+            pose_err_tr(initial_input_poses_cv[k], accepted_meta[k].T_wc_cv, ate_in_t, ate_in_r);
+            pose_err_tr(opt_poses_cv[k], accepted_meta[k].T_wc_cv, ate_opt_t, ate_opt_r);
+            ate_in_t_sq += ate_in_t * ate_in_t;
+            ate_opt_t_sq += ate_opt_t * ate_opt_t;
+            ate_in_r_sq += ate_in_r * ate_in_r;
+            ate_opt_r_sq += ate_opt_r * ate_opt_r;
+            ++n_ate;
+
+            float rpe_in_t = 0.0f, rpe_in_r = 0.0f, rpe_opt_t = 0.0f, rpe_opt_r = 0.0f;
+            if (k > 0) {
+                const Eigen::Matrix4f T_gt_rel =
+                    accepted_meta[k - 1].T_wc_cv.inverse() * accepted_meta[k].T_wc_cv;
+                const Eigen::Matrix4f T_in_rel =
+                    initial_input_poses_cv[k - 1].inverse() * initial_input_poses_cv[k];
+                const Eigen::Matrix4f T_opt_rel =
+                    opt_poses_cv[k - 1].inverse() * opt_poses_cv[k];
+                pose_err_tr(T_in_rel, T_gt_rel, rpe_in_t, rpe_in_r);
+                pose_err_tr(T_opt_rel, T_gt_rel, rpe_opt_t, rpe_opt_r);
+                rpe_in_t_sq += rpe_in_t * rpe_in_t;
+                rpe_opt_t_sq += rpe_opt_t * rpe_opt_t;
+                rpe_in_r_sq += rpe_in_r * rpe_in_r;
+                rpe_opt_r_sq += rpe_opt_r * rpe_opt_r;
+                ++n_rpe;
+            }
+            traj_csv << k << "," << accepted_packets[k].frame_id << ","
+                     << std::fixed << std::setprecision(3)
+                     << ate_in_t << "," << ate_in_r << "," << ate_opt_t << "," << ate_opt_r << ","
+                     << rpe_in_t << "," << rpe_in_r << "," << rpe_opt_t << "," << rpe_opt_r << "\n";
+        }
+        const double ate_in_t_rmse = std::sqrt(ate_in_t_sq / std::max(1, n_ate));
+        const double ate_opt_t_rmse = std::sqrt(ate_opt_t_sq / std::max(1, n_ate));
+        const double ate_in_r_rmse = std::sqrt(ate_in_r_sq / std::max(1, n_ate));
+        const double ate_opt_r_rmse = std::sqrt(ate_opt_r_sq / std::max(1, n_ate));
+        const double rpe_in_t_rmse = std::sqrt(rpe_in_t_sq / std::max(1, n_rpe));
+        const double rpe_opt_t_rmse = std::sqrt(rpe_opt_t_sq / std::max(1, n_rpe));
+        const double rpe_in_r_rmse = std::sqrt(rpe_in_r_sq / std::max(1, n_rpe));
+        const double rpe_opt_r_rmse = std::sqrt(rpe_opt_r_sq / std::max(1, n_rpe));
+        std::cout << "[TRAJ_EVAL] ATE_t=" << std::fixed << std::setprecision(2)
+                  << ate_in_t_rmse << "->" << ate_opt_t_rmse << "mm"
+                  << " ATE_r=" << ate_in_r_rmse << "->" << ate_opt_r_rmse << "deg"
+                  << " RPE_t=" << rpe_in_t_rmse << "->" << rpe_opt_t_rmse << "mm"
+                  << " RPE_r=" << rpe_in_r_rmse << "->" << rpe_opt_r_rmse << "deg\n";
     }
 
     const auto t_raw_extract_start = std::chrono::steady_clock::now();

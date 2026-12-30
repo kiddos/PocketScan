@@ -278,7 +278,7 @@ TEST(PoseGraphOptimizerTest, SequentialIcpConfigClampsAndPersistsAcrossCalls) {
     EXPECT_TRUE(defaults.use_plane_to_plane_gicp);
     EXPECT_TRUE(defaults.enable_relative_depth_scale);
     EXPECT_FALSE(defaults.enable_sift_ransac);
-    EXPECT_FLOAT_EQ(defaults.sift_reproj_weight, 3.0f);
+    EXPECT_FLOAT_EQ(defaults.sift_reproj_weight, 6.0f);
     EXPECT_FLOAT_EQ(defaults.max_rmse_m, 0.005f);
     EXPECT_FLOAT_EQ(defaults.max_same_gate_rmse_ratio, 0.70f);
     EXPECT_EQ(defaults.min_inliers, 100);
@@ -891,6 +891,296 @@ TEST(PoseGraphOptimizerTest, SlidingWindowBaLocksPosesWhenLoopClosureIsOutsideWi
     EXPECT_TRUE(sw.converged);
     EXPECT_FLOAT_EQ(sw.max_pose_correction_m, 0.0f);
     EXPECT_GT(sw.max_scale_correction_pct, 1.0f);
+}
+
+TEST(PoseGraphOptimizerTest, RefineRelativePoseProjectiveIcpSiftOnlyAndDiagnostics) {
+    const int w = 160;
+    const int h = 120;
+    Intrinsics intr;
+    intr.width = w;
+    intr.height = h;
+    intr.fx = 120.0f;
+    intr.fy = 120.0f;
+    intr.cx = 80.0f;
+    intr.cy = 60.0f;
+
+    struct Plane {
+        Eigen::Vector3f n;
+        float d;
+    };
+    const std::vector<Plane> planes = {
+        {Eigen::Vector3f(0.0f, 0.0f, -1.0f).normalized(), -1.15f},
+        {Eigen::Vector3f(-0.85f, 0.0f, -1.0f).normalized(), -0.85f / Eigen::Vector3f(-0.85f, 0.0f, -1.0f).norm()},
+        {Eigen::Vector3f(0.85f, 0.0f, -1.0f).normalized(), -0.85f / Eigen::Vector3f(0.85f, 0.0f, -1.0f).norm()},
+        {Eigen::Vector3f(0.0f, -0.80f, -1.0f).normalized(), -0.80f / Eigen::Vector3f(0.0f, -0.80f, -1.0f).norm()},
+        {Eigen::Vector3f(0.0f, 0.80f, -1.0f).normalized(), -0.80f / Eigen::Vector3f(0.0f, 0.80f, -1.0f).norm()},
+    };
+
+    auto make_cloud = [&](const Eigen::Matrix4f& T_cam_to_scene) {
+        OrganizedSurfaceCloud cloud;
+        cloud.intrinsics = intr;
+        cloud.sift_intrinsics = intr;
+        cloud.points_c.assign(static_cast<size_t>(w * h), Eigen::Vector3f::Zero());
+        cloud.normals_c.assign(static_cast<size_t>(w * h), Eigen::Vector3f::Zero());
+        const Eigen::Matrix3f R_sc = T_cam_to_scene.block<3, 3>(0, 0);
+        const Eigen::Vector3f t_sc = T_cam_to_scene.block<3, 1>(0, 3);
+        for (int v = 0; v < h; ++v) {
+            for (int u = 0; u < w; ++u) {
+                const Eigen::Vector3f ray_c(
+                    (static_cast<float>(u) - intr.cx) / intr.fx,
+                    (static_cast<float>(v) - intr.cy) / intr.fy,
+                    1.0f);
+                const Eigen::Vector3f ray_s = R_sc * ray_c;
+                float best_z = 1e9f;
+                Eigen::Vector3f best_n = Eigen::Vector3f::Zero();
+                for (const auto& pl : planes) {
+                    const float denom = pl.n.dot(ray_s);
+                    if (denom >= -0.05f) continue;
+                    const float z = (pl.d - pl.n.dot(t_sc)) / denom;
+                    if (z > 0.2f && z < best_z) {
+                        best_z = z;
+                        best_n = pl.n;
+                    }
+                }
+                if (best_z > 3.0f) continue;
+                const size_t idx = static_cast<size_t>(v * w + u);
+                cloud.points_c[idx] = ray_c * best_z;
+                cloud.normals_c[idx] = (R_sc.transpose() * best_n).normalized();
+                ++cloud.valid_count;
+            }
+        }
+        return cloud;
+    };
+
+    Eigen::Matrix4f T_gt_ij = Eigen::Matrix4f::Identity();
+    T_gt_ij.block<3, 3>(0, 0) =
+        Eigen::AngleAxisf(0.025f, Eigen::Vector3f(0.2f, -0.8f, 0.5f).normalized()).toRotationMatrix();
+    T_gt_ij.block<3, 1>(0, 3) = Eigen::Vector3f(0.014f, -0.009f, 0.007f);
+
+    OrganizedSurfaceCloud target_i = make_cloud(Eigen::Matrix4f::Identity());
+    OrganizedSurfaceCloud source_j = make_cloud(T_gt_ij);
+
+    // Populate 32 unique 3D SIFT keypoints visible in both cameras
+    const Eigen::Matrix4f T_ji = T_gt_ij.inverse();
+    for (int idx = 0; idx < 32; ++idx) {
+        const float px = -0.35f + 0.10f * static_cast<float>(idx % 8);
+        const float py = -0.22f + 0.14f * static_cast<float>(idx / 8);
+        const float pz = 0.85f + 0.09f * static_cast<float>((idx * 3) % 5);
+        const Eigen::Vector3f p_i(px, py, pz);
+        const Eigen::Vector3f p_j = T_ji.block<3, 3>(0, 0) * p_i + T_ji.block<3, 1>(0, 3);
+
+        SiftKeypoint kpi;
+        kpi.u = p_i.x() * intr.fx / p_i.z() + intr.cx;
+        kpi.v = p_i.y() * intr.fy / p_i.z() + intr.cy;
+        kpi.point_c = p_i;
+        kpi.depth_weight = 1.0f;
+        kpi.desc.fill(0);
+        kpi.desc[static_cast<size_t>(idx * 4)] = 255;
+
+        SiftKeypoint kpj = kpi;
+        kpj.u = p_j.x() * intr.fx / p_j.z() + intr.cx;
+        kpj.v = p_j.y() * intr.fy / p_j.z() + intr.cy;
+        kpj.point_c = p_j;
+
+        target_i.sift_keypoints.push_back(kpi);
+        source_j.sift_keypoints.push_back(kpj);
+    }
+
+    Eigen::Matrix4f P = Eigen::Matrix4f::Identity();
+    P.block<3, 3>(0, 0) =
+        Eigen::AngleAxisf(2.0f * 3.14159265f / 180.0f, Eigen::Vector3f(0.5f, 0.6f, -0.6f).normalized())
+            .toRotationMatrix();
+    P.block<3, 1>(0, 3) = Eigen::Vector3f(-0.012f, 0.008f, -0.006f);
+    const Eigen::Matrix4f T_prior = P * T_gt_ij;
+
+    // 1. SIFT-only mode recovers pose accurately (both 6-DOF and 7-DOF)
+    IcpConfig sift_cfg;
+    sift_cfg.enable_depth_term = false;
+    sift_cfg.enable_sift_visual_term = true;
+    sift_cfg.prior_translation_reg = 0.001f;
+    sift_cfg.prior_rotation_reg = 0.001f;
+    sift_cfg.lambda_degenerate = 0.005;
+    sift_cfg.max_iterations = 10;
+    const IcpRefinementResult res_sift =
+        RefineRelativePoseProjectiveIcp(target_i, source_j, T_prior, sift_cfg);
+    EXPECT_TRUE(res_sift.converged);
+    EXPECT_GE(res_sift.sift_inlier_count, 24);
+    EXPECT_GE(res_sift.sift_well_constrained_dofs, 4);
+    EXPECT_LT(res_sift.sift_same_gate_rmse_ratio, 0.25f);
+    {
+        const Eigen::Matrix4f E = res_sift.T_ij * T_gt_ij.inverse();
+        const float err_t = E.block<3, 1>(0, 3).norm();
+        EXPECT_LT(err_t, 0.003f);
+        const float tr = std::clamp((E.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f);
+        const float err_r_deg = std::acos(tr) * 180.0f / 3.14159265f;
+        EXPECT_LT(err_r_deg, 0.30f);
+    }
+    {
+        IcpConfig sift_unreg_cfg = sift_cfg;
+        sift_unreg_cfg.enable_relative_depth_scale = false;
+        sift_unreg_cfg.prior_translation_reg = 0.0f;
+        sift_unreg_cfg.prior_rotation_reg = 0.0f;
+        sift_unreg_cfg.degenerate_prior_weight = 0.0;
+        const IcpRefinementResult res_sift_6 =
+            RefineRelativePoseProjectiveIcp(target_i, source_j, T_prior, sift_unreg_cfg);
+        EXPECT_TRUE(res_sift_6.converged);
+        const Eigen::Matrix4f E = res_sift_6.T_ij * T_gt_ij.inverse();
+        const float err_t = E.block<3, 1>(0, 3).norm();
+        EXPECT_LT(err_t, 0.0005f);
+    }
+
+    // 2. Hybrid mode populates per-term diagnostics & positive step agreement cosine
+    IcpConfig hyb_cfg = sift_cfg;
+    hyb_cfg.enable_depth_term = true;
+    const IcpRefinementResult res_hyb =
+        RefineRelativePoseProjectiveIcp(target_i, source_j, T_prior, hyb_cfg);
+    EXPECT_TRUE(res_hyb.converged);
+    EXPECT_TRUE(res_hyb.has_term_step_comparison);
+    EXPECT_GE(res_hyb.depth_well_constrained_dofs, 4);
+    EXPECT_GE(res_hyb.sift_well_constrained_dofs, 4);
+    EXPECT_GT(res_hyb.depth_sift_step_t_cos, 0.7f);
+    EXPECT_GT(res_hyb.depth_sift_step_r_cos, 0.7f);
+
+    // 3. EvaluateIcpTermsAtPose sees near-zero residuals at GT
+    const IcpPairTermDiagnostics gt_diag =
+        EvaluateIcpTermsAtPose(target_i, source_j, T_gt_ij, hyb_cfg);
+    EXPECT_GT(gt_diag.depth_inliers, 1000);
+    EXPECT_LT(gt_diag.depth_rmse_mm, 0.5f);
+    EXPECT_LT(std::abs(gt_diag.depth_signed_mean_mm), 0.5f);
+    EXPECT_EQ(gt_diag.sift_inliers, 32);
+    EXPECT_LT(gt_diag.sift_rmse_px, 0.1f);
+}
+
+TEST(PoseGraphOptimizerTest, HybridSiftVerifiedAcceptanceUnlocksNoisyDepthDriftAndPreservesCleanPoses) {
+    // Construct two metric keyframes with realistic 10mm monocular depth noise (> 5mm SeqICP depth RMSE gate)
+    // and crisp textured 2D SIFT keypoints, then verify:
+    //  1. With a drifted prior, Hybrid SeqICP is rejected when SIFT-verified acceptance is disabled,
+    //     and ACCEPTED via "ok_sift" when enabled (recovering pose accuracy).
+    //  2. With an exact clean prior, Hybrid SeqICP stays REJECTED ("do no harm").
+    const int w = 160;
+    const int h = 120;
+    Intrinsics intr;
+    intr.width = w;
+    intr.height = h;
+    intr.fx = 120.0f;
+    intr.fy = 120.0f;
+    intr.cx = 80.0f;
+    intr.cy = 60.0f;
+
+    struct Plane {
+        Eigen::Vector3f n;
+        float d;
+    };
+    const std::vector<Plane> planes = {
+        {Eigen::Vector3f(0.0f, 0.0f, -1.0f).normalized(), -1.25f},
+        {Eigen::Vector3f(-0.75f, 0.0f, -1.0f).normalized(), -0.95f / Eigen::Vector3f(-0.75f, 0.0f, -1.0f).norm()},
+        {Eigen::Vector3f(0.75f, 0.0f, -1.0f).normalized(), -0.95f / Eigen::Vector3f(0.75f, 0.0f, -1.0f).norm()},
+        {Eigen::Vector3f(0.0f, -0.70f, -1.0f).normalized(), -0.90f / Eigen::Vector3f(0.0f, -0.70f, -1.0f).norm()},
+        {Eigen::Vector3f(0.0f, 0.70f, -1.0f).normalized(), -0.90f / Eigen::Vector3f(0.0f, 0.70f, -1.0f).norm()},
+    };
+
+    auto raycast_z = [&](const Eigen::Matrix4f& T_wc, int u, int v) -> float {
+        const Eigen::Vector3f ray_c(
+            (static_cast<float>(u) - intr.cx) / intr.fx,
+            (static_cast<float>(v) - intr.cy) / intr.fy,
+            1.0f);
+        const Eigen::Vector3f ray_w = T_wc.block<3, 3>(0, 0) * ray_c;
+        const Eigen::Vector3f t_wc = T_wc.block<3, 1>(0, 3);
+        float best_z = 1e9f;
+        for (const auto& pl : planes) {
+            const float denom = pl.n.dot(ray_w);
+            if (denom >= -0.05f) continue;
+            const float z = (pl.d - pl.n.dot(t_wc)) / denom;
+            if (z > 0.2f && z < best_z) best_z = z;
+        }
+        return (best_z < 3.5f) ? best_z : 0.0f;
+    };
+
+    auto make_kf = [&](uint64_t id, const Eigen::Matrix4f& T_wc_true, const Eigen::Matrix4f& T_wc_input, float phase_rad) {
+        MetricKeyframe kf;
+        kf.frame_id = id;
+        kf.timestamp_ns = static_cast<int64_t>(id) * 100000000LL;
+        kf.T_wc = T_wc_input;
+        kf.depth_intrinsics = intr;
+        kf.metric_depth_m.assign(static_cast<size_t>(w * h), 0.0f);
+        kf.rgb_aligned.assign(static_cast<size_t>(w * h * 3), 128);
+        for (int v = 0; v < h; ++v) {
+            for (int u = 0; u < w; ++u) {
+                const float z = raycast_z(T_wc_true, u, v);
+                if (z > 0.0f) {
+                    // Add smooth radial monocular-depth warp on frame 1 (~8mm inter-frame GICP RMSE,
+                    // > 5mm SeqICP depth gate, without aliasing into a false rigid-shift minimum).
+                    const float nx = (static_cast<float>(u) - intr.cx) / intr.fx;
+                    const float ny = (static_cast<float>(v) - intr.cy) / intr.fy;
+                    const float ripple = phase_rad * 0.045f * (nx * nx + ny * ny - 0.25f);
+                    kf.metric_depth_m[static_cast<size_t>(v * w + u)] = std::max(0.15f, z + ripple);
+                }
+            }
+        }
+        return kf;
+    };
+
+    auto make_sift = [&](const Eigen::Matrix4f& T_wc_true) {
+        std::vector<SiftKeypoint> kps;
+        const Eigen::Matrix4f T_cw = T_wc_true.inverse();
+        for (int idx = 0; idx < 32; ++idx) {
+            const float wx = -0.35f + 0.10f * static_cast<float>(idx % 8);
+            const float wy = -0.22f + 0.14f * static_cast<float>(idx / 8);
+            const float wz = 0.90f + 0.06f * static_cast<float>((idx * 3) % 5);
+            const Eigen::Vector3f p_c = T_cw.block<3, 3>(0, 0) * Eigen::Vector3f(wx, wy, wz) + T_cw.block<3, 1>(0, 3);
+            if (p_c.z() <= 0.2f) continue;
+            SiftKeypoint kp;
+            kp.u = p_c.x() * intr.fx / p_c.z() + intr.cx;
+            kp.v = p_c.y() * intr.fy / p_c.z() + intr.cy;
+            kp.depth_weight = 1.0f;
+            kp.desc.fill(0);
+            kp.desc[static_cast<size_t>(idx * 4)] = 255;
+            kps.push_back(kp);
+        }
+        return kps;
+    };
+
+    const Eigen::Matrix4f T0 = Eigen::Matrix4f::Identity();
+    Eigen::Matrix4f T1_true = Eigen::Matrix4f::Identity();
+    T1_true.block<3, 3>(0, 0) =
+        Eigen::AngleAxisf(0.03f, Eigen::Vector3f(0.2f, -0.8f, 0.4f).normalized()).toRotationMatrix();
+    T1_true.block<3, 1>(0, 3) = Eigen::Vector3f(0.020f, -0.010f, 0.008f);
+
+    // Perturb T1 by 10mm + 1.8 deg (realistic drifted VIO prior)
+    Eigen::Matrix4f P_drift = Eigen::Matrix4f::Identity();
+    P_drift.block<3, 3>(0, 0) =
+        Eigen::AngleAxisf(1.8f * 3.14159265f / 180.0f, Eigen::Vector3f(0.3f, 0.8f, -0.5f).normalized())
+            .toRotationMatrix();
+    P_drift.block<3, 1>(0, 3) = Eigen::Vector3f(0.008f, -0.005f, 0.004f);
+    const Eigen::Matrix4f T1_drifted = P_drift * T1_true;
+
+    const auto s0 = make_sift(T0);
+    const auto s1 = make_sift(T1_true);
+
+    auto run_pair = [&](const Eigen::Matrix4f& T1_in, bool enable_sift_gate) {
+        PoseGraphOptimizer pgo;
+        SequentialIcpConfig cfg = pgo.GetSequentialIcpConfig();
+        cfg.enable_sift_verified_acceptance = enable_sift_gate;
+        pgo.SetSequentialIcpConfig(cfg);
+        pgo.AddMetricKeyframe(make_kf(1, T0, T0, 0.0f), {}, 1.0f, 0.0f, 30, &s0);
+        pgo.AddMetricKeyframe(make_kf(2, T1_true, T1_in, 1.0f), {}, 1.0f, 0.0f, 30, &s1);
+        return pgo.GetIcpEdgeLogs();
+    };
+
+    // 1. Drifted pair: old depth-only gate rejects (depth RMSE > 5mm), new SIFT-verified gate accepts!
+    const auto logs_old = run_pair(T1_drifted, false);
+    ASSERT_EQ(logs_old.size(), 1u);
+    EXPECT_FALSE(logs_old[0].accepted);
+
+    const auto logs_new = run_pair(T1_drifted, true);
+    ASSERT_EQ(logs_new.size(), 1u);
+    EXPECT_TRUE(logs_new[0].accepted);
+    EXPECT_EQ(logs_new[0].reason, "ok_sift");
+
+    // 2. Clean pair: new SIFT-verified gate stays rejected ("do no harm")
+    const auto logs_clean = run_pair(T1_true, true);
+    ASSERT_EQ(logs_clean.size(), 1u);
+    EXPECT_FALSE(logs_clean[0].accepted);
 }
 
 }  // namespace

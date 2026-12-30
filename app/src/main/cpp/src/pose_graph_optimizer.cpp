@@ -203,6 +203,7 @@ void PoseGraphOptimizer::Reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     nodes_.clear();
     edges_.clear();
+    icp_edge_logs_.clear();
     bootstrap_sift_frames_.clear();
     loop_closure_count_ = 0;
     last_local_ba_node_count_ = 0;
@@ -320,11 +321,16 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
         // 3D geometric observability exists and ICP clearly cuts error (prevents noisy
         // monocular depth on planar scenes from corrupting VIO).
         const SequentialIcpConfig& seq_cfg = seq_icp_config_;
+        const bool seq_clouds_ready = seq_cfg.enable_depth_term
+            ? (nodes_[prev_idx].icp_cloud.valid_count >= seq_cfg.min_cloud_points &&
+               nodes_[curr_idx].icp_cloud.valid_count >= seq_cfg.min_cloud_points)
+            : (!nodes_[prev_idx].icp_cloud.sift_keypoints.empty() &&
+               !nodes_[curr_idx].icp_cloud.sift_keypoints.empty());
         if (seq_cfg.enabled &&
-            nodes_[prev_idx].icp_cloud.valid_count >= seq_cfg.min_cloud_points &&
-            nodes_[curr_idx].icp_cloud.valid_count >= seq_cfg.min_cloud_points &&
+            seq_clouds_ready &&
             odom_edge.covisibility_ratio >= seq_cfg.min_covisibility) {
             IcpConfig seq_icp_cfg;
+            seq_icp_cfg.enable_depth_term = seq_cfg.enable_depth_term;
             seq_icp_cfg.min_cloud_points = seq_cfg.min_cloud_points;
             seq_icp_cfg.max_correspondence_dist_m = seq_cfg.max_correspondence_dist_m;
             seq_icp_cfg.prior_translation_reg = seq_cfg.prior_translation_reg;
@@ -332,7 +338,7 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
             seq_icp_cfg.max_iterations = seq_cfg.max_iterations;
             seq_icp_cfg.use_plane_to_plane_gicp = seq_cfg.use_plane_to_plane_gicp;
             seq_icp_cfg.enable_relative_depth_scale = seq_cfg.enable_relative_depth_scale;
-            seq_icp_cfg.enable_sift_visual_term = (seq_cfg.sift_reproj_weight > 0.0f);
+            seq_icp_cfg.enable_sift_visual_term = (!seq_cfg.enable_depth_term || seq_cfg.sift_reproj_weight > 0.0f);
             seq_icp_cfg.sift_reproj_weight = static_cast<double>(seq_cfg.sift_reproj_weight);
             seq_icp_cfg.enable_sift_ransac = seq_cfg.enable_sift_ransac;
             seq_icp_cfg.use_ac_ransac = seq_cfg.use_ac_ransac;
@@ -341,39 +347,84 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
                 nodes_[curr_idx].icp_cloud,
                 prior_T_ij,
                 seq_icp_cfg);
-            const bool accepted =
-                icp.converged &&
+            const bool ok_delta =
+                icp.delta_translation_m <= seq_cfg.max_delta_translation_m &&
+                icp.delta_rotation_deg <= seq_cfg.max_delta_rotation_deg;
+            const bool depth_ok =
+                seq_cfg.enable_depth_term &&
                 icp.inlier_count >= seq_cfg.min_inliers &&
                 icp.well_constrained_dofs >= seq_cfg.min_well_constrained_dofs &&
                 icp.rmse_m < seq_cfg.max_rmse_m &&
-                icp.same_gate_rmse_ratio < seq_cfg.max_same_gate_rmse_ratio &&
-                icp.delta_translation_m <= seq_cfg.max_delta_translation_m &&
-                icp.delta_rotation_deg <= seq_cfg.max_delta_rotation_deg;
-#ifdef __ANDROID__
-            std::string seq_reason = "ok";
-            if (!accepted) {
-                seq_reason.clear();
+                icp.same_gate_rmse_ratio < seq_cfg.max_same_gate_rmse_ratio;
+            const bool depth_non_regressing =
+                !seq_cfg.enable_depth_term ||
+                (icp.inlier_count >= seq_cfg.sift_verified_min_depth_inliers &&
+                 icp.same_gate_rmse_ratio <= seq_cfg.sift_verified_max_depth_ratio);
+            const float sift_rmse_drop_px =
+                icp.initial_sift_reproj_rmse_px - icp.sift_reproj_rmse_px;
+            const bool sift_verified_allowed =
+                seq_icp_cfg.enable_sift_visual_term &&
+                (!seq_cfg.enable_depth_term || seq_cfg.enable_sift_verified_acceptance);
+            const bool sift_ok =
+                sift_verified_allowed &&
+                icp.sift_inlier_count >= seq_cfg.min_sift_seq_inliers &&
+                icp.well_constrained_dofs >= seq_cfg.min_well_constrained_dofs &&
+                icp.sift_well_constrained_dofs >= 2 &&
+                icp.sift_reproj_rmse_px < seq_cfg.max_sift_rmse_px &&
+                icp.sift_same_gate_rmse_ratio < seq_cfg.max_same_gate_rmse_ratio &&
+                sift_rmse_drop_px >= seq_cfg.min_sift_rmse_drop_px &&
+                depth_non_regressing;
+            const bool accepted = icp.converged && ok_delta && (depth_ok || sift_ok);
+            std::string seq_reason;
+            if (accepted) {
+                seq_reason = (depth_ok && sift_ok) ? "ok_both" : (depth_ok ? "ok_depth" : "ok_sift");
+            } else {
                 auto append_reason = [&](const char* r) {
                     if (!seq_reason.empty()) seq_reason += '+';
                     seq_reason += r;
                 };
                 if (!icp.converged) append_reason("no_conv");
-                if (icp.inlier_count < seq_cfg.min_inliers) append_reason("inl");
-                if (icp.well_constrained_dofs < seq_cfg.min_well_constrained_dofs) append_reason("dofs");
-                if (icp.rmse_m >= seq_cfg.max_rmse_m) append_reason("rmse");
-                if (icp.same_gate_rmse_ratio >= seq_cfg.max_same_gate_rmse_ratio) append_reason("ratio");
+                if (seq_cfg.enable_depth_term) {
+                    if (icp.inlier_count < seq_cfg.min_inliers) append_reason("inl");
+                    if (icp.well_constrained_dofs < seq_cfg.min_well_constrained_dofs) append_reason("dofs");
+                    if (icp.rmse_m >= seq_cfg.max_rmse_m) append_reason("rmse");
+                    if (icp.same_gate_rmse_ratio >= seq_cfg.max_same_gate_rmse_ratio) append_reason("ratio");
+                    if (sift_verified_allowed) {
+                        if (icp.sift_inlier_count < seq_cfg.min_sift_seq_inliers) append_reason("s_inl");
+                        if (icp.sift_well_constrained_dofs < 2) append_reason("s_dof");
+                        if (icp.sift_reproj_rmse_px >= seq_cfg.max_sift_rmse_px) append_reason("s_rmse");
+                        if (icp.sift_same_gate_rmse_ratio >= seq_cfg.max_same_gate_rmse_ratio) append_reason("s_ratio");
+                        if (sift_rmse_drop_px < seq_cfg.min_sift_rmse_drop_px) append_reason("s_drop");
+                        if (!depth_non_regressing) append_reason("d_veto");
+                    }
+                } else {
+                    if (icp.sift_inlier_count < seq_cfg.min_sift_seq_inliers) append_reason("inl");
+                    if (icp.well_constrained_dofs < seq_cfg.min_well_constrained_dofs) append_reason("dofs");
+                    if (icp.sift_reproj_rmse_px >= seq_cfg.max_sift_rmse_px) append_reason("rmse");
+                    if (icp.sift_same_gate_rmse_ratio >= seq_cfg.max_same_gate_rmse_ratio) append_reason("ratio");
+                    if (sift_rmse_drop_px < seq_cfg.min_sift_rmse_drop_px) append_reason("s_drop");
+                }
                 if (icp.delta_translation_m > seq_cfg.max_delta_translation_m) append_reason("dt");
                 if (icp.delta_rotation_deg > seq_cfg.max_delta_rotation_deg) append_reason("dr");
             }
-            LOGI("SeqICP [%zu->%zu] %s (%s): rmse=%.2f->%.2fmm (ratio=%.3f), inl=%d, sift=%d(%.2fpx), dofs=%d, dt=%.1fmm, dr=%.2fdeg, reason=%s",
+            const char* mode_tag = !seq_icp_cfg.enable_depth_term
+                ? "SIFT"
+                : (seq_icp_cfg.use_plane_to_plane_gicp ? "GICP" : "P2PL");
+            LOGI("SeqICP [%zu->%zu] %s (%s): rmse=%.2f->%.2fmm (ratio=%.3f), inl=%d, sift=%d/%d(%.2f->%.2fpx,sr=%.3f), dofs=%d(d=%d,s=%d), dt=%.1fmm, dr=%.2fdeg, sc=%.3f, cos=(%.2f,%.2f), reason=%s",
                  prev_idx, curr_idx,
                  accepted ? "ACCEPTED" : (icp.converged ? "REJECTED" : "NO_CONV"),
-                 seq_icp_cfg.use_plane_to_plane_gicp ? "GICP" : "P2PL",
+                 mode_tag,
                  icp.initial_rmse_m * 1000.0f, icp.rmse_m * 1000.0f, icp.same_gate_rmse_ratio,
-                 icp.inlier_count, icp.sift_inlier_count, icp.sift_reproj_rmse_px,
-                 icp.well_constrained_dofs, icp.delta_translation_m * 1000.0f, icp.delta_rotation_deg,
+                 icp.inlier_count, icp.sift_inlier_count, icp.sift_raw_matches,
+                 icp.initial_sift_reproj_rmse_px, icp.sift_reproj_rmse_px, icp.sift_same_gate_rmse_ratio,
+                 icp.well_constrained_dofs, icp.depth_well_constrained_dofs, icp.sift_well_constrained_dofs,
+                 icp.delta_translation_m * 1000.0f, icp.delta_rotation_deg,
+                 icp.estimated_source_scale,
+                 icp.has_term_step_comparison ? icp.depth_sift_step_t_cos : 0.0f,
+                 icp.has_term_step_comparison ? icp.depth_sift_step_r_cos : 0.0f,
                  seq_reason.c_str());
-#endif
+            icp_edge_logs_.push_back(IcpEdgeLogEntry{
+                false, prev_idx, curr_idx, odom_edge.covisibility_ratio, accepted, seq_reason, icp});
             if (accepted) {
                 odom_edge.T_ij = icp.T_ij;
                 odom_edge.weight = seq_cfg.edge_weight;
@@ -427,23 +478,27 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
 
         if (best_cand_idx < curr_idx) {
             const Eigen::Matrix4f T_ij_prior = nodes_[best_cand_idx].T_wc.inverse() * clean_T_wc;
-            const bool both_have_clouds =
-                nodes_[best_cand_idx].icp_cloud.valid_count >= 60 &&
-                nodes_[curr_idx].icp_cloud.valid_count >= 60;
+            const bool both_have_clouds = seq_icp_config_.enable_depth_term
+                ? (nodes_[best_cand_idx].icp_cloud.valid_count >= 60 &&
+                   nodes_[curr_idx].icp_cloud.valid_count >= 60)
+                : (!nodes_[best_cand_idx].icp_cloud.sift_keypoints.empty() &&
+                   !nodes_[curr_idx].icp_cloud.sift_keypoints.empty());
 
             bool add_edge = !both_have_clouds;
             Eigen::Matrix4f measured_T_ij = T_ij_prior;
             float edge_weight = 3.0f;
 
-            if (both_have_clouds) {
+            if (both_have_clouds && seq_icp_config_.enable_loop_icp) {
                 IcpConfig loop_icp_cfg;
+                loop_icp_cfg.enable_depth_term = seq_icp_config_.enable_depth_term;
                 loop_icp_cfg.max_correspondence_dist_m = std::max(0.10f, max_loop_translation_m_);
                 loop_icp_cfg.prior_translation_reg = 0.015f;
                 loop_icp_cfg.prior_rotation_reg = 0.015f;
                 loop_icp_cfg.max_iterations = 10;
                 loop_icp_cfg.use_plane_to_plane_gicp = seq_icp_config_.use_plane_to_plane_gicp;
                 loop_icp_cfg.enable_relative_depth_scale = seq_icp_config_.enable_relative_depth_scale;
-                loop_icp_cfg.enable_sift_visual_term = (seq_icp_config_.sift_reproj_weight > 0.0f);
+                loop_icp_cfg.enable_sift_visual_term =
+                    (!seq_icp_config_.enable_depth_term || seq_icp_config_.sift_reproj_weight > 0.0f);
                 loop_icp_cfg.sift_reproj_weight = static_cast<double>(seq_icp_config_.sift_reproj_weight);
                 loop_icp_cfg.enable_sift_ransac = seq_icp_config_.enable_loop_sift_ransac;
                 loop_icp_cfg.use_ac_ransac = seq_icp_config_.use_ac_ransac;
@@ -452,44 +507,99 @@ size_t PoseGraphOptimizer::AddKeyframeImpl(
                     nodes_[curr_idx].icp_cloud,
                     T_ij_prior,
                     loop_icp_cfg);
-                // Accept loop closure ICP only when it achieves an honest apples-to-apples
-                // error reduction (>= 25% drop at the same correspondence gate), preventing
-                // monocular depth noise from introducing spurious drift on accurate poses.
-                const bool clear_error_reduction =
-                    (loop_icp.same_gate_rmse_ratio < 0.75f);
-                const bool accepted =
-                    loop_icp.converged &&
+                // Accept loop closure ICP when either:
+                //   (a) Dense depth achieves an honest >= 25% same-gate RMSE drop within 50mm/8deg, OR
+                //   (b) SIFT achieves a clear >= 25% same-gate reprojection drop (>= min_sift_rmse_drop_px)
+                //       without dense depth regressing (tiered up to loop_sift_max_delta_translation_m / deg).
+                const float depth_max_dt = std::min(max_loop_translation_m_, 0.05f);
+                const float depth_max_dr = std::min(max_loop_angle_deg_, 8.0f);
+                const float sift_max_dt = std::min(
+                    max_loop_translation_m_, seq_icp_config_.loop_sift_max_delta_translation_m);
+                const float sift_max_dr = std::min(
+                    max_loop_angle_deg_, seq_icp_config_.loop_sift_max_delta_rotation_deg);
+                const bool depth_ok =
+                    loop_icp_cfg.enable_depth_term &&
                     loop_icp.inlier_count >= 60 &&
                     loop_icp.well_constrained_dofs >= 2 &&
                     loop_icp.rmse_m <= 0.015f &&
-                    clear_error_reduction &&
-                    loop_icp.delta_translation_m <= std::min(max_loop_translation_m_, 0.05f) &&
-                    loop_icp.delta_rotation_deg <= std::min(max_loop_angle_deg_, 8.0f);
-#ifdef __ANDROID__
-                std::string loop_reason = "ok";
-                if (!accepted) {
-                    loop_reason.clear();
+                    loop_icp.same_gate_rmse_ratio < 0.75f &&
+                    loop_icp.delta_translation_m <= depth_max_dt &&
+                    loop_icp.delta_rotation_deg <= depth_max_dr;
+                const bool depth_non_regressing =
+                    !loop_icp_cfg.enable_depth_term ||
+                    (loop_icp.inlier_count >= seq_icp_config_.sift_verified_min_depth_inliers &&
+                     loop_icp.same_gate_rmse_ratio <= seq_icp_config_.sift_verified_max_depth_ratio);
+                const float loop_sift_drop_px =
+                    loop_icp.initial_sift_reproj_rmse_px - loop_icp.sift_reproj_rmse_px;
+                const bool loop_sift_allowed =
+                    loop_icp_cfg.enable_sift_visual_term &&
+                    (!loop_icp_cfg.enable_depth_term || seq_icp_config_.enable_sift_verified_acceptance);
+                const bool sift_ok =
+                    loop_sift_allowed &&
+                    loop_icp.sift_inlier_count >= seq_icp_config_.loop_min_sift_inliers &&
+                    loop_icp.well_constrained_dofs >= 2 &&
+                    loop_icp.sift_well_constrained_dofs >= 2 &&
+                    loop_icp.sift_reproj_rmse_px <= seq_icp_config_.loop_max_sift_rmse_px &&
+                    loop_icp.sift_same_gate_rmse_ratio < 0.75f &&
+                    loop_sift_drop_px >= seq_icp_config_.min_sift_rmse_drop_px &&
+                    depth_non_regressing &&
+                    loop_icp.delta_translation_m <= sift_max_dt &&
+                    loop_icp.delta_rotation_deg <= sift_max_dr;
+                const bool accepted = loop_icp.converged && (depth_ok || sift_ok);
+                std::string loop_reason;
+                if (accepted) {
+                    loop_reason = (depth_ok && sift_ok) ? "ok_both" : (depth_ok ? "ok_depth" : "ok_sift");
+                } else {
                     auto append_reason = [&](const char* r) {
                         if (!loop_reason.empty()) loop_reason += '+';
                         loop_reason += r;
                     };
                     if (!loop_icp.converged) append_reason("no_conv");
-                    if (loop_icp.inlier_count < 60) append_reason("inl");
-                    if (loop_icp.well_constrained_dofs < 2) append_reason("dofs");
-                    if (loop_icp.rmse_m > 0.015f) append_reason("rmse");
-                    if (!clear_error_reduction) append_reason("ratio");
-                    if (loop_icp.delta_translation_m > std::min(max_loop_translation_m_, 0.05f)) append_reason("dt");
-                    if (loop_icp.delta_rotation_deg > std::min(max_loop_angle_deg_, 8.0f)) append_reason("dr");
+                    if (loop_icp_cfg.enable_depth_term) {
+                        if (loop_icp.inlier_count < 60) append_reason("inl");
+                        if (loop_icp.well_constrained_dofs < 2) append_reason("dofs");
+                        if (loop_icp.rmse_m > 0.015f) append_reason("rmse");
+                        if (loop_icp.same_gate_rmse_ratio >= 0.75f) append_reason("ratio");
+                        if (loop_icp.delta_translation_m > depth_max_dt) append_reason("dt");
+                        if (loop_icp.delta_rotation_deg > depth_max_dr) append_reason("dr");
+                        if (loop_sift_allowed) {
+                            if (loop_icp.sift_inlier_count < seq_icp_config_.loop_min_sift_inliers) append_reason("s_inl");
+                            if (loop_icp.sift_well_constrained_dofs < 2) append_reason("s_dof");
+                            if (loop_icp.sift_reproj_rmse_px > seq_icp_config_.loop_max_sift_rmse_px) append_reason("s_rmse");
+                            if (loop_icp.sift_same_gate_rmse_ratio >= 0.75f) append_reason("s_ratio");
+                            if (loop_sift_drop_px < seq_icp_config_.min_sift_rmse_drop_px) append_reason("s_drop");
+                            if (!depth_non_regressing) append_reason("d_veto");
+                            if (loop_icp.delta_translation_m > sift_max_dt) append_reason("s_dt");
+                            if (loop_icp.delta_rotation_deg > sift_max_dr) append_reason("s_dr");
+                        }
+                    } else {
+                        if (loop_icp.sift_inlier_count < seq_icp_config_.loop_min_sift_inliers) append_reason("inl");
+                        if (loop_icp.well_constrained_dofs < 2) append_reason("dofs");
+                        if (loop_icp.sift_reproj_rmse_px > seq_icp_config_.loop_max_sift_rmse_px) append_reason("rmse");
+                        if (loop_icp.sift_same_gate_rmse_ratio >= 0.75f) append_reason("ratio");
+                        if (loop_sift_drop_px < seq_icp_config_.min_sift_rmse_drop_px) append_reason("s_drop");
+                        if (loop_icp.delta_translation_m > sift_max_dt) append_reason("dt");
+                        if (loop_icp.delta_rotation_deg > sift_max_dr) append_reason("dr");
+                    }
                 }
-                LOGI("LoopICP [%zu->%zu] %s (%s): rmse=%.2f->%.2fmm (ratio=%.3f), inl=%d, sift=%d(%.2fpx), dofs=%d, dt=%.1fmm, dr=%.2fdeg, reason=%s",
+                const char* mode_tag = !loop_icp_cfg.enable_depth_term
+                    ? "SIFT"
+                    : (loop_icp_cfg.use_plane_to_plane_gicp ? "GICP" : "P2PL");
+                LOGI("LoopICP [%zu->%zu] %s (%s): rmse=%.2f->%.2fmm (ratio=%.3f), inl=%d, sift=%d/%d(%.2f->%.2fpx,sr=%.3f), dofs=%d(d=%d,s=%d), dt=%.1fmm, dr=%.2fdeg, sc=%.3f, cos=(%.2f,%.2f), reason=%s",
                      best_cand_idx, curr_idx,
                      accepted ? "ACCEPTED" : (loop_icp.converged ? "REJECTED" : "NO_CONV"),
-                     loop_icp_cfg.use_plane_to_plane_gicp ? "GICP" : "P2PL",
+                     mode_tag,
                      loop_icp.initial_rmse_m * 1000.0f, loop_icp.rmse_m * 1000.0f, loop_icp.same_gate_rmse_ratio,
-                     loop_icp.inlier_count, loop_icp.sift_inlier_count, loop_icp.sift_reproj_rmse_px,
-                     loop_icp.well_constrained_dofs, loop_icp.delta_translation_m * 1000.0f, loop_icp.delta_rotation_deg,
+                     loop_icp.inlier_count, loop_icp.sift_inlier_count, loop_icp.sift_raw_matches,
+                     loop_icp.initial_sift_reproj_rmse_px, loop_icp.sift_reproj_rmse_px, loop_icp.sift_same_gate_rmse_ratio,
+                     loop_icp.well_constrained_dofs, loop_icp.depth_well_constrained_dofs, loop_icp.sift_well_constrained_dofs,
+                     loop_icp.delta_translation_m * 1000.0f, loop_icp.delta_rotation_deg,
+                     loop_icp.estimated_source_scale,
+                     loop_icp.has_term_step_comparison ? loop_icp.depth_sift_step_t_cos : 0.0f,
+                     loop_icp.has_term_step_comparison ? loop_icp.depth_sift_step_r_cos : 0.0f,
                      loop_reason.c_str());
-#endif
+                icp_edge_logs_.push_back(IcpEdgeLogEntry{
+                    true, best_cand_idx, curr_idx, best_covis, accepted, loop_reason, loop_icp});
                 if (accepted) {
                     measured_T_ij = loop_icp.T_ij;
                     edge_weight = 0.5f;
@@ -707,6 +817,22 @@ void PoseGraphOptimizer::SetSequentialIcpConfig(const SequentialIcpConfig& confi
     seq_icp_config_.max_delta_translation_m = std::clamp(seq_icp_config_.max_delta_translation_m, 0.002f, 0.150f);
     seq_icp_config_.max_delta_rotation_deg = std::clamp(seq_icp_config_.max_delta_rotation_deg, 0.5f, 15.0f);
     seq_icp_config_.edge_weight = std::clamp(seq_icp_config_.edge_weight, 0.1f, 10.0f);
+    seq_icp_config_.enable_loop_icp = config.enable_loop_icp;
+    seq_icp_config_.enable_depth_term = config.enable_depth_term;
+    seq_icp_config_.enable_sift_verified_acceptance = config.enable_sift_verified_acceptance;
+    seq_icp_config_.min_sift_seq_inliers = std::clamp(seq_icp_config_.min_sift_seq_inliers, 6, 200);
+    seq_icp_config_.sift_verified_min_depth_inliers =
+        std::clamp(seq_icp_config_.sift_verified_min_depth_inliers, 20, 500);
+    seq_icp_config_.max_sift_rmse_px = std::clamp(seq_icp_config_.max_sift_rmse_px, 0.5f, 15.0f);
+    seq_icp_config_.min_sift_rmse_drop_px = std::clamp(seq_icp_config_.min_sift_rmse_drop_px, 0.0f, 10.0f);
+    seq_icp_config_.sift_verified_max_depth_ratio =
+        std::clamp(seq_icp_config_.sift_verified_max_depth_ratio, 0.50f, 1.25f);
+    seq_icp_config_.loop_min_sift_inliers = std::clamp(seq_icp_config_.loop_min_sift_inliers, 6, 200);
+    seq_icp_config_.loop_max_sift_rmse_px = std::clamp(seq_icp_config_.loop_max_sift_rmse_px, 0.5f, 15.0f);
+    seq_icp_config_.loop_sift_max_delta_translation_m =
+        std::clamp(seq_icp_config_.loop_sift_max_delta_translation_m, 0.02f, 0.40f);
+    seq_icp_config_.loop_sift_max_delta_rotation_deg =
+        std::clamp(seq_icp_config_.loop_sift_max_delta_rotation_deg, 2.0f, 30.0f);
     seq_icp_config_.enable_sift_ransac = config.enable_sift_ransac;
     seq_icp_config_.enable_loop_sift_ransac = config.enable_loop_sift_ransac;
     seq_icp_config_.use_ac_ransac = config.use_ac_ransac;
@@ -716,6 +842,11 @@ void PoseGraphOptimizer::SetSequentialIcpConfig(const SequentialIcpConfig& confi
 SequentialIcpConfig PoseGraphOptimizer::GetSequentialIcpConfig() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return seq_icp_config_;
+}
+
+std::vector<IcpEdgeLogEntry> PoseGraphOptimizer::GetIcpEdgeLogs() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return icp_edge_logs_;
 }
 
 std::vector<PoseGraphOptimizer::NodeBaState> PoseGraphOptimizer::ComputeCovisibilityLocalBaStates(

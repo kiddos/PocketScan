@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "keyframe_packet.h"
@@ -69,6 +70,16 @@ struct PoseGraphEdge {
     float covisibility_ratio = 0.0f;
     bool is_loop_closure = false;
     bool is_refined = false;
+};
+
+struct IcpEdgeLogEntry {
+    bool is_loop = false;
+    size_t source_idx = 0;
+    size_t target_idx = 0;
+    float covisibility = 0.0f;
+    bool accepted = false;
+    std::string reason;
+    IcpRefinementResult result;
 };
 
 /**
@@ -242,6 +253,7 @@ public:
 
     std::vector<PoseGraphNode> GetNodesSnapshot() const;
     std::vector<PoseGraphEdge> GetEdgesSnapshot() const;
+    std::vector<IcpEdgeLogEntry> GetIcpEdgeLogs() const;
     bool GetOptimizedPose(uint64_t frame_id, Eigen::Matrix4f& out_T_wc) const;
     std::vector<Eigen::Vector4f> GetLatestSiftPoints(size_t max_points = 512) const;
     std::vector<Eigen::Vector4f> GetRecentSiftPoints(
@@ -293,6 +305,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<PoseGraphNode> nodes_;
     std::vector<PoseGraphEdge> edges_;
+    std::vector<IcpEdgeLogEntry> icp_edge_logs_;
     std::vector<BootstrapSiftFrame> bootstrap_sift_frames_;
     size_t loop_closure_count_ = 0;
     size_t last_local_ba_node_count_ = 0;

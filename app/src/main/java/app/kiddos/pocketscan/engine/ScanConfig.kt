@@ -272,7 +272,7 @@ data class SequentialIcpSettings(
     val enableSiftRansac: Boolean = false,
     val enableLoopSiftRansac: Boolean = true,
     val useAcRansac: Boolean = true,
-    val siftReprojWeight: Float = 3.0f,
+    val siftReprojWeight: Float = 6.0f,
     val maxCorrespondenceDistM: Float = 0.05f,
     val maxRmseM: Float = 0.005f,
     val maxSameGateRmseRatio: Float = 0.70f,

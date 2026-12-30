@@ -165,7 +165,7 @@ def main() -> int:
     parser.add_argument("--force-dump", action="store_true", help="Re-dump and re-run TFLite inference even if cached.")
     parser.add_argument("--icp-gicp", type=int, default=1, choices=[0, 1], help="Use Plane-to-Plane GICP (1) or Point-to-Plane (0).")
     parser.add_argument("--icp-rel-scale", type=int, default=1, choices=[0, 1], help="Enable 7-DOF relative depth scale in ICP (1 or 0).")
-    parser.add_argument("--icp-sift-weight", type=float, default=3.0, help="SIFT reprojection weight in ICP (0 disables SIFT).")
+    parser.add_argument("--icp-sift-weight", type=float, default=6.0, help="SIFT reprojection weight in ICP (0 disables SIFT).")
     parser.add_argument("--sift-ransac", type=int, default=0, help="Enable SIFT RANSAC in ICP (0 or 1).")
     parser.add_argument("--max-fit-rel-err", type=float, default=0.0, help="Max weighted median relative depth error for fit-quality gate (0 disables).")
     parser.add_argument("--extractor", default="marching_cubes", choices=["surface_nets", "marching_cubes"], help="TSDF mesh extraction algorithm.")
