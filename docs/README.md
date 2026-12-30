@@ -4,6 +4,7 @@
 
 | Document | Target Code | Focus |
 | :--- | :--- | :--- |
+| [pipeline_diagram.html](pipeline_diagram.html) | [`app/src/main/cpp/src/reconstruction_pipeline.cpp`](../app/src/main/cpp/src/reconstruction_pipeline.cpp) | Interactive standalone architecture diagram of the 3-thread reconstruction pipeline, lock-free queues, SIFT/BA feedback loops, and pluggable export modes. |
 | [ICP_NOTES.md](ICP_NOTES.md) | [`app/src/main/cpp/src/pose_graph_optimizer.cpp`](../app/src/main/cpp/src/pose_graph_optimizer.cpp) | Projective point-to-plane ICP derivation, Gauss–Newton normal equations ($H$, $b$), multi-modal sensor fusion, and directional degeneracy gating. |
 
 ## Reference Library Notes
