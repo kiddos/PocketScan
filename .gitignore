@@ -25,3 +25,5 @@ test-result
 .venv/
 __pycache__/
 *.py[cod]
+docs/pipeline_diagram.html
+reference/
