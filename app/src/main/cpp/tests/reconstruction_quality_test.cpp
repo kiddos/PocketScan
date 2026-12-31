@@ -1075,5 +1075,42 @@ TEST(ReconstructionQualityTest, ParameterizedConfigsOverrideDefaultsCleanly) {
     }
 }
 
+TEST(MultiViewDepthRefinerTest, TwoPassWeightedMedianConvergesAndIgnoresSingleOutlier) {
+    constexpr int kW = 32;
+    constexpr int kH = 32;
+    const Intrinsics K{40.0f, 40.0f, 16.0f, 16.0f, kW, kH};
+
+    auto make_kf = [&](uint64_t id, float tx, float depth_m, float conf) {
+        MetricKeyframe kf;
+        kf.frame_id = id;
+        kf.T_wc = Eigen::Matrix4f::Identity();
+        kf.T_wc(0, 3) = tx;
+        kf.depth_intrinsics = K;
+        kf.alignment_confidence = conf;
+        kf.metric_depth_m.assign(kW * kH, depth_m);
+        kf.rgb_aligned.assign(kW * kH * 3, 180);
+        return kf;
+    };
+
+    // 3 views at true plane 1.50 m, 1 view offset +5% (1.575 m), 1 view outlier -5% (1.425 m).
+    std::vector<MetricKeyframe> kfs;
+    kfs.push_back(make_kf(0, 0.00f, 1.575f, 0.8f));
+    kfs.push_back(make_kf(1, 0.05f, 1.500f, 0.8f));
+    kfs.push_back(make_kf(2, -0.05f, 1.500f, 0.8f));
+    kfs.push_back(make_kf(3, 0.10f, 1.500f, 0.8f));
+    kfs.push_back(make_kf(4, -0.10f, 1.425f, 0.8f));
+
+    ExportMultiViewRefinementConfig cfg;
+    cfg.enabled = true;
+    cfg.enable_consensus_fusion = true;
+    cfg.max_fusion_shift_rel = 0.06f;
+    cfg.consensus_passes = 2;
+    std::vector<MetricKeyframe> refined_2p;
+    RefineKeyframesMultiView(kfs, 0.10f, 4.50f, cfg, refined_2p);
+
+    const float z0 = refined_2p[0].metric_depth_m[(kH / 2) * kW + (kW / 2)];
+    EXPECT_NEAR(z0, 1.500f, 0.015f);
+}
+
 }  // namespace
 }  // namespace pocketscan
