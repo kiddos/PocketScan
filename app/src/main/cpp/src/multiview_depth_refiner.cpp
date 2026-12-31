@@ -323,19 +323,22 @@ void RefineKeyframesMultiView(
                         }
                     }
 
+                    const float depth_tol_boost = std::clamp((z_k - 1.5f) * 0.025f, 0.0f, 0.06f);
+                    const float eff_fsv_tol = cfg.fsv_rel_tol + depth_tol_boost;
+                    const float eff_consist_tol = cfg.consist_rel_tol + depth_tol_boost;
                     const float rel_min = (z_proj - d_min) / d_min;
                     const float rel_max = (z_proj - d_max) / d_max;
 
-                    if (rel_min < -cfg.fsv_rel_tol) {
+                    if (rel_min < -eff_fsv_tol) {
                         ++observing_views;
                         ++fsv_views;
-                        if (d_ref < z_k && ref.conf >= cur.conf + 0.10f) {
+                        if (rel_min < -1.8f * eff_fsv_tol && d_ref < z_k && ref.conf >= cur.conf + 0.10f) {
                             ++strong_fsv;
                         }
                         continue;
                     }
 
-                    if (rel_max > cfg.consist_rel_tol) {
+                    if (rel_max > eff_consist_tol) {
                         const Eigen::Vector3f p_ref_c(
                             (u_ref - ref.K.cx) * d_ref / ref.K.fx,
                             (v_ref - ref.K.cy) * d_ref / ref.K.fy,
@@ -355,7 +358,7 @@ void RefineKeyframesMultiView(
                         continue;
                     }
 
-                    if (rel_min >= -cfg.consist_rel_tol && rel_max <= cfg.consist_rel_tol) {
+                    if (rel_min >= -eff_consist_tol && rel_max <= eff_consist_tol) {
                         ++observing_views;
                         ++consistent_views;
                         if (cfg.enable_consensus_fusion) {

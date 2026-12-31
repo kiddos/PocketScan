@@ -1,6 +1,9 @@
 import math
 import os
+import re
 import shutil
+import sqlite3
+import struct
 import subprocess
 from pathlib import Path
 
@@ -78,6 +81,9 @@ def run_office_video_sfm(
     sfm_height: int = 960,
     high_sensitivity_sift: bool = False,
     use_sequential_plus_loop_matching: bool = False,
+    use_global_mapping: bool = False,
+    fixed_focal_px_full: float | None = None,
+    min_loop_inliers: int = 80,
 ) -> int:
     root = Path("data") / dataset_name
     video_path = root / video_filename
@@ -189,7 +195,10 @@ def run_office_video_sfm(
 
         reader_opts = pycolmap.ImageReaderOptions()
         reader_opts.camera_model = "SIMPLE_PINHOLE"
-        reader_opts.default_focal_length_factor = 0.84 if high_sensitivity_sift else 0.85
+        if fixed_focal_px_full is not None:
+            reader_opts.default_focal_length_factor = fixed_focal_px_full / max(1.0, float(full_w))
+        else:
+            reader_opts.default_focal_length_factor = 0.84 if high_sensitivity_sift else 0.85
 
         pycolmap.extract_features(
             database_path=str(db_path),
@@ -199,6 +208,14 @@ def run_office_video_sfm(
             extraction_options=ext_opts,
             device=pycolmap.Device.cpu,
         )
+
+        if fixed_focal_px_full is not None:
+            f_sfm_fixed = fixed_focal_px_full / scale_to_full
+            conn = sqlite3.connect(str(db_path))
+            params_blob = struct.pack("<3d", f_sfm_fixed, sfm_w * 0.5, sfm_h * 0.5)
+            conn.execute("UPDATE cameras SET params = ?, prior_focal_length = 1", (params_blob,))
+            conn.commit()
+            conn.close()
 
         match_opts = pycolmap.FeatureMatchingOptions()
         match_opts.num_threads = os.cpu_count() or 4
@@ -253,24 +270,66 @@ def run_office_video_sfm(
                 device=pycolmap.Device.cpu,
             )
 
-        print("[3/5] Running COLMAP incremental mapping + BA...")
-        pipe_opts = pycolmap.IncrementalPipelineOptions()
-        pipe_opts.num_threads = os.cpu_count() or 4
-        pipe_opts.ba_refine_focal_length = True
-        pipe_opts.ba_refine_principal_point = False
-        pipe_opts.ba_refine_extra_params = False
-        if high_sensitivity_sift:
-            pipe_opts.min_num_matches = 12
-            pipe_opts.mapper.abs_pose_min_num_inliers = 15
-            pipe_opts.mapper.abs_pose_min_inlier_ratio = 0.15
-            pipe_opts.mapper.init_min_num_inliers = 50
+        if use_global_mapping:
+            conn = sqlite3.connect(str(db_path))
+            cur = conn.cursor()
+            imgs = dict(cur.execute("SELECT image_id, name FROM images").fetchall())
 
-        reconstructions = pycolmap.incremental_mapping(
-            database_path=str(db_path),
-            image_path=str(sfm_img_dir),
-            output_path=str(sparse_dir),
-            options=pipe_opts,
-        )
+            def _fnum(name: str) -> int:
+                m = re.search(r"(\d+)", name)
+                return int(m.group(1)) if m else 0
+
+            order = {iid: idx for idx, (iid, _) in enumerate(sorted(imgs.items(), key=lambda kv: _fnum(kv[1])))}
+            rows = cur.execute("SELECT pair_id, rows FROM two_view_geometries").fetchall()
+            to_del = []
+            for pid, cnt in rows:
+                id2 = pid % 2147483647
+                id1 = (pid - id2) // 2147483647
+                d = abs(order.get(id1, 0) - order.get(id2, 0))
+                if (d > 25 and cnt < min_loop_inliers) or (d <= 25 and cnt < 20):
+                    to_del.append((pid,))
+            if to_del:
+                cur.executemany("DELETE FROM two_view_geometries WHERE pair_id = ?", to_del)
+                cur.executemany("DELETE FROM matches WHERE pair_id = ?", to_del)
+                conn.commit()
+                print(f"[3/5] Pruned {len(to_del)} weak pairs before GLOMAP (min_loop_inliers={min_loop_inliers}).")
+            conn.close()
+
+            print("[3/5] Running GLOMAP global mapping...")
+            gopts = pycolmap.GlobalPipelineOptions()
+            gopts.num_threads = os.cpu_count() or 4
+            gopts.min_num_matches = 25
+            gopts.mapper.rotation_averaging.max_rotation_error_deg = 5.0
+            gopts.mapper.global_positioning.use_gpu = False
+            gopts.mapper.bundle_adjustment.refine_focal_length = (fixed_focal_px_full is None)
+            gopts.mapper.bundle_adjustment.refine_principal_point = False
+            gopts.mapper.bundle_adjustment.refine_extra_params = False
+            gopts.mapper.bundle_adjustment.ceres.use_gpu = False
+            reconstructions = pycolmap.global_mapping(
+                database_path=str(db_path),
+                image_path=str(sfm_img_dir),
+                output_path=str(sparse_dir),
+                options=gopts,
+            )
+        else:
+            print("[3/5] Running COLMAP incremental mapping + BA...")
+            pipe_opts = pycolmap.IncrementalPipelineOptions()
+            pipe_opts.num_threads = os.cpu_count() or 4
+            pipe_opts.ba_refine_focal_length = (fixed_focal_px_full is None)
+            pipe_opts.ba_refine_principal_point = False
+            pipe_opts.ba_refine_extra_params = False
+            if high_sensitivity_sift:
+                pipe_opts.min_num_matches = 12
+                pipe_opts.mapper.abs_pose_min_num_inliers = 15
+                pipe_opts.mapper.abs_pose_min_inlier_ratio = 0.15
+                pipe_opts.mapper.init_min_num_inliers = 50
+
+            reconstructions = pycolmap.incremental_mapping(
+                database_path=str(db_path),
+                image_path=str(sfm_img_dir),
+                output_path=str(sparse_dir),
+                options=pipe_opts,
+            )
         assert len(reconstructions) > 0, "COLMAP failed to reconstruct any model!"
         best_id = max(reconstructions.keys(), key=lambda k: len(reconstructions[k].images))
         rec = reconstructions[best_id]
@@ -328,6 +387,35 @@ def run_office_video_sfm(
             )
             sorted_names = [n for n, k in zip(sorted_names, keep_mask) if k]
 
+    # Filter GLOMAP scale-jump outlier segments via local camera height above floor (p10)
+    if use_global_mapping and len(sorted_names) >= 20:
+        ups = np.array([-img_by_name[n].cam_from_world().rotation.matrix()[1, :] for n in sorted_names])
+        up_mean = ups.mean(axis=0)
+        up_mean /= max(1e-9, np.linalg.norm(up_mean))
+        local_h = []
+        for n in sorted_names:
+            im = img_by_name[n]
+            c_w = _raw_cam_center(im)
+            p3s = [rec.points3D[p2.point3D_id].xyz for p2 in im.points2D if p2.has_point3D()]
+            if len(p3s) >= 20:
+                ph = np.array(p3s, dtype=np.float64) @ up_mean
+                local_h.append(float((c_w @ up_mean) - np.percentile(ph, 10)))
+            else:
+                local_h.append(np.nan)
+        lh_arr = np.array(local_h, dtype=np.float64)
+        med_lh = float(np.nanmedian(lh_arr))
+        if np.isfinite(med_lh) and med_lh > 1e-4:
+            scale_bad = np.isfinite(lh_arr) & (lh_arr > 1.8 * med_lh)
+            if scale_bad.any():
+                # Keep largest contiguous non-bad run (allowing small internal dips <= 1.8*med_lh)
+                kept_names = [n for n, bad in zip(sorted_names, scale_bad) if not bad]
+                if len(kept_names) >= int(math.ceil(0.65 * len(sample_indices))):
+                    print(
+                        f"Filtered {int(scale_bad.sum())} GLOMAP scale-outlier frame(s) "
+                        f"(local_h > 1.8 * {med_lh:.3f} = {1.8 * med_lh:.3f}); kept {len(kept_names)} frames."
+                    )
+                    sorted_names = kept_names
+
     cam_centers_raw = []
     cam_ups_raw = []
     for name in sorted_names:
@@ -343,8 +431,23 @@ def run_office_video_sfm(
     up_init = cam_ups_raw.mean(axis=0)
     up_init /= np.linalg.norm(up_init)
 
+    # Restrict 3D points used for floor RANSAC to those observed by kept frames
+    kept_obs_counts: dict[int, int] = {}
+    for n in sorted_names:
+        seen_p = set()
+        for p2 in img_by_name[n].points2D:
+            if p2.has_point3D():
+                pid = p2.point3D_id
+                if pid not in seen_p:
+                    seen_p.add(pid)
+                    kept_obs_counts[pid] = kept_obs_counts.get(pid, 0) + 1
+
     pts3d_reliable = np.array(
-        [p.xyz for p in rec.points3D.values() if p.error < 2.0 and len(p.track.elements) >= 3],
+        [
+            p.xyz
+            for pid, p in rec.points3D.items()
+            if p.error < 2.0 and len(p.track.elements) >= 3 and kept_obs_counts.get(pid, 0) >= 2
+        ],
         dtype=np.float64,
     )
     assert len(pts3d_reliable) >= 500, f"Too few reliable 3D points: {len(pts3d_reliable)}"
@@ -477,6 +580,8 @@ def run_office_video_sfm(
 
     pt3d_metric_map = {}
     for pid, p3 in rec.points3D.items():
+        if kept_obs_counts.get(pid, 0) < 2:
+            continue
         xyz_m = to_metric_world(p3.xyz)
         conf = min(1.0, 0.5 + 0.1 * len(p3.track.elements))
         pt3d_metric_map[pid] = (xyz_m, conf, float(p3.error))
@@ -506,7 +611,7 @@ def run_office_video_sfm(
             for p2d in img.points2D:
                 if p2d.has_point3D():
                     pid = p2d.point3D_id
-                    if pid in seen:
+                    if pid in seen or pid not in pt3d_metric_map:
                         continue
                     seen.add(pid)
                     xyz_m, conf, err = pt3d_metric_map[pid]

@@ -492,6 +492,40 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOpti
     jfloat cutaway_padding_mm,
     jboolean cutaway_seal_pinholes);
 
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetTsdfVolumeConfig(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jfloat min_integration_depth_m,
+    jboolean multi_view_consistency_enabled,
+    jint consistency_window_size,
+    jint max_spatial_ref_bank_size,
+    jfloat max_rel_depth_diff,
+    jfloat consistency_far_depth_start_m,
+    jfloat consistency_far_depth_slope_per_m,
+    jfloat consistency_far_depth_max_boost,
+    jint extract_weight_low_kf_threshold,
+    jint extract_weight_mid_kf_threshold,
+    jfloat extract_weight_low_kf,
+    jfloat extract_weight_mid_kf,
+    jfloat extract_weight_high_kf,
+    jfloat extract_weight_large_scene);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetPostProcessSettings(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint max_mesh_triangles,
+    jboolean enable_area_scaled_triangle_budget,
+    jfloat area_scale_min_m2,
+    jfloat area_scale_max_m2,
+    jint max_area_scaled_triangles,
+    jint min_cluster_removal_triangles,
+    jint max_cluster_removal_triangles,
+    jint cluster_removal_max_tri_divisor);
+
 JNIEXPORT jobject JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMeshWithCache(
     JNIEnv* env,
@@ -519,7 +553,15 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     jfloat shell_thickness_mm,
     jfloat shell_closing_radius_mm,
     jfloat cutaway_padding_mm,
-    jboolean cutaway_seal_pinholes);
+    jboolean cutaway_seal_pinholes,
+    jint max_mesh_triangles,
+    jboolean enable_area_scaled_triangle_budget,
+    jfloat area_scale_min_m2,
+    jfloat area_scale_max_m2,
+    jint max_area_scaled_triangles,
+    jint min_cluster_removal_triangles,
+    jint max_cluster_removal_triangles,
+    jint cluster_removal_max_tri_divisor);
 
 JNIEXPORT jstring JNICALL
 Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(

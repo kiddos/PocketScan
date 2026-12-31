@@ -856,7 +856,7 @@ int main(int argc, char** argv) {
         ? max_depth_override
         : ((roi_diag > 2.60f)
             ? std::clamp(roi_diag * 0.80f, 2.50f, 4.50f)
-            : TsdfVolumeManager::kMaxIntegrationDepthM);
+            : TsdfVolumeManager::kDefaultMaxIntegrationDepthM);
     aligner.SetMaxDepthRangeM(max_valid_depth, max_valid_depth + 0.60f);
     tsdf.SetMaxIntegrationDepthM(max_valid_depth);
     if (max_valid_depth > 2.50f || roi_diag > 2.60f) {

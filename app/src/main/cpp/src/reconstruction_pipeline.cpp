@@ -438,7 +438,7 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
             gk_cfg.max_auxiliary_point_depth_m = max_valid;
             arcore_tracker_.SetGatekeeperConfig(gk_cfg);
         } else {
-            tsdf_manager_.SetMaxIntegrationDepthM(TsdfVolumeManager::kMaxIntegrationDepthM);
+            tsdf_manager_.SetMaxIntegrationDepthM(TsdfVolumeManager::kDefaultMaxIntegrationDepthM);
             metric_aligner_.SetMaxDepthRangeM(
                 MetricDepthAligner::kMaxValidDepthM,
                 MetricDepthAligner::kMaxRecoveredDepthM);
@@ -531,6 +531,29 @@ void ReconstructionPipeline::SetPostProcessConfig(const TsdfPostProcessConfig& c
 
 TsdfPostProcessConfig ReconstructionPipeline::GetPostProcessConfig() const {
     return tsdf_manager_.GetPostProcessConfig();
+}
+
+void ReconstructionPipeline::SetTsdfVolumeConfig(const TsdfVolumeConfig& config) {
+    tsdf_manager_.SetVolumeConfig(config);
+    LOGI("SetTsdfVolumeConfig: min_d=%.2fm, mv_cons=%d, win=%zu, bank=%zu, max_rel=%.3f, far_start=%.2fm, far_slope=%.3f, far_boost=%.3f, w_thr=[%d,%d], w=[%.2f,%.2f,%.2f,%.2f]",
+         config.min_integration_depth_m,
+         config.multi_view_consistency_enabled ? 1 : 0,
+         config.consistency_window_size,
+         config.max_spatial_ref_bank_size,
+         config.max_rel_depth_diff,
+         config.consistency_far_depth_start_m,
+         config.consistency_far_depth_slope_per_m,
+         config.consistency_far_depth_max_boost,
+         config.extract_weight_low_kf_threshold,
+         config.extract_weight_mid_kf_threshold,
+         config.extract_weight_low_kf,
+         config.extract_weight_mid_kf,
+         config.extract_weight_high_kf,
+         config.extract_weight_large_scene);
+}
+
+TsdfVolumeConfig ReconstructionPipeline::GetTsdfVolumeConfig() const {
+    return tsdf_manager_.GetVolumeConfig();
 }
 
 void ReconstructionPipeline::SetExportOptions(const MeshExportOptions& options) {
@@ -1641,8 +1664,8 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
         // metric alignment fails (low texture / too few sparse correspondences).
         std::vector<float> preview = BuildRelativeDepthPreview(
             pred_disparity,
-            TsdfVolumeManager::kMinIntegrationDepthM,
-            TsdfVolumeManager::kMaxIntegrationDepthM);
+            TsdfVolumeManager::kDefaultMinIntegrationDepthM,
+            TsdfVolumeManager::kDefaultMaxIntegrationDepthM);
         std::lock_guard<std::mutex> lock(overlay_mutex_);
         latest_sparse_points_ = packet.world_pts;
         latest_metric_depth_ = std::move(preview);

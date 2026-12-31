@@ -284,9 +284,46 @@ data class SequentialIcpSettings(
 )
 
 /**
+ * Runtime TSDF volume, online multi-view consistency, and adaptive extraction
+ * weight parameters matching C++ `pocketscan::TsdfVolumeConfig`.
+ */
+data class TsdfVolumeSettings(
+    val minIntegrationDepthM: Float = 0.10f,
+    val multiViewConsistencyEnabled: Boolean = true,
+    val consistencyWindowSize: Int = 2,
+    val maxSpatialRefBankSize: Int = 24,
+    val maxRelativeDepthDiff: Float = 0.08f,
+    val consistencyFarDepthStartM: Float = 1.8f,
+    val consistencyFarDepthSlopePerM: Float = 0.025f,
+    val consistencyFarDepthMaxBoost: Float = 0.05f,
+    val extractWeightLowKfThreshold: Int = 20,
+    val extractWeightMidKfThreshold: Int = 60,
+    val extractWeightLowKf: Float = 0.25f,
+    val extractWeightMidKf: Float = 0.35f,
+    val extractWeightHighKf: Float = 0.45f,
+    val extractWeightLargeScene: Float = 0.28f
+)
+
+/**
+ * Runtime TSDF floating island removal and triangle budget/decimation parameters
+ * matching the high-impact fields of C++ `pocketscan::TsdfPostProcessConfig`.
+ */
+data class MeshPostProcessSettings(
+    val maxMeshTriangles: Int = 150_000,
+    val enableAreaScaledTriangleBudget: Boolean = true,
+    val areaScaleMinM2: Float = 6.0f,
+    val areaScaleMaxM2: Float = 22.0f,
+    val maxAreaScaledTriangles: Int = 250_000,
+    val minClusterRemovalTriangles: Int = 50,
+    val maxClusterRemovalTriangles: Int = 1_000,
+    val clusterRemovalMaxTriDivisor: Int = 15
+)
+
+/**
  * Immutable scan configuration state holding the active voxel quality preset,
  * depth estimation model, 3D ROI bounding box, PiP heatmap visibility flag,
- * g2o Bundle Adjustment parameters, and sequential ICP refinement gates.
+ * g2o Bundle Adjustment parameters, sequential ICP refinement gates,
+ * TSDF volume/consistency/extraction settings, and mesh post-processing budgets.
  */
 data class ScanConfig(
     val qualityPreset: VoxelQualityPreset = VoxelQualityPreset.BALANCED,
@@ -300,7 +337,9 @@ data class ScanConfig(
     val exportOptions: MeshExportOptions = MeshExportOptions(),
     val baSettings: BaSettings = BaSettings(),
     val sequentialIcpSettings: SequentialIcpSettings = SequentialIcpSettings(),
-    val exportMultiViewRefinement: ExportMultiViewRefinementSettings = ExportMultiViewRefinementSettings()
+    val exportMultiViewRefinement: ExportMultiViewRefinementSettings = ExportMultiViewRefinementSettings(),
+    val tsdfVolumeSettings: TsdfVolumeSettings = TsdfVolumeSettings(),
+    val meshPostProcessSettings: MeshPostProcessSettings = MeshPostProcessSettings()
 ) {
     val voxelSizeMeters: Float get() = qualityPreset.voxelSizeMeters
     val sdfTruncMeters: Float get() = qualityPreset.sdfTruncMeters

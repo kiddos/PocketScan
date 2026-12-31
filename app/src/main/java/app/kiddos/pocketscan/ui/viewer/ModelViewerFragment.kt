@@ -30,6 +30,7 @@ import app.kiddos.pocketscan.engine.MeshExtractionMethod
 import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
 import app.kiddos.pocketscan.engine.PoissonQualityPreset
+import app.kiddos.pocketscan.engine.ScanConfigRepository
 import app.kiddos.pocketscan.ui.common.ExportMeshOptionsSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -676,17 +677,19 @@ class ModelViewerFragment : Fragment() {
 
         val glbFile = resolveGlbFile()
         val objFile = resolveObjFile()
+        val postProcessSettings = ScanConfigRepository.getInstance(requireContext()).config.value.meshPostProcessSettings
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             val tStart = System.nanoTime()
             val rawBytes = if (rawFile.exists()) rawFile.length() else -1L
-            Log.i("PocketScanViewer", "reprocessMeshInViewer start: raw=${rawFile.absolutePath} (${rawBytes}B), mode=${options.mode}, smooth=$currentSmoothingMode")
+            Log.i("PocketScanViewer", "reprocessMeshInViewer start: raw=${rawFile.absolutePath} (${rawBytes}B), mode=${options.mode}, smooth=$currentSmoothingMode, maxTris=${postProcessSettings.maxMeshTriangles}")
             val summary = NativeReconstructionEngine.reprocessMesh(
                 rawMeshPath = rawFile.absolutePath,
                 outputGlbPath = glbFile.absolutePath,
                 outputObjPath = objFile.absolutePath,
                 smoothingMode = currentSmoothingMode,
-                options = options
+                options = options,
+                postProcessSettings = postProcessSettings
             )
             val elapsedMs = (System.nanoTime() - tStart) / 1_000_000.0
             val glbExists = glbFile.exists()

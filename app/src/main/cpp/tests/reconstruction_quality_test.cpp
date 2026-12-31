@@ -856,6 +856,28 @@ TEST(ReconstructionQualityTest, SharpnessGateAdaptsFromHighContrastToSmoothTextu
     // Genuine motion blur during fast motion must still be rejected
     EXPECT_FALSE(tracker.ProcessMockFrame(make_frame(3, 1'600'000'000LL, 0.21f, y_blur.data()), queue));
     EXPECT_EQ(tracker.GetAcceptedKeyframeCount(), 3u);
+
+    // Sustained smooth matte wall/floor frames (lower contrast than desk texture,
+    // not severe zero-texture blur) must gently decay the baseline and recover.
+    std::vector<uint8_t> y_smooth_wall(kW * kH, 128);
+    for (int r = 0; r < kH; ++r) {
+        for (int c = 0; c < kW; ++c) {
+            y_smooth_wall[static_cast<size_t>(r * kW + c)] =
+                static_cast<uint8_t>(128 + (((r / 4) + (c / 4)) % 2 == 0 ? 5 : -5));
+        }
+    }
+    bool recovered = false;
+    const float baseline_before = tracker.GetRunningSharpnessBaseline();
+    for (int i = 0; i < 60; ++i) {
+        if (tracker.ProcessMockFrame(
+                make_frame(4u + i, 1'800'000'000LL + i * 200'000'000LL, 0.28f + i * 0.07f, y_smooth_wall.data()),
+                queue)) {
+            recovered = true;
+            break;
+        }
+    }
+    EXPECT_LT(tracker.GetRunningSharpnessBaseline(), baseline_before);
+    EXPECT_TRUE(recovered) << "Sharpness gate should recover on sustained smooth wall/floor sweep";
 }
 
 TEST(ReconstructionQualityTest, PlanarTiltAlignmentCorrectsMonocularDepthTiltAndPreservesZeroTilt) {

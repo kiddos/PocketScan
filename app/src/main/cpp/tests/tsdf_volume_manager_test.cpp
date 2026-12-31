@@ -871,5 +871,125 @@ TEST(TsdfVolumeManagerTest, SlabAllocatedBlocksKeepLowMappingCountAndCompactFoot
     EXPECT_LE(slabs, (blocks / 100u) + 2u);
 }
 
+TEST(TsdfVolumeManagerTest, VolumeConfigRoundTripClampingAndExtractionWeight) {
+    TsdfVolumeManager manager(/*voxel_length=*/0.005f, /*sdf_trunc=*/0.020f);
+    manager.SetMaxIntegrationDepthM(2.0f);
+
+    TsdfVolumeConfig cfg;
+    cfg.min_integration_depth_m = 0.25f;
+    cfg.multi_view_consistency_enabled = false;
+    cfg.consistency_window_size = 5;
+    cfg.max_spatial_ref_bank_size = 40;
+    cfg.max_rel_depth_diff = 0.12f;
+    cfg.consistency_far_depth_start_m = 2.2f;
+    cfg.consistency_far_depth_slope_per_m = 0.04f;
+    cfg.consistency_far_depth_max_boost = 0.08f;
+    cfg.extract_weight_low_kf_threshold = 15;
+    cfg.extract_weight_mid_kf_threshold = 45;
+    cfg.extract_weight_low_kf = 0.15f;
+    cfg.extract_weight_mid_kf = 0.30f;
+    cfg.extract_weight_high_kf = 0.55f;
+    cfg.extract_weight_large_scene = 0.22f;
+    manager.SetVolumeConfig(cfg);
+
+    const TsdfVolumeConfig readback = manager.GetVolumeConfig();
+    EXPECT_FLOAT_EQ(readback.min_integration_depth_m, 0.25f);
+    EXPECT_FALSE(readback.multi_view_consistency_enabled);
+    EXPECT_EQ(readback.consistency_window_size, 5u);
+    EXPECT_EQ(readback.max_spatial_ref_bank_size, 40u);
+    EXPECT_FLOAT_EQ(readback.max_rel_depth_diff, 0.12f);
+    EXPECT_FLOAT_EQ(readback.consistency_far_depth_start_m, 2.2f);
+    EXPECT_FLOAT_EQ(readback.consistency_far_depth_slope_per_m, 0.04f);
+    EXPECT_FLOAT_EQ(readback.consistency_far_depth_max_boost, 0.08f);
+    EXPECT_EQ(readback.extract_weight_low_kf_threshold, 15);
+    EXPECT_EQ(readback.extract_weight_mid_kf_threshold, 45);
+    EXPECT_FLOAT_EQ(readback.extract_weight_low_kf, 0.15f);
+    EXPECT_FLOAT_EQ(readback.extract_weight_mid_kf, 0.30f);
+    EXPECT_FLOAT_EQ(readback.extract_weight_high_kf, 0.55f);
+    EXPECT_FLOAT_EQ(readback.extract_weight_large_scene, 0.22f);
+
+    // Out-of-range values clamp safely, and mid threshold stays >= low threshold.
+    TsdfVolumeConfig bad;
+    bad.min_integration_depth_m = 0.001f;
+    bad.consistency_window_size = 99;
+    bad.max_spatial_ref_bank_size = 999;
+    bad.max_rel_depth_diff = 1.5f;
+    bad.consistency_far_depth_start_m = 0.1f;
+    bad.consistency_far_depth_slope_per_m = 2.0f;
+    bad.consistency_far_depth_max_boost = 5.0f;
+    bad.extract_weight_low_kf_threshold = 50;
+    bad.extract_weight_mid_kf_threshold = 10;
+    bad.extract_weight_low_kf = 0.0f;
+    bad.extract_weight_high_kf = 9.0f;
+    manager.SetVolumeConfig(bad);
+
+    const TsdfVolumeConfig clamped = manager.GetVolumeConfig();
+    EXPECT_FLOAT_EQ(clamped.min_integration_depth_m, 0.05f);
+    EXPECT_EQ(clamped.consistency_window_size, 8u);
+    EXPECT_EQ(clamped.max_spatial_ref_bank_size, 64u);
+    EXPECT_FLOAT_EQ(clamped.max_rel_depth_diff, 0.30f);
+    EXPECT_FLOAT_EQ(clamped.consistency_far_depth_start_m, 0.5f);
+    EXPECT_FLOAT_EQ(clamped.consistency_far_depth_slope_per_m, 0.15f);
+    EXPECT_FLOAT_EQ(clamped.consistency_far_depth_max_boost, 0.20f);
+    EXPECT_EQ(clamped.extract_weight_low_kf_threshold, 50);
+    EXPECT_EQ(clamped.extract_weight_mid_kf_threshold, 50);
+    EXPECT_FLOAT_EQ(clamped.extract_weight_low_kf, 0.05f);
+    EXPECT_FLOAT_EQ(clamped.extract_weight_high_kf, 2.0f);
+
+    // Verify extraction weight threshold takes effect on a single low-weight frame.
+    constexpr int kWidth = 48;
+    constexpr int kHeight = 48;
+    const Intrinsics K{50.0f, 50.0f, 24.0f, 24.0f, kWidth, kHeight};
+    std::vector<float> depth(static_cast<size_t>(kWidth * kHeight), 0.60f);
+    std::vector<uint8_t> rgb(static_cast<size_t>(kWidth * kHeight * 3), 200);
+    manager.IntegrateKeyframe(rgb.data(), depth.data(), kWidth, kHeight, K, Eigen::Matrix4f::Identity(), 0.50f);
+
+    TsdfVolumeConfig strict_w = manager.GetVolumeConfig();
+    strict_w.extract_weight_low_kf = 1.50f;
+    manager.SetVolumeConfig(strict_w);
+    auto empty_mesh = manager.ExtractTriangleMesh();
+    EXPECT_TRUE(!empty_mesh || empty_mesh->triangles_.empty());
+
+    TsdfVolumeConfig permissive_w = manager.GetVolumeConfig();
+    permissive_w.extract_weight_low_kf = 0.20f;
+    manager.SetVolumeConfig(permissive_w);
+    auto filled_mesh = manager.ExtractTriangleMesh();
+    ASSERT_NE(filled_mesh, nullptr);
+    EXPECT_GT(filled_mesh->triangles_.size(), 20u);
+}
+
+TEST(TsdfVolumeManagerTest, PostProcessAreaScaledBudgetUsesCustomBaseMaxTriangles) {
+    // Build a planar grid covering 10 m x 10 m = 100 m^2 with many triangles.
+    auto mesh = std::make_shared<open3d::geometry::TriangleMesh>();
+    constexpr int kGrid = 40;  // 2 * 39 * 39 = 3042 triangles
+    for (int y = 0; y < kGrid; ++y) {
+        for (int x = 0; x < kGrid; ++x) {
+            mesh->vertices_.emplace_back(x * (10.0 / (kGrid - 1)), y * (10.0 / (kGrid - 1)), 0.0);
+        }
+    }
+    for (int y = 0; y < kGrid - 1; ++y) {
+        for (int x = 0; x < kGrid - 1; ++x) {
+            const int i0 = y * kGrid + x;
+            mesh->triangles_.emplace_back(i0, i0 + 1, i0 + kGrid);
+            mesh->triangles_.emplace_back(i0 + 1, i0 + kGrid + 1, i0 + kGrid);
+        }
+    }
+
+    TsdfPostProcessConfig cfg;
+    cfg.smoothing_mode = MeshSmoothingMode::kTaubin;
+    cfg.taubin_iterations = 0;
+    cfg.max_mesh_triangles = 500;
+    cfg.enable_area_scaled_triangle_budget = true;
+    cfg.area_scale_min_m2 = 6.0;
+    cfg.area_scale_max_m2 = 22.0;
+    cfg.max_area_scaled_triangles = 1800;
+
+    auto scaled = TsdfVolumeManager::PostProcessMesh(mesh, cfg);
+    ASSERT_NE(scaled, nullptr);
+    // Because area (100 m^2) >= 22 m^2, budget scales up from 500 to 1800 instead of capping at 500.
+    EXPECT_GT(scaled->triangles_.size(), 1000u);
+    EXPECT_LE(scaled->triangles_.size(), 1850u);
+}
+
 }  // namespace
 }  // namespace pocketscan

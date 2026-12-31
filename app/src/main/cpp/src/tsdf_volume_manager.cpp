@@ -207,6 +207,52 @@ TsdfPostProcessConfig TsdfVolumeManager::GetPostProcessConfig() const {
     return post_process_config_;
 }
 
+void TsdfVolumeManager::SetVolumeConfig(const TsdfVolumeConfig& config) {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    min_integration_depth_m_ = std::clamp(
+        config.min_integration_depth_m, 0.05f, std::min(1.00f, max_integration_depth_m_ - 0.10f));
+    multi_view_consistency_enabled_ = config.multi_view_consistency_enabled;
+    consistency_window_size_ = std::min<size_t>(config.consistency_window_size, 8u);
+    while (keyframe_window_.size() > consistency_window_size_) {
+        keyframe_window_.pop_front();
+    }
+    max_spatial_ref_bank_size_ = std::min<size_t>(config.max_spatial_ref_bank_size, 64u);
+    if (spatial_ref_bank_.size() > max_spatial_ref_bank_size_) {
+        spatial_ref_bank_.resize(max_spatial_ref_bank_size_);
+    }
+    max_rel_depth_diff_ = std::clamp(config.max_rel_depth_diff, 0.01f, 0.30f);
+    consistency_far_depth_start_m_ = std::clamp(config.consistency_far_depth_start_m, 0.5f, 5.0f);
+    consistency_far_depth_slope_per_m_ = std::clamp(config.consistency_far_depth_slope_per_m, 0.0f, 0.15f);
+    consistency_far_depth_max_boost_ = std::clamp(config.consistency_far_depth_max_boost, 0.0f, 0.20f);
+    extract_weight_low_kf_threshold_ = std::clamp(config.extract_weight_low_kf_threshold, 1, 100);
+    extract_weight_mid_kf_threshold_ = std::clamp(
+        config.extract_weight_mid_kf_threshold, extract_weight_low_kf_threshold_, 200);
+    extract_weight_low_kf_ = std::clamp(config.extract_weight_low_kf, 0.05f, 2.0f);
+    extract_weight_mid_kf_ = std::clamp(config.extract_weight_mid_kf, 0.05f, 2.0f);
+    extract_weight_high_kf_ = std::clamp(config.extract_weight_high_kf, 0.05f, 2.0f);
+    extract_weight_large_scene_ = std::clamp(config.extract_weight_large_scene, 0.05f, 2.0f);
+}
+
+TsdfVolumeConfig TsdfVolumeManager::GetVolumeConfig() const {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    TsdfVolumeConfig cfg;
+    cfg.min_integration_depth_m = min_integration_depth_m_;
+    cfg.multi_view_consistency_enabled = multi_view_consistency_enabled_;
+    cfg.consistency_window_size = consistency_window_size_;
+    cfg.max_spatial_ref_bank_size = max_spatial_ref_bank_size_;
+    cfg.max_rel_depth_diff = max_rel_depth_diff_;
+    cfg.consistency_far_depth_start_m = consistency_far_depth_start_m_;
+    cfg.consistency_far_depth_slope_per_m = consistency_far_depth_slope_per_m_;
+    cfg.consistency_far_depth_max_boost = consistency_far_depth_max_boost_;
+    cfg.extract_weight_low_kf_threshold = extract_weight_low_kf_threshold_;
+    cfg.extract_weight_mid_kf_threshold = extract_weight_mid_kf_threshold_;
+    cfg.extract_weight_low_kf = extract_weight_low_kf_;
+    cfg.extract_weight_mid_kf = extract_weight_mid_kf_;
+    cfg.extract_weight_high_kf = extract_weight_high_kf_;
+    cfg.extract_weight_large_scene = extract_weight_large_scene_;
+    return cfg;
+}
+
 void TsdfVolumeManager::SetExtractionMethod(
     open3d::pipelines::integration::MeshExtractionMethod method) {
     std::lock_guard<std::mutex> lock(volume_mutex_);
@@ -450,15 +496,21 @@ void TsdfVolumeManager::PrepareFilteredDepthBufferRefs(
                     }
                 }
 
+                const float eff_max_rel =
+                    max_rel_depth_diff +
+                    std::clamp(
+                        (z - consistency_far_depth_start_m_) * consistency_far_depth_slope_per_m_,
+                        0.0f,
+                        consistency_far_depth_max_boost_);
                 const float rel_diff_min = (z_proj - d_ref_min) / d_ref_min;
-                if (rel_diff_min < -max_rel_depth_diff) {
+                if (rel_diff_min < -eff_max_rel) {
                     // X_w lies in front of the surface the reference camera observed:
                     // a free-space violation, which occlusion cannot explain.
                     is_consistent = false;
                     break;
                 }
                 const float rel_diff_max = (z_proj - d_ref_max) / d_ref_max;
-                if (rel_diff_max > max_rel_depth_diff) {
+                if (rel_diff_max > eff_max_rel) {
                     // X_w lies behind the reference surface. That is either a depth
                     // error or a surface that was simply occluded in the reference view
                     // (e.g. table revealed past an object's silhouette while orbiting).
@@ -596,7 +648,7 @@ void TsdfVolumeManager::IntegrateKeyframe(
     }
 
     // Maintain lightweight depth-only spatial reference bank for non-sequential consistency
-    if (frame_weight >= 0.45f && roi_accepted > 0 && spatial_ref_bank_.size() < kMaxSpatialRefBankSize) {
+    if (frame_weight >= 0.45f && roi_accepted > 0 && spatial_ref_bank_.size() < max_spatial_ref_bank_size_) {
         bool spaced = spatial_ref_bank_.empty();
         if (!spaced) {
             const auto& last_ref = spatial_ref_bank_.back();
@@ -695,10 +747,27 @@ void TsdfVolumeManager::IntegrateKeyframe(const MetricKeyframe& keyframe) {
 }
 
 namespace {
-float ComputeAdaptiveMinExtractWeight(int integrated_keyframe_count) {
-    if (integrated_keyframe_count < 20) return 0.25f;
-    if (integrated_keyframe_count < 60) return 0.35f;
-    return 0.45f;
+float ComputeAdaptiveMinExtractWeight(
+    int integrated_keyframe_count,
+    float max_integration_depth_m,
+    int low_kf_threshold,
+    int mid_kf_threshold,
+    float low_kf_weight,
+    float mid_kf_weight,
+    float high_kf_weight,
+    float large_scene_weight) {
+    if (max_integration_depth_m > TsdfVolumeManager::kDefaultMaxIntegrationDepthM) {
+        return (integrated_keyframe_count < low_kf_threshold)
+            ? low_kf_weight
+            : large_scene_weight;
+    }
+    if (integrated_keyframe_count < low_kf_threshold) {
+        return low_kf_weight;
+    }
+    if (integrated_keyframe_count < mid_kf_threshold) {
+        return mid_kf_weight;
+    }
+    return high_kf_weight;
 }
 }  // namespace
 
@@ -709,7 +778,15 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriang
     }
     return volume_->ExtractTriangleMesh(
         extraction_method_,
-        ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_));
+        ComputeAdaptiveMinExtractWeight(
+            integrated_keyframe_count_,
+            max_integration_depth_m_,
+            extract_weight_low_kf_threshold_,
+            extract_weight_mid_kf_threshold_,
+            extract_weight_low_kf_,
+            extract_weight_mid_kf_,
+            extract_weight_high_kf_,
+            extract_weight_large_scene_));
 }
 
 std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriangleMesh(
@@ -721,7 +798,15 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractTriang
     }
     return volume_->ExtractTriangleMesh(
         method,
-        ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_),
+        ComputeAdaptiveMinExtractWeight(
+            integrated_keyframe_count_,
+            max_integration_depth_m_,
+            extract_weight_low_kf_threshold_,
+            extract_weight_mid_kf_threshold_,
+            extract_weight_low_kf_,
+            extract_weight_mid_kf_,
+            extract_weight_high_kf_,
+            extract_weight_large_scene_),
         voxel_stride);
 }
 
@@ -746,7 +831,15 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractPrevie
     if (out_stride) *out_stride = stride;
     return volume_->ExtractTriangleMesh(
         open3d::pipelines::integration::MeshExtractionMethod::SurfaceNets,
-        ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_),
+        ComputeAdaptiveMinExtractWeight(
+            integrated_keyframe_count_,
+            max_integration_depth_m_,
+            extract_weight_low_kf_threshold_,
+            extract_weight_mid_kf_threshold_,
+            extract_weight_low_kf_,
+            extract_weight_mid_kf_,
+            extract_weight_high_kf_,
+            extract_weight_large_scene_),
         stride);
 }
 
@@ -754,7 +847,10 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
     std::shared_ptr<open3d::geometry::TriangleMesh> mesh,
     size_t max_triangles) {
     TsdfPostProcessConfig cfg;
-    cfg.max_mesh_triangles = max_triangles;
+    cfg.max_mesh_triangles = (max_triangles > 0) ? max_triangles : kDefaultMaxMeshTriangles;
+    if (max_triangles > 0 && max_triangles != kDefaultMaxMeshTriangles) {
+        cfg.enable_area_scaled_triangle_budget = false;
+    }
     return PostProcessMesh(std::move(mesh), cfg);
 }
 
@@ -806,10 +902,12 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
     size_t min_cluster_triangles = 0;
     if (!cluster_n_triangles.empty()) {
         const size_t max_tri = *std::max_element(cluster_n_triangles.begin(), cluster_n_triangles.end());
-        // Remove tiny floating debris while preserving real multi-thousand-triangle sub-structures
-        // (e.g. piano bench) on large 150k+ triangle meshes.
-        min_cluster_triangles =
-            std::min<size_t>(2500, std::max<size_t>(50, max_tri / 10));
+        // Remove tiny floating debris while preserving real furniture/wall sub-structures
+        // on large room meshes.
+        const size_t divisor = std::max<size_t>(1, config.cluster_removal_max_tri_divisor);
+        min_cluster_triangles = std::min<size_t>(
+            config.max_cluster_removal_triangles,
+            std::max<size_t>(config.min_cluster_removal_triangles, max_tri / divisor));
 
         std::vector<size_t> triangles_to_remove;
         for (size_t i = 0; i < cluster_indices.size(); ++i) {
@@ -851,6 +949,23 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
     ctx.smoothing.sd_vertex_update_iterations = config.sd_vertex_update_iterations;
     ctx.smoothing.sd_closeness_weight = config.sd_closeness_weight;
     ctx.max_triangles = config.max_mesh_triangles;
+    if (config.enable_area_scaled_triangle_budget &&
+        config.max_area_scaled_triangles > config.max_mesh_triangles) {
+        double area_m2 = 0.0;
+        for (const auto& tri : mesh->triangles_) {
+            const Eigen::Vector3d& v0 = mesh->vertices_[static_cast<size_t>(tri(0))];
+            const Eigen::Vector3d& v1 = mesh->vertices_[static_cast<size_t>(tri(1))];
+            const Eigen::Vector3d& v2 = mesh->vertices_[static_cast<size_t>(tri(2))];
+            area_m2 += 0.5 * (v1 - v0).cross(v2 - v0).norm();
+        }
+        const double area_span_m2 = config.area_scale_max_m2 - config.area_scale_min_m2;
+        const double t = (area_span_m2 > 1e-6)
+            ? std::clamp((area_m2 - config.area_scale_min_m2) / area_span_m2, 0.0, 1.0)
+            : ((area_m2 >= config.area_scale_max_m2) ? 1.0 : 0.0);
+        ctx.max_triangles = static_cast<size_t>(std::lround(
+            static_cast<double>(config.max_mesh_triangles) +
+            t * static_cast<double>(config.max_area_scaled_triangles - config.max_mesh_triangles)));
+    }
     ctx.keyframes = keyframes;
     ctx.cached_envelope = cached_envelope;
     ctx.out_built_envelope = out_built_envelope;
@@ -919,12 +1034,23 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractPostPr
         cfg = post_process_config_;
         raw_mesh = volume_->ExtractTriangleMesh(
             extraction_method_,
-            ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_));
+            ComputeAdaptiveMinExtractWeight(
+                integrated_keyframe_count_,
+                max_integration_depth_m_,
+                extract_weight_low_kf_threshold_,
+                extract_weight_mid_kf_threshold_,
+                extract_weight_low_kf_,
+                extract_weight_mid_kf_,
+                extract_weight_high_kf_,
+                extract_weight_large_scene_));
     }
     if (!raw_mesh || raw_mesh->vertices_.empty() || raw_mesh->triangles_.empty()) {
         return raw_mesh;
     }
-    cfg.max_mesh_triangles = max_triangles;
+    if (max_triangles > 0 && max_triangles != kDefaultMaxMeshTriangles) {
+        cfg.max_mesh_triangles = max_triangles;
+        cfg.enable_area_scaled_triangle_budget = false;
+    }
     return PostProcessMesh(std::move(raw_mesh), cfg);
 }
 
@@ -1061,7 +1187,15 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
              pocketscan::log::GetProcessRssMb());
         raw_mesh = volume_->ExtractTriangleMesh(
             extraction_method_,
-            ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_));
+            ComputeAdaptiveMinExtractWeight(
+                integrated_keyframe_count_,
+                max_integration_depth_m_,
+                extract_weight_low_kf_threshold_,
+                extract_weight_mid_kf_threshold_,
+                extract_weight_low_kf_,
+                extract_weight_mid_kf_,
+                extract_weight_high_kf_,
+                extract_weight_large_scene_));
     }
     const double extract_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_extract_start).count();
@@ -1096,7 +1230,10 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
             LOGI("ExtractAndExportMesh cam sidecar: ok=%d, %.1fms", cam_saved ? 1 : 0, cam_ms);
         }
     }
-    cfg.max_mesh_triangles = max_triangles;
+    if (max_triangles > 0 && max_triangles != kDefaultMaxMeshTriangles) {
+        cfg.max_mesh_triangles = max_triangles;
+        cfg.enable_area_scaled_triangle_budget = false;
+    }
     std::shared_ptr<open3d::geometry::TriangleMesh> built_env;
     auto mesh = PostProcessMesh(
         std::move(raw_mesh), cfg, keyframes, nullptr, &built_env,

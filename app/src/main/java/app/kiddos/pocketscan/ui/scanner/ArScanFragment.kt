@@ -270,6 +270,8 @@ class ArScanFragment : Fragment() {
         engine.setBaConfig(config.baSettings)
         engine.setSequentialIcpConfig(config.sequentialIcpSettings)
         engine.setExportMultiViewRefinementConfig(config.exportMultiViewRefinement)
+        engine.setTsdfVolumeConfig(config.tsdfVolumeSettings)
+        engine.setMeshPostProcessSettings(config.meshPostProcessSettings)
         engine.setDepthRefinementMode(config.depthRefinementMode)
         engine.setMeshSmoothingMode(config.meshSmoothingMode)
         engine.setExportOptions(config.exportOptions)

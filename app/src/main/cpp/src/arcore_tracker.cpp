@@ -511,6 +511,12 @@ bool ArCoreTracker::EvaluateAndUpdateSharpnessGate(float frame_sharpness) {
         const float alpha = fast_motion ? 0.10f : 0.15f;
         running_sharpness_baseline_ =
             alpha * frame_sharpness + (1.0f - alpha) * running_sharpness_baseline_;
+    } else {
+        // Decay gently even on rejected frames so sustained smooth-wall/floor sweeps
+        // recover instead of deadlocking the keyframe gatekeeper.
+        const float alpha = std::clamp(gatekeeper_config_.rejected_sharpness_baseline_decay, 0.0f, 0.25f);
+        running_sharpness_baseline_ =
+            alpha * frame_sharpness + (1.0f - alpha) * running_sharpness_baseline_;
     }
 
     return rejected;

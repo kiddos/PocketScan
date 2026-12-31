@@ -242,6 +242,8 @@ public:
     const KeyframeGatekeeperConfig& GetGatekeeperConfig() const noexcept;
     void SetPostProcessConfig(const TsdfPostProcessConfig& config);
     TsdfPostProcessConfig GetPostProcessConfig() const;
+    void SetTsdfVolumeConfig(const TsdfVolumeConfig& config);
+    TsdfVolumeConfig GetTsdfVolumeConfig() const;
 
     void SetDepthRefinementMode(DepthRefinementMode mode);
     void SetMeshSmoothingMode(MeshSmoothingMode mode);
@@ -303,7 +305,7 @@ public:
     MeshExportSummary ExtractAndExportMesh(
         const std::string& output_glb_path,
         const std::string& output_obj_path,
-        size_t max_triangles = TsdfVolumeManager::kDefaultMaxMeshTriangles,
+        size_t max_triangles = 0,
         const std::string& raw_mesh_cache_path = "");
 
     /**
@@ -330,8 +332,8 @@ public:
         int dst_w,
         int dst_h,
         std::vector<uint8_t>& out_rgba,
-        float min_depth_m = TsdfVolumeManager::kMinIntegrationDepthM,
-        float max_depth_m = TsdfVolumeManager::kMaxIntegrationDepthM) const;
+        float min_depth_m = TsdfVolumeManager::kDefaultMinIntegrationDepthM,
+        float max_depth_m = TsdfVolumeManager::kDefaultMaxIntegrationDepthM) const;
     void GetRoiWireframeVertices(std::vector<float>& out_vertices) const;
 
     /**

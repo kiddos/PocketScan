@@ -131,12 +131,40 @@ object ScanConfigPrefsCodec {
     private const val KEY_EXPORT_CUTAWAY_PADDING_MM = "export.cutaway_padding_mm"
     private const val KEY_EXPORT_CUTAWAY_SEAL_PINHOLES = "export.cutaway_seal_pinholes"
 
+    // TsdfVolumeSettings (14 fields)
+    private const val KEY_TSDF_MIN_INTEGRATION_DEPTH_M = "tsdf.min_integration_depth_m"
+    private const val KEY_TSDF_MV_CONSISTENCY_ENABLED = "tsdf.mv_consistency_enabled"
+    private const val KEY_TSDF_CONSISTENCY_WINDOW_SIZE = "tsdf.consistency_window_size"
+    private const val KEY_TSDF_MAX_SPATIAL_REF_BANK_SIZE = "tsdf.max_spatial_ref_bank_size"
+    private const val KEY_TSDF_MAX_REL_DEPTH_DIFF = "tsdf.max_rel_depth_diff"
+    private const val KEY_TSDF_FAR_DEPTH_START_M = "tsdf.far_depth_start_m"
+    private const val KEY_TSDF_FAR_DEPTH_SLOPE_PER_M = "tsdf.far_depth_slope_per_m"
+    private const val KEY_TSDF_FAR_DEPTH_MAX_BOOST = "tsdf.far_depth_max_boost"
+    private const val KEY_TSDF_EXTRACT_WEIGHT_LOW_KF_THR = "tsdf.extract_weight_low_kf_thr"
+    private const val KEY_TSDF_EXTRACT_WEIGHT_MID_KF_THR = "tsdf.extract_weight_mid_kf_thr"
+    private const val KEY_TSDF_EXTRACT_WEIGHT_LOW_KF = "tsdf.extract_weight_low_kf"
+    private const val KEY_TSDF_EXTRACT_WEIGHT_MID_KF = "tsdf.extract_weight_mid_kf"
+    private const val KEY_TSDF_EXTRACT_WEIGHT_HIGH_KF = "tsdf.extract_weight_high_kf"
+    private const val KEY_TSDF_EXTRACT_WEIGHT_LARGE_SCENE = "tsdf.extract_weight_large_scene"
+
+    // MeshPostProcessSettings (8 fields)
+    private const val KEY_PP_MAX_MESH_TRIANGLES = "postproc.max_mesh_triangles"
+    private const val KEY_PP_ENABLE_AREA_SCALED_BUDGET = "postproc.enable_area_scaled_budget"
+    private const val KEY_PP_AREA_SCALE_MIN_M2 = "postproc.area_scale_min_m2"
+    private const val KEY_PP_AREA_SCALE_MAX_M2 = "postproc.area_scale_max_m2"
+    private const val KEY_PP_MAX_AREA_SCALED_TRIANGLES = "postproc.max_area_scaled_triangles"
+    private const val KEY_PP_MIN_CLUSTER_REMOVAL_TRIS = "postproc.min_cluster_removal_tris"
+    private const val KEY_PP_MAX_CLUSTER_REMOVAL_TRIS = "postproc.max_cluster_removal_tris"
+    private const val KEY_PP_CLUSTER_REMOVAL_MAX_TRI_DIV = "postproc.cluster_removal_max_tri_div"
+
     fun load(storage: ScanConfigStorage): ScanConfig {
         val d = ScanConfig()
         val dBa = d.baSettings
         val dIcp = d.sequentialIcpSettings
         val dMv = d.exportMultiViewRefinement
         val dExp = d.exportOptions
+        val dTsdf = d.tsdfVolumeSettings
+        val dPp = d.meshPostProcessSettings
 
         val ba = BaSettings(
             enabled = storage.getBoolean(KEY_BA_ENABLED, dBa.enabled),
@@ -207,6 +235,64 @@ object ScanConfigPrefsCodec {
             cutawaySealPinholes = storage.getBoolean(KEY_EXPORT_CUTAWAY_SEAL_PINHOLES, dExp.cutawaySealPinholes)
         )
 
+        val tsdf = TsdfVolumeSettings(
+            minIntegrationDepthM = storage.getFloat(KEY_TSDF_MIN_INTEGRATION_DEPTH_M, dTsdf.minIntegrationDepthM),
+            multiViewConsistencyEnabled = storage.getBoolean(
+                KEY_TSDF_MV_CONSISTENCY_ENABLED,
+                dTsdf.multiViewConsistencyEnabled
+            ),
+            consistencyWindowSize = storage.getInt(KEY_TSDF_CONSISTENCY_WINDOW_SIZE, dTsdf.consistencyWindowSize),
+            maxSpatialRefBankSize = storage.getInt(KEY_TSDF_MAX_SPATIAL_REF_BANK_SIZE, dTsdf.maxSpatialRefBankSize),
+            maxRelativeDepthDiff = storage.getFloat(KEY_TSDF_MAX_REL_DEPTH_DIFF, dTsdf.maxRelativeDepthDiff),
+            consistencyFarDepthStartM = storage.getFloat(KEY_TSDF_FAR_DEPTH_START_M, dTsdf.consistencyFarDepthStartM),
+            consistencyFarDepthSlopePerM = storage.getFloat(
+                KEY_TSDF_FAR_DEPTH_SLOPE_PER_M,
+                dTsdf.consistencyFarDepthSlopePerM
+            ),
+            consistencyFarDepthMaxBoost = storage.getFloat(
+                KEY_TSDF_FAR_DEPTH_MAX_BOOST,
+                dTsdf.consistencyFarDepthMaxBoost
+            ),
+            extractWeightLowKfThreshold = storage.getInt(
+                KEY_TSDF_EXTRACT_WEIGHT_LOW_KF_THR,
+                dTsdf.extractWeightLowKfThreshold
+            ),
+            extractWeightMidKfThreshold = storage.getInt(
+                KEY_TSDF_EXTRACT_WEIGHT_MID_KF_THR,
+                dTsdf.extractWeightMidKfThreshold
+            ),
+            extractWeightLowKf = storage.getFloat(KEY_TSDF_EXTRACT_WEIGHT_LOW_KF, dTsdf.extractWeightLowKf),
+            extractWeightMidKf = storage.getFloat(KEY_TSDF_EXTRACT_WEIGHT_MID_KF, dTsdf.extractWeightMidKf),
+            extractWeightHighKf = storage.getFloat(KEY_TSDF_EXTRACT_WEIGHT_HIGH_KF, dTsdf.extractWeightHighKf),
+            extractWeightLargeScene = storage.getFloat(
+                KEY_TSDF_EXTRACT_WEIGHT_LARGE_SCENE,
+                dTsdf.extractWeightLargeScene
+            )
+        )
+
+        val pp = MeshPostProcessSettings(
+            maxMeshTriangles = storage.getInt(KEY_PP_MAX_MESH_TRIANGLES, dPp.maxMeshTriangles),
+            enableAreaScaledTriangleBudget = storage.getBoolean(
+                KEY_PP_ENABLE_AREA_SCALED_BUDGET,
+                dPp.enableAreaScaledTriangleBudget
+            ),
+            areaScaleMinM2 = storage.getFloat(KEY_PP_AREA_SCALE_MIN_M2, dPp.areaScaleMinM2),
+            areaScaleMaxM2 = storage.getFloat(KEY_PP_AREA_SCALE_MAX_M2, dPp.areaScaleMaxM2),
+            maxAreaScaledTriangles = storage.getInt(KEY_PP_MAX_AREA_SCALED_TRIANGLES, dPp.maxAreaScaledTriangles),
+            minClusterRemovalTriangles = storage.getInt(
+                KEY_PP_MIN_CLUSTER_REMOVAL_TRIS,
+                dPp.minClusterRemovalTriangles
+            ),
+            maxClusterRemovalTriangles = storage.getInt(
+                KEY_PP_MAX_CLUSTER_REMOVAL_TRIS,
+                dPp.maxClusterRemovalTriangles
+            ),
+            clusterRemovalMaxTriDivisor = storage.getInt(
+                KEY_PP_CLUSTER_REMOVAL_MAX_TRI_DIV,
+                dPp.clusterRemovalMaxTriDivisor
+            )
+        )
+
         return ScanConfig(
             qualityPreset = VoxelQualityPreset.fromOrdinal(
                 storage.getInt(KEY_QUALITY_PRESET, d.qualityPreset.ordinal)
@@ -227,7 +313,9 @@ object ScanConfigPrefsCodec {
             exportOptions = exp,
             baSettings = ba,
             sequentialIcpSettings = icp,
-            exportMultiViewRefinement = mv
+            exportMultiViewRefinement = mv,
+            tsdfVolumeSettings = tsdf,
+            meshPostProcessSettings = pp
         )
     }
 
@@ -236,6 +324,8 @@ object ScanConfigPrefsCodec {
         val icp = config.sequentialIcpSettings
         val mv = config.exportMultiViewRefinement
         val exp = config.exportOptions
+        val tsdf = config.tsdfVolumeSettings
+        val pp = config.meshPostProcessSettings
 
         storage.edit {
             putInt(KEY_QUALITY_PRESET, config.qualityPreset.ordinal)
@@ -299,6 +389,30 @@ object ScanConfigPrefsCodec {
             putFloat(KEY_EXPORT_SHELL_CLOSING_MM, exp.shellClosingRadiusMm)
             putFloat(KEY_EXPORT_CUTAWAY_PADDING_MM, exp.cutawayPaddingMm)
             putBoolean(KEY_EXPORT_CUTAWAY_SEAL_PINHOLES, exp.cutawaySealPinholes)
+
+            putFloat(KEY_TSDF_MIN_INTEGRATION_DEPTH_M, tsdf.minIntegrationDepthM)
+            putBoolean(KEY_TSDF_MV_CONSISTENCY_ENABLED, tsdf.multiViewConsistencyEnabled)
+            putInt(KEY_TSDF_CONSISTENCY_WINDOW_SIZE, tsdf.consistencyWindowSize)
+            putInt(KEY_TSDF_MAX_SPATIAL_REF_BANK_SIZE, tsdf.maxSpatialRefBankSize)
+            putFloat(KEY_TSDF_MAX_REL_DEPTH_DIFF, tsdf.maxRelativeDepthDiff)
+            putFloat(KEY_TSDF_FAR_DEPTH_START_M, tsdf.consistencyFarDepthStartM)
+            putFloat(KEY_TSDF_FAR_DEPTH_SLOPE_PER_M, tsdf.consistencyFarDepthSlopePerM)
+            putFloat(KEY_TSDF_FAR_DEPTH_MAX_BOOST, tsdf.consistencyFarDepthMaxBoost)
+            putInt(KEY_TSDF_EXTRACT_WEIGHT_LOW_KF_THR, tsdf.extractWeightLowKfThreshold)
+            putInt(KEY_TSDF_EXTRACT_WEIGHT_MID_KF_THR, tsdf.extractWeightMidKfThreshold)
+            putFloat(KEY_TSDF_EXTRACT_WEIGHT_LOW_KF, tsdf.extractWeightLowKf)
+            putFloat(KEY_TSDF_EXTRACT_WEIGHT_MID_KF, tsdf.extractWeightMidKf)
+            putFloat(KEY_TSDF_EXTRACT_WEIGHT_HIGH_KF, tsdf.extractWeightHighKf)
+            putFloat(KEY_TSDF_EXTRACT_WEIGHT_LARGE_SCENE, tsdf.extractWeightLargeScene)
+
+            putInt(KEY_PP_MAX_MESH_TRIANGLES, pp.maxMeshTriangles)
+            putBoolean(KEY_PP_ENABLE_AREA_SCALED_BUDGET, pp.enableAreaScaledTriangleBudget)
+            putFloat(KEY_PP_AREA_SCALE_MIN_M2, pp.areaScaleMinM2)
+            putFloat(KEY_PP_AREA_SCALE_MAX_M2, pp.areaScaleMaxM2)
+            putInt(KEY_PP_MAX_AREA_SCALED_TRIANGLES, pp.maxAreaScaledTriangles)
+            putInt(KEY_PP_MIN_CLUSTER_REMOVAL_TRIS, pp.minClusterRemovalTriangles)
+            putInt(KEY_PP_MAX_CLUSTER_REMOVAL_TRIS, pp.maxClusterRemovalTriangles)
+            putInt(KEY_PP_CLUSTER_REMOVAL_MAX_TRI_DIV, pp.clusterRemovalMaxTriDivisor)
         }
     }
 }

@@ -15,6 +15,9 @@ def main() -> int:
         sfm_height=1280,
         high_sensitivity_sift=True,
         use_sequential_plus_loop_matching=True,
+        use_global_mapping=True,
+        fixed_focal_px_full=1615.05,
+        min_loop_inliers=80,
     )
 
 
