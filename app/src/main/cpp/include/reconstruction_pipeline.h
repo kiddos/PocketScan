@@ -45,6 +45,10 @@ struct ScanProgress {
     float trans_distance = 0.0f;
     int live_arcore_points = 0;
     int live_sift_points = 0;
+    float tsdf_memory_mb = 0.0f;
+    float tsdf_memory_limit_mb = 0.0f;
+    float process_rss_mb = 0.0f;
+    bool tsdf_memory_budget_reached = false;
 };
 
 /**
@@ -434,6 +438,7 @@ private:
     bool AreQueuesAndWorkersIdle() const noexcept;
     void ClearPreviewMesh();
     void MaybeUpdatePreviewMesh(int integrated_keyframes);
+    void RefreshMemoryTelemetry() noexcept;
 
     // Dedicated background worker threads
     std::thread depth_worker_;
@@ -451,6 +456,10 @@ private:
 
     // Lock-free atomic telemetry read by OnDrawFrame() with zero lock contention
     alignas(64) std::atomic<float> last_inference_ms_{0.0f};
+    std::atomic<float> tsdf_memory_mb_{0.0f};
+    std::atomic<float> tsdf_memory_limit_mb_{0.0f};
+    std::atomic<float> process_rss_mb_{0.0f};
+    std::atomic<bool> tsdf_memory_budget_reached_{false};
 
     // Condition variables for low-power background worker wakeup and queue draining
     mutable std::mutex worker_mutex_;

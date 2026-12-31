@@ -68,6 +68,10 @@ struct MockCreatedObject : public _jobject {
     float trans_distance = 0.0f;
     int live_arcore_points = 0;
     int live_sift_points = 0;
+    float tsdf_memory_mb = 0.0f;
+    float tsdf_memory_limit_mb = 0.0f;
+    float process_rss_mb = 0.0f;
+    bool tsdf_memory_budget_reached = false;
 
     bool success = false;
     int vertex_count = 0;
@@ -119,7 +123,7 @@ jmethodID MockGetMethodID(
     const std::string method_sig(sig);
     if (clazz == &g_mock_jni->scan_progress_cls &&
         method_name == "<init>" &&
-        method_sig == "(IFFIIFFFFFFFII)V") {
+        method_sig == "(IFFIIFFFFFFFIIFFFZ)V") {
         return reinterpret_cast<jmethodID>(g_mock_jni->scan_progress_ctor_token);
     }
     if (clazz == &g_mock_jni->mesh_summary_cls &&
@@ -156,6 +160,10 @@ jobject MockNewObjectV(
         obj->trans_distance = static_cast<float>(va_arg(args, double));
         obj->live_arcore_points = va_arg(args, jint);
         obj->live_sift_points = va_arg(args, jint);
+        obj->tsdf_memory_mb = static_cast<float>(va_arg(args, double));
+        obj->tsdf_memory_limit_mb = static_cast<float>(va_arg(args, double));
+        obj->process_rss_mb = static_cast<float>(va_arg(args, double));
+        obj->tsdf_memory_budget_reached = (va_arg(args, int) != 0);
     } else if (clazz == &g_mock_jni->mesh_summary_cls &&
                ctor_id == g_mock_jni->mesh_summary_ctor_token) {
         obj->kind = MockObjectKind::kMeshExportSummary;

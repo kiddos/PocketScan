@@ -66,6 +66,7 @@ class ArScanFragment : Fragment() {
     private var isScanning = false
     private var isReconstructing = false
     private var latestKeyframeCount = 0
+    private var memoryBudgetWarningShown = false
     private var scanDotAnimator: ObjectAnimator? = null
 
     private val cameraPermissionLauncher = registerForActivityResult(
@@ -176,6 +177,7 @@ class ArScanFragment : Fragment() {
     }
 
     private fun initializeNativeEngine(config: ScanConfig) {
+        memoryBudgetWarningShown = false
         val ctx = requireContext()
         val initialized = engine.init(
             assetManager = ctx.assets,
@@ -277,6 +279,7 @@ class ArScanFragment : Fragment() {
     }
 
     private fun reconfigureEngineOnIo() {
+        memoryBudgetWarningShown = false
         val currentConfig = scanConfig
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             val ctx = context ?: return@launch
@@ -339,6 +342,7 @@ class ArScanFragment : Fragment() {
                 isScanning = false
                 engine.setCaptureEnabled(false)
                 latestKeyframeCount = 0
+                memoryBudgetWarningShown = false
                 updateScanningUi()
                 viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                     engine.resetVolume()
@@ -595,7 +599,55 @@ class ArScanFragment : Fragment() {
             }
         )
 
+        val rssStr = if (progress.processRssMb >= 1024f) {
+            String.format(Locale.US, "%.2f GB", progress.processRssMb / 1024f)
+        } else {
+            String.format(Locale.US, "%.0f MB", progress.processRssMb)
+        }
+        val usageRatio = if (progress.tsdfMemoryLimitMb > 0f) {
+            binding.tvMemoryUsage.text = String.format(
+                Locale.US,
+                "TSDF: %.0f/%.0f MB | RSS: %s",
+                progress.tsdfMemoryMb,
+                progress.tsdfMemoryLimitMb,
+                rssStr
+            )
+            (progress.tsdfMemoryMb / progress.tsdfMemoryLimitMb).coerceIn(0f, 1f)
+        } else {
+            binding.tvMemoryUsage.text = String.format(
+                Locale.US,
+                "TSDF: %.0f MB | RSS: %s",
+                progress.tsdfMemoryMb,
+                rssStr
+            )
+            0f
+        }
+        binding.pbTsdfMemory.visibility = View.VISIBLE
+        binding.pbTsdfMemory.progress = (usageRatio * 100f).toInt()
+        val (barColor, memTextColor) = when {
+            progress.tsdfMemoryBudgetReached || usageRatio >= 0.90f -> "#F87171" to "#F87171"
+            usageRatio >= 0.75f -> "#FBBF24" to "#FBBF24"
+            else -> "#34D399" to "#D1D5DB"
+        }
+        binding.pbTsdfMemory.progressTintList =
+            ColorStateList.valueOf(Color.parseColor(barColor))
+        binding.tvMemoryUsage.setTextColor(Color.parseColor(memTextColor))
+
+        if (progress.tsdfMemoryBudgetReached && !memoryBudgetWarningShown) {
+            memoryBudgetWarningShown = true
+            context?.let { ctx ->
+                Toast.makeText(
+                    ctx,
+                    "TSDF memory cap reached — tap Finish to export or continue refining",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
         val (bannerText, bannerColor) = when {
+            isScanning && progress.tsdfMemoryBudgetReached -> {
+                "Memory cap reached — Refining existing surfaces; tap Finish to export" to "#F87171"
+            }
             !isScanning && progress.trackingState == ScanProgress.TRACKING_STATE_TRACKING -> {
                 "Ready — Tracking Active, tap Start Scan" to "#93C5FD"
             }

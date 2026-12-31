@@ -19,7 +19,11 @@ data class ScanProgress(
     val transZ: Float = 0f,
     val transDistance: Float = 0f,
     val liveArcorePoints: Int = 0,
-    val liveSiftPoints: Int = 0
+    val liveSiftPoints: Int = 0,
+    val tsdfMemoryMb: Float = 0f,
+    val tsdfMemoryLimitMb: Float = 0f,
+    val processRssMb: Float = 0f,
+    val tsdfMemoryBudgetReached: Boolean = false
 ) {
     constructor(
         keyframeCount: Int,
@@ -33,7 +37,7 @@ data class ScanProgress(
         lastScaleFactor,
         matchedSparsePoints,
         trackingState,
-        0f, 0f, 0f, 0f, 0f, 0f, 0f, 0, 0
+        0f, 0f, 0f, 0f, 0f, 0f, 0f, 0, 0, 0f, 0f, 0f, false
     )
 
     companion object {

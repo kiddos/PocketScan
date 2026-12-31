@@ -190,6 +190,7 @@ bool ReconstructionPipeline::Init(const PipelineConfig& config) {
     last_scale_factor_.store(1.0f, std::memory_order_relaxed);
     matched_sparse_points_.store(0, std::memory_order_relaxed);
     tracking_state_.store(static_cast<int>(AR_TRACKING_STATE_PAUSED), std::memory_order_relaxed);
+    RefreshMemoryTelemetry();
 
     {
         std::lock_guard<std::mutex> lock(overlay_mutex_);
@@ -323,6 +324,7 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
     last_inference_ms_.store(0.0f, std::memory_order_relaxed);
     last_scale_factor_.store(1.0f, std::memory_order_relaxed);
     matched_sparse_points_.store(0, std::memory_order_relaxed);
+    RefreshMemoryTelemetry();
 
     {
         std::lock_guard<std::mutex> lock(overlay_mutex_);
@@ -673,6 +675,7 @@ void ReconstructionPipeline::ResetVolume() {
     last_inference_ms_.store(0.0f, std::memory_order_relaxed);
     last_scale_factor_.store(1.0f, std::memory_order_relaxed);
     matched_sparse_points_.store(0, std::memory_order_relaxed);
+    RefreshMemoryTelemetry();
 
     {
         std::lock_guard<std::mutex> lock(overlay_mutex_);
@@ -985,7 +988,24 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
         LOGE("ExtractAndExportMesh aborted with std::bad_alloc (rss=%.1fMB)",
              pocketscan::log::GetProcessRssMb());
     }
+    RefreshMemoryTelemetry();
     return summary;
+}
+
+void ReconstructionPipeline::RefreshMemoryTelemetry() noexcept {
+    constexpr float kBytesToMiB = 1.0f / (1024.0f * 1024.0f);
+    tsdf_memory_mb_.store(
+        static_cast<float>(tsdf_manager_.GetAllocatedBytesEstimate()) * kBytesToMiB,
+        std::memory_order_relaxed);
+    tsdf_memory_limit_mb_.store(
+        static_cast<float>(tsdf_manager_.GetMaxMemoryBytes()) * kBytesToMiB,
+        std::memory_order_relaxed);
+    process_rss_mb_.store(
+        static_cast<float>(pocketscan::log::GetProcessRssMb()),
+        std::memory_order_relaxed);
+    tsdf_memory_budget_reached_.store(
+        tsdf_manager_.IsMemoryBudgetReached(),
+        std::memory_order_relaxed);
 }
 
 ScanProgress ReconstructionPipeline::GetScanProgress() const noexcept {
@@ -1007,6 +1027,10 @@ ScanProgress ReconstructionPipeline::GetScanProgress() const noexcept {
     progress.trans_distance = arcore_tracker_.GetPositionTransitionDistance();
     progress.live_arcore_points = arcore_tracker_.GetLastValidFeaturePoints();
     progress.live_sift_points = arcore_tracker_.GetLastLiveSiftPoints();
+    progress.tsdf_memory_mb = tsdf_memory_mb_.load(std::memory_order_relaxed);
+    progress.tsdf_memory_limit_mb = tsdf_memory_limit_mb_.load(std::memory_order_relaxed);
+    progress.process_rss_mb = process_rss_mb_.load(std::memory_order_relaxed);
+    progress.tsdf_memory_budget_reached = tsdf_memory_budget_reached_.load(std::memory_order_relaxed);
     return progress;
 }
 
@@ -1679,6 +1703,7 @@ void ReconstructionPipeline::ProcessTsdfQueueItem(TsdfQueueItem&& item) {
 
 void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyframe& metric_kf) {
     tsdf_manager_.IntegrateKeyframe(metric_kf);
+    RefreshMemoryTelemetry();
     {
         std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
         if (integrated_keyframes_.size() < kMaxCachedKeyframesForReintegration) {

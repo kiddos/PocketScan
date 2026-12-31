@@ -56,6 +56,10 @@ struct MockCreatedObject : public _jobject {
     float trans_distance = 0.0f;
     int live_arcore_points = 0;
     int live_sift_points = 0;
+    float tsdf_memory_mb = 0.0f;
+    float tsdf_memory_limit_mb = 0.0f;
+    float process_rss_mb = 0.0f;
+    bool tsdf_memory_budget_reached = false;
 
     // MeshExportSummary fields
     bool success = false;
@@ -141,7 +145,7 @@ jmethodID MockGetMethodID(
     const std::string method_sig(sig);
     if (clazz == &g_mock_jni->scan_progress_cls &&
         method_name == "<init>" &&
-        method_sig == "(IFFIIFFFFFFFII)V") {
+        method_sig == "(IFFIIFFFFFFFIIFFFZ)V") {
         return reinterpret_cast<jmethodID>(g_mock_jni->scan_progress_ctor_token);
     }
     if (clazz == &g_mock_jni->mesh_summary_cls &&
@@ -183,6 +187,10 @@ jobject MockNewObjectV(
         obj->trans_distance = static_cast<float>(va_arg(args, double));
         obj->live_arcore_points = va_arg(args, jint);
         obj->live_sift_points = va_arg(args, jint);
+        obj->tsdf_memory_mb = static_cast<float>(va_arg(args, double));
+        obj->tsdf_memory_limit_mb = static_cast<float>(va_arg(args, double));
+        obj->process_rss_mb = static_cast<float>(va_arg(args, double));
+        obj->tsdf_memory_budget_reached = (va_arg(args, int) != 0);
     } else if (clazz == &g_mock_jni->mesh_summary_cls &&
                ctor_id == g_mock_jni->mesh_summary_ctor_token) {
         obj->kind = MockObjectKind::kMeshExportSummary;
@@ -591,6 +599,22 @@ TEST(ReconstructionPipelineJniTest, JniBridgeLifecycleClassCachingAndMethodContr
     EXPECT_GT(parsed_progress->last_scale_factor, 0.0f);
     EXPECT_GE(parsed_progress->matched_sparse_points, 12);
     EXPECT_EQ(parsed_progress->tracking_state, static_cast<int>(AR_TRACKING_STATE_TRACKING));
+    EXPECT_GT(parsed_progress->tsdf_memory_mb, 0.0f);
+    EXPECT_GE(parsed_progress->tsdf_memory_limit_mb, 0.0f);
+    EXPECT_GT(parsed_progress->process_rss_mb, 0.0f);
+    EXPECT_FALSE(parsed_progress->tsdf_memory_budget_reached);
+
+    // 4b. Verify memory telemetry round-trips via nativeOnDrawFrame using cached ctor
+    jobject progress_obj_3 =
+        Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeOnDrawFrame(
+            env, nullptr, handle, /*camera_texture_id=*/7);
+    ASSERT_NE(progress_obj_3, nullptr);
+    const auto* parsed_progress_3 = static_cast<MockCreatedObject*>(progress_obj_3);
+    EXPECT_EQ(parsed_progress_3->kind, MockObjectKind::kScanProgress);
+    EXPECT_GT(parsed_progress_3->tsdf_memory_mb, 0.0f);
+    EXPECT_GE(parsed_progress_3->tsdf_memory_limit_mb, 0.0f);
+    EXPECT_GT(parsed_progress_3->process_rss_mb, 0.0f);
+    EXPECT_FALSE(parsed_progress_3->tsdf_memory_budget_reached);
 
     // 5. Verify nativeExtractAndExportMesh flushes queues and returns MeshExportSummary
     const std::filesystem::path tmp_dir =
