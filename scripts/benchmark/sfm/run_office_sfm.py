@@ -12,13 +12,6 @@ import numpy as np
 import pycolmap
 from scipy.spatial import cKDTree
 
-ROOT = Path("data/office")
-VIDEO_PATH = ROOT / "office.mp4"
-RGB_DIR = ROOT / "rgb"
-SFM_DIR = Path("build-host/office_sfm")
-OUT_VIS = Path("test-result/office/sfm")
-OUT_VIS.mkdir(parents=True, exist_ok=True)
-
 
 def get_monotonic_timestamps(video_path: Path, expected_count: int) -> np.ndarray:
     out = subprocess.check_output(
@@ -37,7 +30,7 @@ def get_monotonic_timestamps(video_path: Path, expected_count: int) -> np.ndarra
         text=True,
     )
     ts = [float(line.strip()) for line in out.splitlines() if line.strip()]
-    if len(ts) != expected_count:
+    if len(ts) < expected_count:
         out_pkt = subprocess.check_output(
             [
                 "ffprobe",
@@ -53,95 +46,150 @@ def get_monotonic_timestamps(video_path: Path, expected_count: int) -> np.ndarra
             ],
             text=True,
         )
-        ts = sorted(float(line.strip()) for line in out_pkt.splitlines() if line.strip())
-    assert len(ts) == expected_count, f"Timestamp count mismatch: {len(ts)} vs {expected_count}"
+        pkt_ts = sorted(float(line.strip()) for line in out_pkt.splitlines() if line.strip())
+        if len(pkt_ts) >= len(ts):
+            ts = pkt_ts
+    if len(ts) > expected_count:
+        print(
+            f"Warning: ffprobe returned {len(ts)} timestamps for {expected_count} decoded frames; "
+            f"slicing to first {expected_count}."
+        )
+        ts = ts[:expected_count]
+    assert len(ts) == expected_count, (
+        f"Timestamp count mismatch: {len(ts)} ffprobe timestamps vs {expected_count} decoded frames "
+        f"for {video_path}"
+    )
     ts_arr = np.array(ts, dtype=np.float64)
     ts_arr -= ts_arr[0]
     assert np.all(np.diff(ts_arr) > 0), "Timestamps are not strictly monotonically increasing!"
     return ts_arr
 
 
-def main() -> int:
-    assert VIDEO_PATH.exists(), f"Missing {VIDEO_PATH}"
-    cap = cv2.VideoCapture(str(VIDEO_PATH))
-    assert cap.isOpened(), f"Failed to open {VIDEO_PATH}"
+def run_office_video_sfm(
+    dataset_name: str,
+    video_filename: str,
+    cam_height_m: float = 1.45,
+    roi_cam_xz_max_m: float = 2.50,
+    roi_y_min_m: float = -0.03,
+    roi_y_max_m: float = 1.80,
+    vis_y_max_m: float = 2.20,
+    sample_stride: int = 5,
+    sfm_width: int = 540,
+    sfm_height: int = 960,
+    high_sensitivity_sift: bool = False,
+    use_sequential_plus_loop_matching: bool = False,
+) -> int:
+    root = Path("data") / dataset_name
+    video_path = root / video_filename
+    rgb_dir = root / "rgb"
+    sfm_dir = Path("build-host") / f"{dataset_name}_sfm"
+    out_vis = Path("test-result") / dataset_name / "sfm"
+    out_vis.mkdir(parents=True, exist_ok=True)
 
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    sample_indices = list(range(0, total_frames, 5))
-    if sample_indices[-1] != total_frames - 1:
-        sample_indices.append(total_frames - 1)
-    sample_set = set(sample_indices)
+    assert video_path.exists(), f"Missing {video_path}"
+    cap = cv2.VideoCapture(str(video_path))
+    assert cap.isOpened(), f"Failed to open {video_path}"
 
-    print(f"[1/5] Decoding {VIDEO_PATH} (total={total_frames}, sampling {len(sample_indices)} frames)...")
-    timestamps_all = get_monotonic_timestamps(VIDEO_PATH, total_frames)
+    est_total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    print(f"[1/5] Decoding {video_path} (CAP_PROP_FRAME_COUNT={est_total_frames}, stride={sample_stride})...")
 
-    RGB_DIR.mkdir(parents=True, exist_ok=True)
+    rgb_dir.mkdir(parents=True, exist_ok=True)
     sampled_frames = {}
     sharpness_by_idx = {}
+    last_bgr = None
     idx = 0
     while True:
         ok, bgr = cap.read()
         if not ok:
             break
-        if idx in sample_set:
-            if idx == 0:
-                h, w = bgr.shape[:2]
-                assert w == 1080 and h == 1920, f"Expected 1080x1920 portrait, got {w}x{h}"
+        if idx == 0:
+            h, w = bgr.shape[:2]
+            assert w == 1080 and h == 1920, f"Expected 1080x1920 portrait, got {w}x{h}"
+        if idx % sample_stride == 0:
             gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
             small = cv2.resize(gray, (270, 480), interpolation=cv2.INTER_AREA)
             sharpness_by_idx[idx] = float(cv2.Laplacian(small, cv2.CV_64F).var())
 
             fname = f"frame_{idx + 1:04d}.png"
-            out_png = RGB_DIR / fname
+            out_png = rgb_dir / fname
             if not out_png.exists():
                 cv2.imwrite(str(out_png), bgr)
             sampled_frames[idx] = bgr
+        last_bgr = bgr
         idx += 1
     cap.release()
-    assert idx == total_frames, f"Decoded {idx} frames vs {total_frames}"
 
-    with open(ROOT / "rgb.txt", "w") as f:
+    decoded_count = idx
+    assert decoded_count > 0, f"Decoded 0 frames from {video_path}"
+    if est_total_frames != decoded_count:
+        print(
+            f"Note: CAP_PROP_FRAME_COUNT ({est_total_frames}) != decoded frame count ({decoded_count}); "
+            "using decoded count."
+        )
+
+    sample_indices = list(range(0, decoded_count, sample_stride))
+    last_idx = decoded_count - 1
+    if sample_indices[-1] != last_idx:
+        sample_indices.append(last_idx)
+        gray = cv2.cvtColor(last_bgr, cv2.COLOR_BGR2GRAY)
+        small = cv2.resize(gray, (270, 480), interpolation=cv2.INTER_AREA)
+        sharpness_by_idx[last_idx] = float(cv2.Laplacian(small, cv2.CV_64F).var())
+        fname = f"frame_{last_idx + 1:04d}.png"
+        out_png = rgb_dir / fname
+        if not out_png.exists():
+            cv2.imwrite(str(out_png), last_bgr)
+        sampled_frames[last_idx] = last_bgr
+
+    timestamps_all = get_monotonic_timestamps(video_path, decoded_count)
+
+    with open(root / "rgb.txt", "w") as f:
         for s_idx in sample_indices:
             f.write(f"{timestamps_all[s_idx]:.6f} rgb/frame_{s_idx + 1:04d}.png\n")
 
     sharp_vals = np.array([sharpness_by_idx[i] for i in sample_indices])
     print(
-        f"Sampled {len(sample_indices)} frames (duration={timestamps_all[-1]:.2f}s). "
+        f"Sampled {len(sample_indices)} frames from {decoded_count} decoded (duration={timestamps_all[-1]:.2f}s). "
         f"Sharpness @270x480: min={sharp_vals.min():.1f}, median={np.median(sharp_vals):.1f}, max={sharp_vals.max():.1f}"
     )
 
-    SFM_W, SFM_H = 540, 960
-    FULL_W, FULL_H = 1080, 1920
-    SCALE_TO_FULL = FULL_W / SFM_W  # 2.0
+    sfm_w, sfm_h = sfm_width, sfm_height
+    full_w, _full_h = 1080, 1920
+    scale_to_full = full_w / sfm_w
 
-    sfm_img_dir = SFM_DIR / "images"
-    db_path = SFM_DIR / "database.db"
-    sparse_dir = SFM_DIR / "sparse"
+    sfm_img_dir = sfm_dir / "images"
+    db_path = sfm_dir / "database.db"
+    sparse_dir = sfm_dir / "sparse"
     name_to_orig_idx = {f"frame_{s_idx + 1:04d}.png": s_idx for s_idx in sample_indices}
 
     if (sparse_dir / "0" / "images.bin").exists():
-        print("[2/5] Reusing existing COLMAP reconstruction from build-host/office_sfm/sparse/0 ...")
+        print(f"[2/5] Reusing existing COLMAP reconstruction from {sparse_dir / '0'} ...")
         rec = pycolmap.Reconstruction(str(sparse_dir / "0"))
     else:
-        if SFM_DIR.exists():
-            shutil.rmtree(SFM_DIR)
+        if sfm_dir.exists():
+            shutil.rmtree(sfm_dir)
         sfm_img_dir.mkdir(parents=True, exist_ok=True)
         sparse_dir.mkdir(parents=True, exist_ok=True)
 
-        print(f"[2/5] Writing {len(sample_indices)} {SFM_W}x{SFM_H} images for COLMAP SfM...")
+        print(f"[2/5] Writing {len(sample_indices)} {sfm_w}x{sfm_h} images for COLMAP SfM...")
         for s_idx in sample_indices:
             fname = f"frame_{s_idx + 1:04d}.png"
-            resized = cv2.resize(sampled_frames[s_idx], (SFM_W, SFM_H), interpolation=cv2.INTER_AREA)
+            resized = cv2.resize(sampled_frames[s_idx], (sfm_w, sfm_h), interpolation=cv2.INTER_AREA)
             cv2.imwrite(str(sfm_img_dir / fname), resized)
 
         print("[3/5] Running COLMAP feature extraction (SIMPLE_PINHOLE, shared camera)...")
         ext_opts = pycolmap.FeatureExtractionOptions()
         ext_opts.num_threads = os.cpu_count() or 4
-        ext_opts.sift.max_num_features = 4096
+        if high_sensitivity_sift:
+            ext_opts.sift.max_num_features = 8192
+            ext_opts.sift.peak_threshold = 0.002
+            ext_opts.sift.edge_threshold = 15.0
+            ext_opts.sift.darkness_adaptivity = True
+        else:
+            ext_opts.sift.max_num_features = 4096
 
         reader_opts = pycolmap.ImageReaderOptions()
         reader_opts.camera_model = "SIMPLE_PINHOLE"
-        reader_opts.default_focal_length_factor = 0.85
+        reader_opts.default_focal_length_factor = 0.84 if high_sensitivity_sift else 0.85
 
         pycolmap.extract_features(
             database_path=str(db_path),
@@ -152,14 +200,58 @@ def main() -> int:
             device=pycolmap.Device.cpu,
         )
 
-        print("[3/5] Running COLMAP exhaustive matching...")
         match_opts = pycolmap.FeatureMatchingOptions()
         match_opts.num_threads = os.cpu_count() or 4
-        pycolmap.match_exhaustive(
-            database_path=str(db_path),
-            matching_options=match_opts,
-            device=pycolmap.Device.cpu,
-        )
+        verif_opts = pycolmap.TwoViewGeometryOptions()
+        if high_sensitivity_sift:
+            match_opts.guided_matching = True
+            match_opts.sift.max_ratio = 0.85
+            match_opts.sift.max_distance = 0.80
+            verif_opts.min_num_inliers = 12
+
+        if use_sequential_plus_loop_matching:
+            print("[3/5] Running COLMAP sequential matching (overlap=25, quadratic)...")
+            seq_opts = pycolmap.SequentialPairingOptions()
+            seq_opts.overlap = 25
+            seq_opts.quadratic_overlap = True
+            pycolmap.match_sequential(
+                database_path=str(db_path),
+                matching_options=match_opts,
+                pairing_options=seq_opts,
+                verification_options=verif_opts,
+                device=pycolmap.Device.cpu,
+            )
+
+            sorted_sample_names = [f"frame_{s_idx + 1:04d}.png" for s_idx in sample_indices]
+            sub_indices = list(range(0, len(sorted_sample_names), 3))
+            pairs_path = sfm_dir / "loop_pairs.txt"
+            pair_count = 0
+            with open(pairs_path, "w") as pf:
+                for ai in range(len(sub_indices)):
+                    idx_i = sub_indices[ai]
+                    for bi in range(ai + 1, len(sub_indices)):
+                        idx_j = sub_indices[bi]
+                        if abs(idx_i - idx_j) > 25:
+                            pf.write(f"{sorted_sample_names[idx_i]} {sorted_sample_names[idx_j]}\n")
+                            pair_count += 1
+            print(f"[3/5] Running COLMAP loop-closure pair matching ({pair_count} pairs)...")
+            imp_opts = pycolmap.ImportedPairingOptions()
+            imp_opts.match_list_path = pairs_path
+            pycolmap.match_image_pairs(
+                database_path=str(db_path),
+                matching_options=match_opts,
+                pairing_options=imp_opts,
+                verification_options=verif_opts,
+                device=pycolmap.Device.cpu,
+            )
+        else:
+            print("[3/5] Running COLMAP exhaustive matching...")
+            pycolmap.match_exhaustive(
+                database_path=str(db_path),
+                matching_options=match_opts,
+                verification_options=verif_opts,
+                device=pycolmap.Device.cpu,
+            )
 
         print("[3/5] Running COLMAP incremental mapping + BA...")
         pipe_opts = pycolmap.IncrementalPipelineOptions()
@@ -167,6 +259,11 @@ def main() -> int:
         pipe_opts.ba_refine_focal_length = True
         pipe_opts.ba_refine_principal_point = False
         pipe_opts.ba_refine_extra_params = False
+        if high_sensitivity_sift:
+            pipe_opts.min_num_matches = 12
+            pipe_opts.mapper.abs_pose_min_num_inliers = 15
+            pipe_opts.mapper.abs_pose_min_inlier_ratio = 0.15
+            pipe_opts.mapper.init_min_num_inliers = 50
 
         reconstructions = pycolmap.incremental_mapping(
             database_path=str(db_path),
@@ -191,16 +288,45 @@ def main() -> int:
 
     cam = list(rec.cameras.values())[0]
     f_sfm, cx_sfm, cy_sfm = cam.params[0], cam.params[1], cam.params[2]
-    fx_full = f_sfm * SCALE_TO_FULL
-    fy_full = f_sfm * SCALE_TO_FULL
-    cx_full = cx_sfm * SCALE_TO_FULL
-    cy_full = cy_sfm * SCALE_TO_FULL
+    fx_full = f_sfm * scale_to_full
+    fy_full = f_sfm * scale_to_full
+    cx_full = cx_sfm * scale_to_full
+    cy_full = cy_sfm * scale_to_full
     print(f"Full-res (1080x1920) intrinsics: fx={fx_full:.2f}, fy={fy_full:.2f}, cx={cx_full:.2f}, cy={cy_full:.2f}")
 
     # 4. Gravity-aligned world coordinate frame & physical metric scale
     print("[4/5] Computing gravity-aligned world frame & physical metric scale...")
     img_by_name = {img.name: img for img in rec.images.values()}
     sorted_names = sorted(img_by_name.keys())
+
+    # Filter isolated single-frame COLMAP misregistration spikes (e.g. repetitive tiles / blurry frames)
+    def _raw_cam_center(img) -> np.ndarray:
+        pose = img.cam_from_world()
+        return -pose.rotation.matrix().T @ pose.translation
+
+    raw_centers_all = np.array([_raw_cam_center(img_by_name[n]) for n in sorted_names], dtype=np.float64)
+    if len(sorted_names) >= 7:
+        step_dists = np.linalg.norm(np.diff(raw_centers_all, axis=0), axis=1)
+        med_step = max(1e-6, float(np.median(step_dists)))
+        # Threshold: 12x median step, floored at 0.25/scale-proxy -> use 10x p90 step as scale-free threshold
+        p90_step = max(med_step, float(np.percentile(step_dists, 90)))
+        jump_thresh = max(0.35 * (p90_step / max(1e-6, float(np.median(step_dists))) * med_step), 6.0 * p90_step)
+        keep_mask = np.ones(len(sorted_names), dtype=bool)
+        for i in range(len(sorted_names)):
+            lo = max(0, i - 3)
+            hi = min(len(sorted_names), i + 4)
+            nbrs = [raw_centers_all[j] for j in range(lo, hi) if j != i]
+            nbr_med = np.median(nbrs, axis=0)
+            dev = float(np.linalg.norm(raw_centers_all[i] - nbr_med))
+            if dev > jump_thresh:
+                keep_mask[i] = False
+        dropped = [sorted_names[i] for i in range(len(sorted_names)) if not keep_mask[i]]
+        if dropped:
+            print(
+                f"Filtered {len(dropped)} isolated pose-spike outlier frame(s) "
+                f"(dev > {jump_thresh:.4f} raw units, p90_step={p90_step:.4f}): {dropped}"
+            )
+            sorted_names = [n for n, k in zip(sorted_names, keep_mask) if k]
 
     cam_centers_raw = []
     cam_ups_raw = []
@@ -282,19 +408,19 @@ def main() -> int:
     floor_mask = np.abs(below_cam - y_mode) <= 0.03 * span_band
     y_floor_raw = float(np.median(below_cam[floor_mask])) if floor_mask.any() else y_mode
 
-    # Calibrate metric_scale so median handheld camera height above floor = 1.45 m
+    # Calibrate metric_scale so median handheld camera height above floor = cam_height_m
     cam_height_raw = cam_med_y - y_floor_raw
     assert cam_height_raw > 1e-4, f"Invalid camera height above floor: {cam_height_raw}"
-    metric_scale = 1.45 / cam_height_raw
+    metric_scale = cam_height_m / cam_height_raw
 
-    # Print scene extents and set XZ origin at median of points within 2.5m of camera path and Y in [0.0, 1.8]
+    # Print scene extents and set XZ origin at median of points within roi_cam_xz_max_m of camera path
     pts_m_tmp = pts_rot * metric_scale
     pts_m_tmp[:, 1] -= y_floor_raw * metric_scale
     cams_m_tmp = cams_rot * metric_scale
     cams_m_tmp[:, 1] -= y_floor_raw * metric_scale
 
     print(
-        f"Metric scale (cam_h=1.45m): {metric_scale:.4f}, "
+        f"Metric scale (cam_h={cam_height_m:.2f}m): {metric_scale:.4f}, "
         f"X P5..P95=[{np.percentile(pts_m_tmp[:,0], 5):.2f}, {np.percentile(pts_m_tmp[:,0], 95):.2f}]m, "
         f"Y P5..P95=[{np.percentile(pts_m_tmp[:,1], 5):.2f}, {np.percentile(pts_m_tmp[:,1], 95):.2f}]m, "
         f"Z P5..P95=[{np.percentile(pts_m_tmp[:,2], 5):.2f}, {np.percentile(pts_m_tmp[:,2], 95):.2f}]m"
@@ -302,7 +428,11 @@ def main() -> int:
 
     cam_xz_tree_tmp = cKDTree(cams_m_tmp[:, [0, 2]])
     d_cam_xz_tmp, _ = cam_xz_tree_tmp.query(pts_m_tmp[:, [0, 2]], k=1)
-    core_tmp = pts_m_tmp[(d_cam_xz_tmp <= 2.5) & (pts_m_tmp[:, 1] >= 0.0) & (pts_m_tmp[:, 1] <= 1.8)]
+    core_tmp = pts_m_tmp[
+        (d_cam_xz_tmp <= roi_cam_xz_max_m)
+        & (pts_m_tmp[:, 1] >= max(0.0, roi_y_min_m))
+        & (pts_m_tmp[:, 1] <= roi_y_max_m)
+    ]
     if len(core_tmp) < 50:
         core_tmp = pts_m_tmp
     xz_origin_m = np.median(core_tmp[:, [0, 2]], axis=0)
@@ -341,8 +471,8 @@ def main() -> int:
     print(f"Endpoints ({sorted_names[0]} -> {sorted_names[-1]}): dist={loop_dist*100:.1f} cm, angle={loop_deg:.1f} deg")
 
     # 5. Export calibration, poses, sparse points, global SfM cloud, and ROI box
-    print("[5/5] Exporting data/office/ files...")
-    with open(ROOT / "calibration.txt", "w") as f:
+    print(f"[5/5] Exporting data/{dataset_name}/ files...")
+    with open(root / "calibration.txt", "w") as f:
         f.write(f"{fx_full:.6f} {fy_full:.6f} {cx_full:.6f} {cy_full:.6f}\n")
 
     pt3d_metric_map = {}
@@ -351,7 +481,7 @@ def main() -> int:
         conf = min(1.0, 0.5 + 0.1 * len(p3.track.elements))
         pt3d_metric_map[pid] = (xyz_m, conf, float(p3.error))
 
-    sparse_pts_dir = ROOT / "sparse_points"
+    sparse_pts_dir = root / "sparse_points"
     if sparse_pts_dir.exists():
         shutil.rmtree(sparse_pts_dir)
     sparse_pts_dir.mkdir(parents=True, exist_ok=True)
@@ -359,7 +489,7 @@ def main() -> int:
     frames_meta = []
     prev_pos = None
     total_path_len = 0.0
-    with open(ROOT / "poses.txt", "w") as pf:
+    with open(root / "poses.txt", "w") as pf:
         pf.write("# frame_idx timestamp_sec image_name sharpness T_wc_cv(16 row-major floats)\n")
         for name in sorted_names:
             orig_idx = name_to_orig_idx[name]
@@ -396,23 +526,25 @@ def main() -> int:
             })
 
     all_pts_m = np.array([v[0] for v in pt3d_metric_map.values() if v[2] < 2.0], dtype=np.float32)
-    np.save(ROOT / "sfm_points_metric.npy", all_pts_m)
+    np.save(root / "sfm_points_metric.npy", all_pts_m)
 
     cam_xyz = np.array([m["pos"] for m in frames_meta])
     cam_xz_tree = cKDTree(cam_xyz[:, [0, 2]])
     d_cam_xz, _ = cam_xz_tree.query(all_pts_m[:, [0, 2]], k=1)
     office_core = all_pts_m[
-        (d_cam_xz <= 2.50)
-        & (all_pts_m[:, 1] >= -0.05)
-        & (all_pts_m[:, 1] <= 1.80)
+        (d_cam_xz <= roi_cam_xz_max_m)
+        & (all_pts_m[:, 1] >= roi_y_min_m - 0.02)
+        & (all_pts_m[:, 1] <= roi_y_max_m)
     ]
+    if len(office_core) < 50:
+        office_core = all_pts_m
     min_x = float(np.percentile(office_core[:, 0], 1) - 0.15)
     max_x = float(np.percentile(office_core[:, 0], 99) + 0.15)
     min_z = float(np.percentile(office_core[:, 2], 1) - 0.15)
     max_z = float(np.percentile(office_core[:, 2], 99) + 0.15)
-    min_y = -0.03
-    max_y = float(min(1.80, np.percentile(office_core[:, 1], 99) + 0.10))
-    with open(ROOT / "roi_box.txt", "w") as rf:
+    min_y = roi_y_min_m
+    max_y = float(min(roi_y_max_m, np.percentile(office_core[:, 1], 99) + 0.10))
+    with open(root / "roi_box.txt", "w") as rf:
         rf.write(f"{min_x:.4f} {min_y:.4f} {min_z:.4f} {max_x:.4f} {max_y:.4f} {max_z:.4f}\n")
 
     print(f"Total camera path length: {total_path_len:.2f} m across {len(frames_meta)} frames")
@@ -424,16 +556,16 @@ def main() -> int:
 
     fig = plt.figure(figsize=(16, 5))
     ax1 = fig.add_subplot(1, 3, 1)
-    vis_mask = (all_pts_m[:, 1] >= -0.10) & (all_pts_m[:, 1] <= 2.20)
+    vis_mask = (all_pts_m[:, 1] >= -0.10) & (all_pts_m[:, 1] <= vis_y_max_m)
     pts_v = all_pts_m[vis_mask]
-    ax1.scatter(pts_v[:, 0], pts_v[:, 2], s=1, c=pts_v[:, 1], cmap="viridis", vmin=0.0, vmax=1.6, alpha=0.5)
+    ax1.scatter(pts_v[:, 0], pts_v[:, 2], s=1, c=pts_v[:, 1], cmap="viridis", vmin=0.0, vmax=min(roi_y_max_m, 2.4), alpha=0.5)
     ax1.plot(cam_xyz[:, 0], cam_xyz[:, 2], "r-", lw=1.5, label="Camera path")
     ax1.scatter(cam_xyz[0, 0], cam_xyz[0, 2], c="lime", s=60, zorder=5, label="Start")
     ax1.scatter(cam_xyz[-1, 0], cam_xyz[-1, 2], c="blue", s=60, zorder=5, label="End")
     ax1.plot([min_x, max_x, max_x, min_x, min_x], [min_z, min_z, max_z, max_z, min_z], "m--", lw=1.5, label="ROI box")
     ax1.set_aspect("equal")
     ax1.set_xlabel("X (m)"); ax1.set_ylabel("Z (m)")
-    ax1.set_title("Top-Down (X-Z): Office SfM & Camera Path")
+    ax1.set_title(f"Top-Down (X-Z): {dataset_name} SfM & Camera Path")
     ax1.legend(fontsize=8)
 
     ax2 = fig.add_subplot(1, 3, 2)
@@ -443,19 +575,23 @@ def main() -> int:
     ax2.plot([min_x, max_x, max_x, min_x, min_x], [min_y, min_y, max_y, max_y, min_y], "m--", lw=1.5, label="ROI box")
     ax2.set_aspect("equal")
     ax2.set_xlabel("X (m)"); ax2.set_ylabel("Y (m)")
-    ax2.set_title("Side View (X-Y): Floor & Object Height")
+    ax2.set_title(f"Side View (X-Y): {dataset_name} Floor & Height")
     ax2.legend(fontsize=8)
 
     ax3 = fig.add_subplot(1, 3, 3)
     ax3.plot([m["timestamp"] for m in frames_meta], [m["sharpness"] for m in frames_meta], "b.-", ms=3, lw=1.0)
     ax3.set_xlabel("Time (s)"); ax3.set_ylabel("Laplacian Variance")
-    ax3.set_title("Sampled Frame Sharpness Profile")
+    ax3.set_title(f"{dataset_name} Sampled Frame Sharpness Profile")
 
     plt.tight_layout()
-    plt.savefig(OUT_VIS / "sfm_overview.png", dpi=130)
+    plt.savefig(out_vis / "sfm_overview.png", dpi=130)
     plt.close()
-    print(f"Saved {OUT_VIS / 'sfm_overview.png'}")
+    print(f"Saved {out_vis / 'sfm_overview.png'}")
     return 0
+
+
+def main() -> int:
+    return run_office_video_sfm(dataset_name="office", video_filename="office.mp4")
 
 
 if __name__ == "__main__":

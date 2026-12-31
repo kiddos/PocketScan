@@ -38,8 +38,9 @@ DATASETS = [
     {"name": "phone",       "data_dir": "data/phone",       "voxel": "0.004", "trunc": "0.016"},
     {"name": "piano",       "data_dir": "data/piano",       "voxel": "0.006", "trunc": "0.030"},
     {"name": "table2",      "data_dir": "data/table2",      "voxel": "0.004", "trunc": "0.016"},
-    {"name": "table_scene", "data_dir": "data/table_scene", "voxel": "0.004", "trunc": "0.016"},
     {"name": "office",      "data_dir": "data/office",      "voxel": "0.006", "trunc": "0.030"},
+    {"name": "office2",     "data_dir": "data/office2",     "voxel": "0.006", "trunc": "0.030"},
+    {"name": "office3",     "data_dir": "data/office3",     "voxel": "0.006", "trunc": "0.030"},
 ]
 
 E2E_VARIANTS = [

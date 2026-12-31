@@ -34,14 +34,20 @@ DATASETS = [
         "trunc": "0.016",
     },
     {
-        "name": "table_scene",
-        "data_dir": "data/table_scene",
-        "voxel": "0.004",
-        "trunc": "0.016",
-    },
-    {
         "name": "office",
         "data_dir": "data/office",
+        "voxel": "0.006",
+        "trunc": "0.030",
+    },
+    {
+        "name": "office2",
+        "data_dir": "data/office2",
+        "voxel": "0.006",
+        "trunc": "0.030",
+    },
+    {
+        "name": "office3",
+        "data_dir": "data/office3",
         "voxel": "0.006",
         "trunc": "0.030",
     },
@@ -214,7 +220,7 @@ def main() -> int:
             summary_path = out_dir / "summary.json"
             if not args.summary_only:
                 if args.force_dump or not (cache_dir / "manifest.txt").exists():
-                    run_cmd([
+                    dump_cmd = [
                         runner, "--mode", "dump",
                         "--data-dir", data_dir,
                         "--cache-dir", cache_dir,
@@ -222,13 +228,16 @@ def main() -> int:
                         "--model-path", model_path,
                         "--voxel", ds["voxel"],
                         "--trunc", ds["trunc"],
-                    ])
+                    ]
+                    if "max_depth" in ds:
+                        dump_cmd.extend(["--max-depth", str(ds["max_depth"])])
+                    run_cmd(dump_cmd)
                     run_cmd([
                         args.python, tflite_script,
                         "--model", model_path,
                         "--cache-dir", cache_dir,
                     ])
-                run_cmd([
+                run_cmd_args = [
                     runner, "--mode", "run",
                     "--data-dir", data_dir,
                     "--cache-dir", cache_dir,
@@ -258,7 +267,10 @@ def main() -> int:
                     "--poisson-scale", str(args.poisson_scale),
                     "--hole-fairing-iters", str(args.hole_fairing_iters),
                     "--poisson-boundary", args.poisson_boundary,
-                ])
+                ]
+                if "max_depth" in ds:
+                    run_cmd_args.extend(["--max-depth", str(ds["max_depth"])])
+                run_cmd(run_cmd_args)
                 run_cmd([
                     args.python, eval_script,
                     "--run-dir", out_dir,

@@ -15,7 +15,7 @@ This document describes how to run all native C++, Python benchmark, and Android
 3. **Local Assets (gitignored)**:
    - Depth models in `app/src/main/assets/models/`:
      `depth_anything_v2_small_fp16.tflite`, `distill_any_depth_small_fp16.tflite`, `moge_2_vits_normal.tflite`, `depth_pro_2_small_512.tflite`, `da3_small_504.tflite`.
-   - Datasets in `data/`: `phone`, `piano`, `table2`, `table_scene`, `office`.
+   - Datasets in `data/`: `phone`, `piano`, `table2`, `table_scene`, `office`, `office2`, `office3`.
 4. **Android SDK & NDK**: Required for Gradle JVM unit tests, APK builds, and on-device instrumented tests (`./gradlew`).
 
 ---
@@ -64,7 +64,7 @@ ctest --test-dir build-host -R TableSceneIntegrationTest --output-on-failure
 
 ## 3. End-to-End Multi-Dataset Benchmark & Evaluation
 
-Runs `pocketscan_pipeline_runner`, Python `ai_edge_litert` inference (`run_tflite_batch.py`), and quantitative SfM evaluation + multi-view renders (`eval_dataset_result.py`) across `phone`, `piano`, `table2`, `table_scene`, and `office` for `da2_518`, `moge_2_vits`, `depth_pro_2_s`, and `da3_small`:
+Runs `pocketscan_pipeline_runner`, Python `ai_edge_litert` inference (`run_tflite_batch.py`), and quantitative SfM evaluation + multi-view renders (`eval_dataset_result.py`) across `phone`, `piano`, `table2`, `office`, `office2`, and `office3` for `da2_518`, `moge_2_vits`, `depth_pro_2_s`, and `da3_small`:
 
 ```bash
 uv run python scripts/benchmark/run_all_datasets.py
@@ -80,7 +80,7 @@ uv run python scripts/benchmark/run_all_datasets.py --datasets piano table_scene
 ```
 
 - `build-host/pocketscan_pipeline_runner` also supports `--mode eval_icp` and CLI ablation flags (`--voxel`, `--trunc`, `--max-depth`, `--roi-clipping`, `--enable-tilt`, `--ba-enabled`, `--icp-gicp`, `--icp-rel-scale`, `--icp-sift-weight`, `--sift-ransac`, etc.).
-- Optional COLMAP SfM ground-truth regeneration: `scripts/benchmark/sfm/run_{phone,piano,table2,table_scene,office}_sfm.py`.
+- Optional COLMAP SfM ground-truth regeneration: `scripts/benchmark/sfm/run_{phone,piano,table2,table_scene,office,office2,office3}_sfm.py`.
 
 ---
 
@@ -171,7 +171,7 @@ The scripts in `scripts/benchmark/sfm/` run COLMAP via `pycolmap` (no system `co
 
 ### Prerequisites
 - Python environment via `uv sync` (`pycolmap`, `opencv-python`, `scipy`, `numpy`, `matplotlib`).
-- `ffprobe` on `PATH` (for the 4 video-based datasets: `phone`, `piano`, `table2`, `office`).
+- `ffprobe` on `PATH` (for the video-based datasets: `phone`, `piano`, `table2`, `office`, `office2`, `office3`).
 - Source input files under `data/<dataset>/`.
 
 ### Scripts, Inputs, and Outputs
@@ -183,6 +183,8 @@ The scripts in `scripts/benchmark/sfm/` run COLMAP via `pycolmap` (no system `co
 | `scripts/benchmark/sfm/run_table2_sfm.py` | `data/table2/table2.mp4` | `build-host/table2_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/table2/sfm/` |
 | `scripts/benchmark/sfm/run_table_scene_sfm.py` | `data/table_scene/rgb.txt`, `calibration.txt`, `rgb/` | `build-host/table_scene_sfm/` | `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/table_scene/sfm/` |
 | `scripts/benchmark/sfm/run_office_sfm.py` | `data/office/office.mp4` | `build-host/office_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/office/sfm/` |
+| `scripts/benchmark/sfm/run_office2_sfm.py` | `data/office2/office2.mp4` | `build-host/office2_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/office2/sfm/` |
+| `scripts/benchmark/sfm/run_office3_sfm.py` | `data/office3/office3.mp4` | `build-host/office3_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/office3/sfm/` |
 
 ### Running
 Run any script from the repository root:
@@ -192,6 +194,8 @@ uv run python scripts/benchmark/sfm/run_piano_sfm.py
 uv run python scripts/benchmark/sfm/run_table2_sfm.py
 uv run python scripts/benchmark/sfm/run_table_scene_sfm.py
 uv run python scripts/benchmark/sfm/run_office_sfm.py
+uv run python scripts/benchmark/sfm/run_office2_sfm.py
+uv run python scripts/benchmark/sfm/run_office3_sfm.py
 ```
 
 - **Caching / reuse**: Each script checks whether `build-host/<dataset>_sfm/sparse/0/images.bin` already exists. If present, it reuses that COLMAP reconstruction instead of re-running feature extraction, matching, and mapping.
