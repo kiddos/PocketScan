@@ -794,5 +794,82 @@ TEST(TsdfVolumeManagerTest, CoarseStridedSurfaceNetsProducesValidSmallerPreviewM
     }
 }
 
+TEST(TsdfVolumeManagerTest, MemoryBudgetCapsNewBlockAllocationsGracefully) {
+    TsdfVolumeManager manager(/*voxel_length=*/0.005f, /*sdf_trunc=*/0.020f);
+    manager.SetRoiClippingEnabled(false);
+    manager.SetMultiViewConsistencyEnabled(false);
+
+    constexpr int kWidth = 64;
+    constexpr int kHeight = 64;
+    const Intrinsics K{60.0f, 60.0f, 32.0f, 32.0f, kWidth, kHeight};
+    std::vector<uint8_t> rgb(static_cast<size_t>(kWidth * kHeight * 3), 200);
+    std::vector<float> depth_near(static_cast<size_t>(kWidth * kHeight), 0.60f);
+
+    // Frame 1 allocates initial blocks at z = 0.60 m.
+    const Eigen::Matrix4f T_wc = Eigen::Matrix4f::Identity();
+    manager.IntegrateKeyframe(rgb.data(), depth_near.data(), kWidth, kHeight, K, T_wc);
+    const size_t initial_blocks = manager.GetAllocatedBlockCount();
+    const size_t initial_bytes = manager.GetAllocatedBytesEstimate();
+    ASSERT_GT(initial_blocks, 0u);
+    EXPECT_FALSE(manager.IsMemoryBudgetReached());
+
+    float tsdf_before = 0.0f, weight_before = 0.0f;
+    ASSERT_TRUE(manager.QueryTsdfAtWorldPoint(Eigen::Vector3f(0.0f, 0.0f, 0.60f), tsdf_before, weight_before));
+
+    // Set memory cap right at the current allocation plus 2 blocks.
+    const size_t per_block_bytes = initial_bytes / initial_blocks;
+    const size_t cap_bytes = initial_bytes + 2u * per_block_bytes;
+    manager.SetMaxMemoryBytes(cap_bytes);
+
+    // Frame 2 attempts to allocate many new blocks at z = 1.80 m.
+    std::vector<float> depth_far(static_cast<size_t>(kWidth * kHeight), 1.80f);
+    manager.IntegrateKeyframe(rgb.data(), depth_far.data(), kWidth, kHeight, K, T_wc);
+
+    EXPECT_TRUE(manager.IsMemoryBudgetReached());
+    EXPECT_LE(manager.GetAllocatedBytesEstimate(), cap_bytes);
+    EXPECT_LE(manager.GetAllocatedBlockCount(), initial_blocks + 2u);
+
+    // Existing blocks at z = 0.60 m must still be refined even after the cap is hit.
+    manager.IntegrateKeyframe(rgb.data(), depth_near.data(), kWidth, kHeight, K, T_wc);
+    float tsdf_after = 0.0f, weight_after = 0.0f;
+    ASSERT_TRUE(manager.QueryTsdfAtWorldPoint(Eigen::Vector3f(0.0f, 0.0f, 0.60f), tsdf_after, weight_after));
+    EXPECT_GT(weight_after, weight_before);
+
+    // Reset clears memory budget flag and frees all blocks.
+    manager.Reset();
+    EXPECT_FALSE(manager.IsMemoryBudgetReached());
+    EXPECT_EQ(manager.GetAllocatedBlockCount(), 0u);
+    EXPECT_EQ(manager.GetAllocatedBytesEstimate(), 0u);
+}
+
+TEST(TsdfVolumeManagerTest, SlabAllocatedBlocksKeepLowMappingCountAndCompactFootprint) {
+    open3d::pipelines::integration::ScalableTSDFVolume vol(
+        /*voxel_length=*/0.004,
+        /*sdf_trunc=*/0.020,
+        open3d::pipelines::integration::TSDFVolumeColorType::RGB8,
+        /*volume_unit_resolution=*/8,
+        /*depth_sampling_stride=*/4);
+
+    // Each 8^3 block of 12-byte compact voxels must be ~6 KiB (<< 64 KiB Scudo threshold).
+    EXPECT_LE(vol.BytesPerBlockEstimate(), 7u * 1024u);
+
+    constexpr int kWidth = 256;
+    constexpr int kHeight = 256;
+    open3d::geometry::RGBDImage rgbd;
+    rgbd.color_.Prepare(kWidth, kHeight, 3, 1);
+    rgbd.depth_.Prepare(kWidth, kHeight, 1, 4);
+    float* d_ptr = reinterpret_cast<float*>(rgbd.depth_.data_.data());
+    std::fill(d_ptr, d_ptr + static_cast<size_t>(kWidth * kHeight), 2.0f);
+
+    open3d::camera::PinholeCameraIntrinsic intrinsic(kWidth, kHeight, 200.0, 200.0, 128.0, 128.0);
+    vol.Integrate(rgbd, intrinsic, Eigen::Matrix4d::Identity(), 1.0f);
+
+    const size_t blocks = vol.AllocatedBlockCount();
+    const size_t slabs = vol.SlabCount();
+    ASSERT_GT(blocks, 500u);
+    // Hundreds of blocks are packed into each contiguous slab instead of 1 mmap per block.
+    EXPECT_LE(slabs, (blocks / 100u) + 2u);
+}
+
 }  // namespace
 }  // namespace pocketscan

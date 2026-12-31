@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <new>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -800,6 +801,33 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
         }
     }
 
+    std::vector<MetricKeyframe> keyframes_local;
+    struct ExportStateGuard {
+        ReconstructionPipeline* self;
+        bool prev_capture;
+        std::vector<MetricKeyframe>* swapped_kfs = nullptr;
+        ~ExportStateGuard() {
+            if (swapped_kfs != nullptr && !swapped_kfs->empty()) {
+                std::lock_guard<std::mutex> lock(self->integrated_keyframes_mutex_);
+                if (self->integrated_keyframes_.empty()) {
+                    self->integrated_keyframes_.swap(*swapped_kfs);
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lock(self->worker_mutex_);
+                self->pausing_workers_.store(false, std::memory_order_seq_cst);
+            }
+            self->capture_enabled_.store(prev_capture, std::memory_order_release);
+            self->depth_cv_.notify_all();
+            self->tsdf_cv_.notify_all();
+        }
+    } export_guard{this, prev_capture_enabled, &keyframes_local};
+
+    MeshExportSummary summary;
+    summary.glb_path = output_glb_path;
+    summary.obj_path = output_obj_path;
+
+    try {
     const size_t node_count = pose_graph_.GetNodeCount();
     const BaConfig ba_cfg = bundle_adjuster_.GetBaConfig();
     const TsdfPostProcessConfig pp_cfg = tsdf_manager_.GetPostProcessConfig();
@@ -918,10 +946,11 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
         }
     }
 
-    std::vector<MetricKeyframe> keyframes_snapshot;
+    // Temporarily swap integrated_keyframes_ out (zero-copy) while workers are paused
+    // instead of duplicating up to ~340 MB of cached RGB/depth buffers during export.
     {
         std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
-        keyframes_snapshot = integrated_keyframes_;
+        keyframes_local.swap(integrated_keyframes_);
     }
 
     const auto t_tsdf_export_start = std::chrono::steady_clock::now();
@@ -930,16 +959,13 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
         output_obj_path,
         max_triangles,
         raw_mesh_cache_path,
-        keyframes_snapshot.empty() ? nullptr : &keyframes_snapshot);
+        keyframes_local.empty() ? nullptr : &keyframes_local);
     const float tsdf_export_ms =
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_tsdf_export_start).count();
 
-    MeshExportSummary summary;
     summary.success = res.success;
     summary.vertex_count = res.vertex_count;
     summary.triangle_count = res.triangle_count;
-    summary.glb_path = output_glb_path;
-    summary.obj_path = output_obj_path;
     summary.error_message = res.error_message;
     summary.is_watertight = res.is_watertight;
     summary.boundary_edge_count = res.boundary_edge_count;
@@ -952,14 +978,13 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
          summary.success ? 1 : 0, summary.vertex_count, summary.triangle_count,
          summary.is_watertight ? 1 : 0, summary.boundary_edge_count,
          pocketscan::log::GetProcessRssMb(), summary.error_message.c_str());
-
-    {
-        std::lock_guard<std::mutex> lock(worker_mutex_);
-        pausing_workers_.store(false, std::memory_order_seq_cst);
+    } catch (const std::bad_alloc&) {
+        ClearPreviewMesh();
+        summary.success = false;
+        summary.error_message = "Out of memory during mesh export";
+        LOGE("ExtractAndExportMesh aborted with std::bad_alloc (rss=%.1fMB)",
+             pocketscan::log::GetProcessRssMb());
     }
-    capture_enabled_.store(prev_capture_enabled, std::memory_order_release);
-    depth_cv_.notify_all();
-    tsdf_cv_.notify_all();
     return summary;
 }
 
@@ -1657,7 +1682,15 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
     {
         std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
         if (integrated_keyframes_.size() < kMaxCachedKeyframesForReintegration) {
-            integrated_keyframes_.push_back(metric_kf);
+            try {
+                integrated_keyframes_.push_back(metric_kf);
+            } catch (const std::bad_alloc&) {
+                ++uncached_integrated_keyframes_;
+                LOGW("TsdfWorker: std::bad_alloc caching keyframe #%llu (cached=%zu, rss=%.1fMB); skipping cache",
+                     static_cast<unsigned long long>(metric_kf.frame_id),
+                     integrated_keyframes_.size(),
+                     pocketscan::log::GetProcessRssMb());
+            }
         } else {
             ++uncached_integrated_keyframes_;
             if (uncached_integrated_keyframes_ == 1) {
@@ -1734,7 +1767,12 @@ void ReconstructionPipeline::DepthWorkerLoop() {
             continue;
         }
 
-        ProcessKeyframeOnDepthWorker(std::move(packet));
+        try {
+            ProcessKeyframeOnDepthWorker(std::move(packet));
+        } catch (const std::bad_alloc&) {
+            LOGE("DepthWorker: caught std::bad_alloc on keyframe; dropping frame (rss=%.1fMB)",
+                 pocketscan::log::GetProcessRssMb());
+        }
         depth_in_flight_.store(false, std::memory_order_seq_cst);
         tsdf_cv_.notify_one();
         idle_cv_.notify_all();
@@ -1775,7 +1813,14 @@ void ReconstructionPipeline::TsdfWorkerLoop() {
             continue;
         }
 
-        ProcessTsdfQueueItem(std::move(item));
+        try {
+            ProcessTsdfQueueItem(std::move(item));
+        } catch (const std::bad_alloc&) {
+            ClearPreviewMesh();
+            LOGE("TsdfWorker: caught std::bad_alloc integrating keyframe; cleared preview mesh (blocks=%zu, rss=%.1fMB)",
+                 tsdf_manager_.GetAllocatedBlockCount(),
+                 pocketscan::log::GetProcessRssMb());
+        }
         tsdf_in_flight_.store(false, std::memory_order_seq_cst);
         idle_cv_.notify_all();
     }

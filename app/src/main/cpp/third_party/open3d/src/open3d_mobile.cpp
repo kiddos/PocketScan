@@ -4,7 +4,9 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <map>
+#include <new>
 #include <queue>
 #include <unordered_set>
 
@@ -612,13 +614,63 @@ ScalableTSDFVolume::ScalableTSDFVolume(
     : voxel_length_(voxel_length),
       sdf_trunc_(sdf_trunc),
       color_type_(color_type),
-      volume_unit_resolution_(volume_unit_resolution),
-      depth_sampling_stride_(depth_sampling_stride) {}
+      volume_unit_resolution_(std::max(1, volume_unit_resolution)),
+      depth_sampling_stride_(depth_sampling_stride) {
+    const size_t r = static_cast<size_t>(volume_unit_resolution_);
+    voxels_per_block_ = r * r * r;
+    const size_t block_bytes = voxels_per_block_ * sizeof(Voxel);
+    // Target ~1.5-3.0 MiB contiguous slabs so tens of thousands of blocks use only
+    // a few dozen OS mappings instead of one mmap/VMA per block.
+    constexpr size_t kTargetSlabBytes = 2u * 1024u * 1024u;
+    blocks_per_slab_ = std::clamp<size_t>(
+        kTargetSlabBytes / std::max<size_t>(1u, block_bytes), 16u, 512u);
+}
 
 ScalableTSDFVolume::~ScalableTSDFVolume() = default;
 
 void ScalableTSDFVolume::Reset() {
-    blocks_.clear();
+    std::unordered_map<BlockCoord, uint32_t, BlockCoordHash>().swap(blocks_);
+    block_slabs_.clear();
+    next_block_slot_ = 0;
+    memory_budget_reached_ = false;
+}
+
+ScalableTSDFVolume::Voxel* ScalableTSDFVolume::GetOrAllocateBlock(const BlockCoord& bc) {
+    auto it = blocks_.find(bc);
+    if (it != blocks_.end()) {
+        return GetBlockPtr(it->second);
+    }
+    if (memory_budget_reached_) {
+        return nullptr;
+    }
+    if (max_memory_bytes_ > 0 &&
+        (blocks_.size() + 1u) * BytesPerBlockEstimate() > max_memory_bytes_) {
+        memory_budget_reached_ = true;
+        return nullptr;
+    }
+    if (next_block_slot_ >= static_cast<size_t>(std::numeric_limits<uint32_t>::max())) {
+        memory_budget_reached_ = true;
+        return nullptr;
+    }
+
+    const size_t slot = next_block_slot_;
+    const bool need_new_slab = (slot % blocks_per_slab_ == 0);
+    try {
+        if (need_new_slab) {
+            block_slabs_.emplace_back(blocks_per_slab_ * voxels_per_block_);
+        }
+        blocks_.emplace(bc, static_cast<uint32_t>(slot));
+    } catch (const std::bad_alloc&) {
+        if (need_new_slab && !block_slabs_.empty() &&
+            slot / blocks_per_slab_ == block_slabs_.size() - 1u) {
+            block_slabs_.pop_back();
+        }
+        memory_budget_reached_ = true;
+        return nullptr;
+    }
+
+    ++next_block_slot_;
+    return GetBlockPtr(static_cast<uint32_t>(slot));
 }
 
 void ScalableTSDFVolume::Integrate(
@@ -646,7 +698,15 @@ void ScalableTSDFVolume::Integrate(
         return std::min(2.5 * sdf_trunc_, std::max(sdf_trunc_, 0.025 * std::max(0.0, z_m - 0.55)));
     };
 
-    const int stride = std::clamp(std::min(width, height) / 96, 1, std::max(1, depth_sampling_stride_));
+    int stride = std::clamp(std::min(width, height) / 96, 1, std::max(1, depth_sampling_stride_));
+    const double min_f = std::min(intrinsic.fx_, intrinsic.fy_);
+    if (min_f > 1e-6 && unit_len > 0.0) {
+        // Keep lateral ray spacing at far range <= 0.75 * unit_len so smaller 8^3 blocks
+        // are never skipped between strided ray probes.
+        const int max_safe_stride =
+            std::max(1, static_cast<int>(std::floor(0.75 * unit_len * min_f / 4.5)));
+        stride = std::min(stride, max_safe_stride);
+    }
     for (int v = 0; v < height; v += stride) {
         for (int u = 0; u < width; u += stride) {
             const float d = depth_data[v * width + u];
@@ -673,7 +733,6 @@ void ScalableTSDFVolume::Integrate(
     }
 
     const int res = volume_unit_resolution_;
-    const size_t block_size = static_cast<size_t>(res) * res * res;
 
     // Precompute per-pixel confidence weights (smooth frontal interior = 1.0f;
     // grazing incidence theta > 60 deg, steep depth edges, and outer image borders
@@ -769,20 +828,19 @@ void ScalableTSDFVolume::Integrate(
     // Collect newly allocated surface-band blocks plus existing allocated frustum
     // blocks (for free-space carving of transient foreground blobs without
     // allocating blocks in empty space).
-    std::vector<std::pair<BlockCoord, std::vector<Voxel>*>> active_blocks;
+    std::vector<std::pair<BlockCoord, Voxel*>> active_blocks;
     active_blocks.reserve(touched_blocks.size() + 64);
     for (const auto& bc : touched_blocks) {
-        auto& voxels = blocks_[bc];
-        if (voxels.empty()) {
-            voxels.resize(block_size);
+        Voxel* voxels = GetOrAllocateBlock(bc);
+        if (voxels != nullptr) {
+            active_blocks.emplace_back(bc, voxels);
         }
-        active_blocks.emplace_back(bc, &voxels);
     }
 
     const double half_diag = 0.5 * std::sqrt(3.0) * unit_len;
-    for (auto& kv : blocks_) {
+    for (const auto& kv : blocks_) {
         const BlockCoord& bc = kv.first;
-        if (kv.second.empty() || touched_blocks.find(bc) != touched_blocks.end()) {
+        if (touched_blocks.find(bc) != touched_blocks.end()) {
             continue;
         }
         const Eigen::Vector3d c_w(
@@ -802,13 +860,13 @@ void ScalableTSDFVolume::Integrate(
             vc + vm < 0.0 || vc - vm >= static_cast<double>(height)) {
             continue;
         }
-        active_blocks.emplace_back(bc, &kv.second);
+        active_blocks.emplace_back(bc, GetBlockPtr(kv.second));
     }
 
 #pragma omp parallel for schedule(dynamic)
     for (int b_idx = 0; b_idx < static_cast<int>(active_blocks.size()); ++b_idx) {
         const BlockCoord bc = active_blocks[static_cast<size_t>(b_idx)].first;
-        auto& voxels = *active_blocks[static_cast<size_t>(b_idx)].second;
+        Voxel* voxels = active_blocks[static_cast<size_t>(b_idx)].second;
         const Eigen::Vector3d block_origin(
             bc.x * unit_len, bc.y * unit_len, bc.z * unit_len);
 
@@ -859,7 +917,7 @@ void ScalableTSDFVolume::Integrate(
 
                     Voxel& vox = voxels[(vz * res + vy) * res + vx];
                     // Free-space carving only updates previously observed occupied voxels
-                    if (sdf > trunc_eff && vox.weight <= 0.0f) {
+                    if (sdf > trunc_eff && vox.weight_q == 0) {
                         continue;
                     }
 
@@ -875,8 +933,10 @@ void ScalableTSDFVolume::Integrate(
                         w_eff = std::min(fw, w_obs * (wz_vox / wz_surf));
                     }
 
-                    const float w_new = std::min(vox.weight + w_eff, 100.0f);
-                    vox.tsdf = (vox.tsdf * vox.weight + tsdf_val * w_eff) / (vox.weight + w_eff);
+                    const float old_w = vox.Weight();
+                    const float old_tsdf = vox.Tsdf();
+                    const float w_new = std::min(old_w + w_eff, 100.0f);
+                    vox.SetTsdf((old_tsdf * old_w + tsdf_val * w_eff) / (old_w + w_eff));
                     const double color_trunc = std::min(trunc_eff, 2.0 * sdf_trunc_);
                     if (color_data && color_type_ == TSDFVolumeColorType::RGB8 &&
                         std::abs(sdf) <= color_trunc) {
@@ -906,12 +966,13 @@ void ScalableTSDFVolume::Integrate(
                                 (cw00 * p00[0] + cw01 * p01[0] + cw10 * p10[0] + cw11 * p11[0]) / 255.0f,
                                 (cw00 * p00[1] + cw01 * p01[1] + cw10 * p10[1] + cw11 * p11[1]) / 255.0f,
                                 (cw00 * p00[2] + cw01 * p01[2] + cw10 * p10[2] + cw11 * p11[2]) / 255.0f);
-                            const float cw_sum = vox.color_weight + w_col;
-                            vox.color = (vox.color * vox.color_weight + c_obs * w_col) / cw_sum;
-                            vox.color_weight = std::min(cw_sum, 100.0f);
+                            const float old_cw = vox.ColorWeight();
+                            const float cw_sum = old_cw + w_col;
+                            vox.SetColor((vox.Color() * old_cw + c_obs * w_col) / cw_sum);
+                            vox.SetColorWeight(std::min(cw_sum, 100.0f));
                         }
                     }
-                    vox.weight = w_new;
+                    vox.SetWeight(w_new);
                 }
             }
         }
@@ -932,7 +993,7 @@ bool ScalableTSDFVolume::QueryVoxelAtWorldPoint(
     };
 
     auto it = blocks_.find(bc);
-    if (it == blocks_.end() || it->second.empty()) {
+    if (it == blocks_.end()) {
         return false;
     }
 
@@ -941,15 +1002,15 @@ bool ScalableTSDFVolume::QueryVoxelAtWorldPoint(
     const int vy = std::clamp(static_cast<int>(std::floor(local.y() / voxel_length_)), 0, res - 1);
     const int vz = std::clamp(static_cast<int>(std::floor(local.z() / voxel_length_)), 0, res - 1);
 
-    const Voxel& vox = it->second[static_cast<size_t>((vz * res + vy) * res + vx)];
-    if (vox.weight <= 0.0f) {
+    const Voxel& vox = GetBlockPtr(it->second)[static_cast<size_t>((vz * res + vy) * res + vx)];
+    if (vox.weight_q == 0) {
         return false;
     }
 
-    out_tsdf = vox.tsdf;
-    out_weight = vox.weight;
+    out_tsdf = vox.Tsdf();
+    out_weight = vox.Weight();
     if (out_color != nullptr) {
-        *out_color = vox.color;
+        *out_color = vox.Color();
     }
     return true;
 }
@@ -1277,12 +1338,12 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
         const int by = floor_div(gy, res);
         const int bz = floor_div(gz, res);
         auto it = blocks_.find(BlockCoord{bx, by, bz});
-        if (it == blocks_.end() || it->second.empty()) return nullptr;
+        if (it == blocks_.end()) return nullptr;
         const int lx = gx - bx * res;
         const int ly = gy - by * res;
         const int lz = gz - bz * res;
-        const Voxel& v = it->second[static_cast<size_t>((lz * res + ly) * res + lx)];
-        return (v.weight >= kMinExtractVoxelWeight) ? &v : nullptr;
+        const Voxel& v = GetBlockPtr(it->second)[static_cast<size_t>((lz * res + ly) * res + lx)];
+        return (v.Weight() >= kMinExtractVoxelWeight) ? &v : nullptr;
     };
 
     if (method == MeshExtractionMethod::MarchingCubes) {
@@ -1320,8 +1381,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
 
         for (const auto& kv : blocks_) {
             const BlockCoord& bc = kv.first;
-            const auto& voxels = kv.second;
-            if (voxels.empty()) continue;
+            const Voxel* voxels = GetBlockPtr(kv.second);
 
             const int base_gx = bc.x * res;
             const int base_gy = bc.y * res;
@@ -1331,7 +1391,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                 for (int vy = 0; vy < res; ++vy) {
                     for (int vx = 0; vx < res; ++vx) {
                         const Voxel& v0 = voxels[static_cast<size_t>((vz * res + vy) * res + vx)];
-                        if (v0.weight < kMinExtractVoxelWeight) continue;
+                        if (v0.Weight() < kMinExtractVoxelWeight) continue;
 
                         const int gx = base_gx + vx;
                         const int gy = base_gy + vy;
@@ -1341,10 +1401,18 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                         corners[0] = &v0;
                         bool all_valid = true;
                         for (int c = 1; c < 8; ++c) {
-                            corners[c] = get_voxel(
-                                gx + kCornerOffsets[c][0],
-                                gy + kCornerOffsets[c][1],
-                                gz + kCornerOffsets[c][2]);
+                            const int nvx = vx + kCornerOffsets[c][0];
+                            const int nvy = vy + kCornerOffsets[c][1];
+                            const int nvz = vz + kCornerOffsets[c][2];
+                            if (nvx < res && nvy < res && nvz < res) {
+                                const Voxel& cand = voxels[static_cast<size_t>((nvz * res + nvy) * res + nvx)];
+                                corners[c] = (cand.Weight() >= kMinExtractVoxelWeight) ? &cand : nullptr;
+                            } else {
+                                corners[c] = get_voxel(
+                                    gx + kCornerOffsets[c][0],
+                                    gy + kCornerOffsets[c][1],
+                                    gz + kCornerOffsets[c][2]);
+                            }
                             if (corners[c] == nullptr) {
                                 all_valid = false;
                                 break;
@@ -1354,7 +1422,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
 
                         int cube_index = 0;
                         for (int c = 0; c < 8; ++c) {
-                            if (corners[c]->tsdf < 0.0f) {
+                            if (corners[c]->tsdf_q < 0) {
                                 cube_index |= (1 << c);
                             }
                         }
@@ -1380,9 +1448,11 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                             const int cb = kEdgeCorners[e][1];
                             const Voxel& va = *corners[ca];
                             const Voxel& vb = *corners[cb];
-                            const double denom = static_cast<double>(vb.tsdf - va.tsdf);
+                            const float ta = va.Tsdf();
+                            const float tb = vb.Tsdf();
+                            const double denom = static_cast<double>(tb - ta);
                             const double mu = (std::abs(denom) > 1e-6)
-                                ? std::clamp(static_cast<double>(-va.tsdf) / denom, 0.0, 1.0)
+                                ? std::clamp(static_cast<double>(-ta) / denom, 0.0, 1.0)
                                 : 0.5;
 
                             const Eigen::Vector3d pa(
@@ -1396,12 +1466,14 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                             const Eigen::Vector3d pos = pa + mu * (pb - pa);
 
                             Eigen::Vector3d col;
-                            if (va.color_weight > 0.0f && vb.color_weight > 0.0f) {
-                                col = (va.color + static_cast<float>(mu) * (vb.color - va.color)).cast<double>();
-                            } else if (va.color_weight > 0.0f) {
-                                col = va.color.cast<double>();
+                            if (va.color_weight_q > 0 && vb.color_weight_q > 0) {
+                                const Eigen::Vector3f ca_col = va.Color();
+                                const Eigen::Vector3f cb_col = vb.Color();
+                                col = (ca_col + static_cast<float>(mu) * (cb_col - ca_col)).cast<double>();
+                            } else if (va.color_weight_q > 0) {
+                                col = va.Color().cast<double>();
                             } else {
-                                col = vb.color.cast<double>();
+                                col = vb.Color().cast<double>();
                             }
 
                             const int v_idx = static_cast<int>(mesh->vertices_.size());
@@ -1454,8 +1526,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
 
     for (const auto& kv : blocks_) {
         const BlockCoord& bc = kv.first;
-        const auto& voxels = kv.second;
-        if (voxels.empty()) continue;
+        const Voxel* voxels = GetBlockPtr(kv.second);
 
         const int base_gx = bc.x * res;
         const int base_gy = bc.y * res;
@@ -1465,7 +1536,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
             for (int vy = 0; vy < res; vy += stride) {
                 for (int vx = 0; vx < res; vx += stride) {
                     const Voxel& v0 = voxels[static_cast<size_t>((vz * res + vy) * res + vx)];
-                    if (v0.weight < kMinExtractVoxelWeight) continue;
+                    if (v0.Weight() < kMinExtractVoxelWeight) continue;
 
                     const int gx = base_gx + vx;
                     const int gy = base_gy + vy;
@@ -1485,7 +1556,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                         const Voxel* v1_ptr = nullptr;
                         if (nvx >= 0 && nvx < res && nvy >= 0 && nvy < res && nvz >= 0 && nvz < res) {
                             const Voxel& cand = voxels[static_cast<size_t>((nvz * res + nvy) * res + nvx)];
-                            if (cand.weight >= kMinExtractVoxelWeight) {
+                            if (cand.Weight() >= kMinExtractVoxelWeight) {
                                 v1_ptr = &cand;
                             }
                         } else {
@@ -1494,11 +1565,13 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                         if (v1_ptr == nullptr) continue;
                         const Voxel& v1 = *v1_ptr;
 
-                        if ((v0.tsdf < 0.0f && v1.tsdf >= 0.0f) ||
-                            (v0.tsdf >= 0.0f && v1.tsdf < 0.0f)) {
-                            const double denom = static_cast<double>(v1.tsdf - v0.tsdf);
+                        if ((v0.tsdf_q < 0 && v1.tsdf_q >= 0) ||
+                            (v0.tsdf_q >= 0 && v1.tsdf_q < 0)) {
+                            const float t0 = v0.Tsdf();
+                            const float t1 = v1.Tsdf();
+                            const double denom = static_cast<double>(t1 - t0);
                             const double mu = (std::abs(denom) > 1e-6)
-                                ? std::clamp(static_cast<double>(-v0.tsdf) / denom, 0.0, 1.0)
+                                ? std::clamp(static_cast<double>(-t0) / denom, 0.0, 1.0)
                                 : 0.5;
 
                             const Eigen::Vector3d p0(
@@ -1511,17 +1584,19 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                                 (ngz + 0.5) * voxel_length_);
                             const Eigen::Vector3d crossing_pos = p0 + mu * (p1 - p0);
                             Eigen::Vector3d crossing_col;
-                            if (v0.color_weight > 0.0f && v1.color_weight > 0.0f) {
+                            if (v0.color_weight_q > 0 && v1.color_weight_q > 0) {
+                                const Eigen::Vector3f c0 = v0.Color();
+                                const Eigen::Vector3f c1 = v1.Color();
                                 crossing_col =
-                                    (v0.color + static_cast<float>(mu) * (v1.color - v0.color)).cast<double>();
-                            } else if (v0.color_weight > 0.0f) {
-                                crossing_col = v0.color.cast<double>();
+                                    (c0 + static_cast<float>(mu) * (c1 - c0)).cast<double>();
+                            } else if (v0.color_weight_q > 0) {
+                                crossing_col = v0.Color().cast<double>();
                             } else {
-                                crossing_col = v1.color.cast<double>();
+                                crossing_col = v1.Color().cast<double>();
                             }
 
                             CrossingQuad quad;
-                            quad.flip_winding = (v0.tsdf >= 0.0f);
+                            quad.flip_winding = (v0.tsdf_q >= 0);
                             if (axis == 0) {
                                 quad.cells[0] = {cx, cy - 1, cz - 1};
                                 quad.cells[1] = {cx, cy, cz - 1};
@@ -1585,8 +1660,9 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
 size_t ScalableTSDFVolume::ActiveVoxelCount(float min_weight) const {
     size_t count = 0;
     for (const auto& kv : blocks_) {
-        for (const auto& vox : kv.second) {
-            if (vox.weight > min_weight) {
+        const Voxel* voxels = GetBlockPtr(kv.second);
+        for (size_t i = 0; i < voxels_per_block_; ++i) {
+            if (voxels[i].Weight() > min_weight) {
                 ++count;
             }
         }
@@ -1611,8 +1687,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractVoxelMesh(flo
 
     for (const auto& kv : blocks_) {
         const BlockCoord& bc = kv.first;
-        const auto& voxels = kv.second;
-        if (voxels.empty()) continue;
+        const Voxel* voxels = GetBlockPtr(kv.second);
 
         const Eigen::Vector3d block_origin(
             bc.x * unit_len, bc.y * unit_len, bc.z * unit_len);
@@ -1621,7 +1696,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractVoxelMesh(flo
             for (int vy = 0; vy < res; ++vy) {
                 for (int vx = 0; vx < res; ++vx) {
                     const Voxel& vox = voxels[static_cast<size_t>((vz * res + vy) * res + vx)];
-                    if (vox.weight <= min_weight) continue;
+                    if (vox.Weight() <= min_weight) continue;
 
                     const Eigen::Vector3d center = block_origin + Eigen::Vector3d(
                         (vx + 0.5) * voxel_length_,
@@ -1639,13 +1714,14 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractVoxelMesh(flo
                     mesh->vertices_.push_back(center + Eigen::Vector3d( h,  h,  h));
                     mesh->vertices_.push_back(center + Eigen::Vector3d(-h,  h,  h));
 
-                    Eigen::Vector3d col = vox.color.cast<double>();
+                    Eigen::Vector3d col = vox.Color().cast<double>();
                     if (col.isZero()) {
-                        if (vox.tsdf < 0.0f) {
-                            const double t = std::clamp(static_cast<double>(-vox.tsdf), 0.0, 1.0);
+                        const float tsdf_val = vox.Tsdf();
+                        if (tsdf_val < 0.0f) {
+                            const double t = std::clamp(static_cast<double>(-tsdf_val), 0.0, 1.0);
                             col = Eigen::Vector3d(0.8 * t + 0.2, 0.2, 0.2);
                         } else {
-                            const double t = std::clamp(static_cast<double>(vox.tsdf), 0.0, 1.0);
+                            const double t = std::clamp(static_cast<double>(tsdf_val), 0.0, 1.0);
                             col = Eigen::Vector3d(0.2, 0.2, 0.8 * t + 0.2);
                         }
                     }

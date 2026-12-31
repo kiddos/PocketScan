@@ -2,7 +2,10 @@
 
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -116,12 +119,23 @@ public:
         double voxel_length,
         double sdf_trunc,
         TSDFVolumeColorType color_type,
-        int volume_unit_resolution = 16,
+        int volume_unit_resolution = 8,
         int depth_sampling_stride = 4);
 
     ~ScalableTSDFVolume();
 
     void Reset();
+
+    void SetMaxMemoryBytes(size_t max_bytes) noexcept {
+        max_memory_bytes_ = max_bytes;
+        if (max_bytes == 0 || AllocatedBytesEstimate() < max_bytes) {
+            memory_budget_reached_ = false;
+        }
+    }
+    size_t GetMaxMemoryBytes() const noexcept { return max_memory_bytes_; }
+    bool IsMemoryBudgetReached() const noexcept { return memory_budget_reached_; }
+    int VolumeUnitResolution() const noexcept { return volume_unit_resolution_; }
+    size_t SlabCount() const noexcept { return block_slabs_.size(); }
 
     void Integrate(
         const geometry::RGBDImage& image,
@@ -141,12 +155,12 @@ public:
 
     size_t AllocatedBlockCount() const noexcept { return blocks_.size(); }
 
+    size_t BytesPerBlockEstimate() const noexcept {
+        return voxels_per_block_ * sizeof(Voxel) + sizeof(BlockCoord) + 32u;
+    }
+
     size_t AllocatedBytesEstimate() const noexcept {
-        const size_t voxels_per_block =
-            static_cast<size_t>(volume_unit_resolution_) *
-            static_cast<size_t>(volume_unit_resolution_) *
-            static_cast<size_t>(volume_unit_resolution_);
-        return blocks_.size() * (voxels_per_block * sizeof(Voxel) + sizeof(BlockCoord) + 32u);
+        return blocks_.size() * BytesPerBlockEstimate();
     }
 
     bool QueryVoxelAtWorldPoint(
@@ -157,11 +171,67 @@ public:
 
 private:
     struct Voxel {
-        float tsdf = 0.0f;
-        float weight = 0.0f;
-        float color_weight = 0.0f;
-        Eigen::Vector3f color = Eigen::Vector3f::Zero();
+        static constexpr float kTsdfScale = 32767.0f;
+        static constexpr float kInvTsdfScale = 1.0f / 32767.0f;
+        static constexpr float kWeightScale = 512.0f;
+        static constexpr float kInvWeightScale = 1.0f / 512.0f;
+        static constexpr float kColorScale = 65535.0f;
+        static constexpr float kInvColorScale = 1.0f / 65535.0f;
+
+        int16_t tsdf_q = 0;
+        uint16_t weight_q = 0;
+        uint16_t color_weight_q = 0;
+        uint16_t color_r = 0;
+        uint16_t color_g = 0;
+        uint16_t color_b = 0;
+
+        float Tsdf() const noexcept {
+            return static_cast<float>(tsdf_q) * kInvTsdfScale;
+        }
+        void SetTsdf(float v) noexcept {
+            const float c = std::clamp(v, -1.0f, 1.0f);
+            tsdf_q = static_cast<int16_t>(std::lround(c * kTsdfScale));
+        }
+
+        float Weight() const noexcept {
+            return static_cast<float>(weight_q) * kInvWeightScale;
+        }
+        void SetWeight(float w) noexcept {
+            if (w <= 0.0f) {
+                weight_q = 0;
+                return;
+            }
+            const float c = std::clamp(w, 0.0f, 127.0f);
+            const long q = std::lround(c * kWeightScale);
+            weight_q = static_cast<uint16_t>(std::clamp<long>(q, 1L, 65535L));
+        }
+
+        float ColorWeight() const noexcept {
+            return static_cast<float>(color_weight_q) * kInvWeightScale;
+        }
+        void SetColorWeight(float cw) noexcept {
+            if (cw <= 0.0f) {
+                color_weight_q = 0;
+                return;
+            }
+            const float c = std::clamp(cw, 0.0f, 127.0f);
+            const long q = std::lround(c * kWeightScale);
+            color_weight_q = static_cast<uint16_t>(std::clamp<long>(q, 1L, 65535L));
+        }
+
+        Eigen::Vector3f Color() const noexcept {
+            return Eigen::Vector3f(
+                static_cast<float>(color_r) * kInvColorScale,
+                static_cast<float>(color_g) * kInvColorScale,
+                static_cast<float>(color_b) * kInvColorScale);
+        }
+        void SetColor(const Eigen::Vector3f& col) noexcept {
+            color_r = static_cast<uint16_t>(std::lround(std::clamp(col.x(), 0.0f, 1.0f) * kColorScale));
+            color_g = static_cast<uint16_t>(std::lround(std::clamp(col.y(), 0.0f, 1.0f) * kColorScale));
+            color_b = static_cast<uint16_t>(std::lround(std::clamp(col.z(), 0.0f, 1.0f) * kColorScale));
+        }
     };
+    static_assert(sizeof(Voxel) == 12, "Compact TSDF Voxel must be 12 bytes");
 
     struct BlockCoord {
         int x, y, z;
@@ -182,12 +252,32 @@ private:
         }
     };
 
+    Voxel* GetBlockPtr(uint32_t block_idx) noexcept {
+        const size_t slab_idx = static_cast<size_t>(block_idx) / blocks_per_slab_;
+        const size_t local_idx = static_cast<size_t>(block_idx) % blocks_per_slab_;
+        return block_slabs_[slab_idx].data() + local_idx * voxels_per_block_;
+    }
+
+    const Voxel* GetBlockPtr(uint32_t block_idx) const noexcept {
+        const size_t slab_idx = static_cast<size_t>(block_idx) / blocks_per_slab_;
+        const size_t local_idx = static_cast<size_t>(block_idx) % blocks_per_slab_;
+        return block_slabs_[slab_idx].data() + local_idx * voxels_per_block_;
+    }
+
+    Voxel* GetOrAllocateBlock(const BlockCoord& bc);
+
     double voxel_length_;
     double sdf_trunc_;
     TSDFVolumeColorType color_type_;
     int volume_unit_resolution_;
     int depth_sampling_stride_;
-    std::unordered_map<BlockCoord, std::vector<Voxel>, BlockCoordHash> blocks_;
+    size_t voxels_per_block_ = 0;
+    size_t blocks_per_slab_ = 256;
+    size_t max_memory_bytes_ = 0;
+    bool memory_budget_reached_ = false;
+    size_t next_block_slot_ = 0;
+    std::deque<std::vector<Voxel>> block_slabs_;
+    std::unordered_map<BlockCoord, uint32_t, BlockCoordHash> blocks_;
 };
 
 } // namespace integration

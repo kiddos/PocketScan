@@ -12,12 +12,32 @@
 #include <queue>
 #include <system_error>
 #include <unordered_map>
+#ifdef __ANDROID__
+#include <unistd.h>
+#endif
 
 #define LOGI(...) POCKETSCAN_LOGI("PocketScanTSDF", __VA_ARGS__)
 #define LOGW(...) POCKETSCAN_LOGW("PocketScanTSDF", __VA_ARGS__)
 #define LOGE(...) POCKETSCAN_LOGE("PocketScanTSDF", __VA_ARGS__)
 
 namespace pocketscan {
+
+size_t TsdfVolumeManager::GetDefaultMaxMemoryBytes() noexcept {
+#ifdef __ANDROID__
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long page_size = sysconf(_SC_PAGE_SIZE);
+    if (pages > 0 && page_size > 0) {
+        const size_t total_ram =
+            static_cast<size_t>(pages) * static_cast<size_t>(page_size);
+        constexpr size_t kMinBudget = 384u * 1024u * 1024u;
+        constexpr size_t kMaxBudget = 1024u * 1024u * 1024u;
+        return std::clamp(total_ram / 8u, kMinBudget, kMaxBudget);
+    }
+    return 512u * 1024u * 1024u;
+#else
+    return 0u;
+#endif
+}
 
 TsdfVolumeManager::TsdfVolumeManager(
     float voxel_length,
@@ -36,7 +56,10 @@ TsdfVolumeManager::TsdfVolumeManager(
           depth_sampling_stride)),
       roi_box_world_(
           Eigen::Vector3f(-1.5f, -1.5f, -1.5f),
-          Eigen::Vector3f(1.5f, 1.5f, 1.5f)) {}
+          Eigen::Vector3f(1.5f, 1.5f, 1.5f)),
+      max_memory_bytes_(GetDefaultMaxMemoryBytes()) {
+    volume_->SetMaxMemoryBytes(max_memory_bytes_);
+}
 
 void TsdfVolumeManager::Reset() {
     std::lock_guard<std::mutex> lock(volume_mutex_);
@@ -46,6 +69,7 @@ void TsdfVolumeManager::Reset() {
     keyframe_window_.clear();
     spatial_ref_bank_.clear();
     integrated_keyframe_count_ = 0;
+    logged_memory_budget_reached_ = false;
     last_integration_latency_ms_ = 0.0;
     last_consistency_rejected_pixels_ = 0;
     last_roi_accepted_pixels_ = 0;
@@ -75,9 +99,11 @@ void TsdfVolumeManager::ConfigureVolume(
         open3d::pipelines::integration::TSDFVolumeColorType::RGB8,
         volume_unit_resolution_,
         depth_sampling_stride_);
+    volume_->SetMaxMemoryBytes(max_memory_bytes_);
     keyframe_window_.clear();
     spatial_ref_bank_.clear();
     integrated_keyframe_count_ = 0;
+    logged_memory_budget_reached_ = false;
     last_integration_latency_ms_ = 0.0;
     last_consistency_rejected_pixels_ = 0;
     last_roi_accepted_pixels_ = 0;
@@ -190,6 +216,27 @@ void TsdfVolumeManager::SetExtractionMethod(
 open3d::pipelines::integration::MeshExtractionMethod TsdfVolumeManager::GetExtractionMethod() const {
     std::lock_guard<std::mutex> lock(volume_mutex_);
     return extraction_method_;
+}
+
+void TsdfVolumeManager::SetMaxMemoryBytes(size_t max_bytes) {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    max_memory_bytes_ = max_bytes;
+    if (volume_) {
+        volume_->SetMaxMemoryBytes(max_bytes);
+        if (!volume_->IsMemoryBudgetReached()) {
+            logged_memory_budget_reached_ = false;
+        }
+    }
+}
+
+size_t TsdfVolumeManager::GetMaxMemoryBytes() const {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    return max_memory_bytes_;
+}
+
+bool TsdfVolumeManager::IsMemoryBudgetReached() const {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    return volume_ ? volume_->IsMemoryBudgetReached() : false;
 }
 
 float TsdfVolumeManager::SampleReferenceDepth(
@@ -470,19 +517,18 @@ void TsdfVolumeManager::IntegrateKeyframe(
     const auto t_start = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(volume_mutex_);
 
-    // Construct Open3D RGB & Depth images wrapping/copying aligned buffers
-    open3d::geometry::Image color_img;
-    color_img.Prepare(width, height, 3, 1);
+    // Populate RGBDImage directly without an intermediate Image->RGBDImage double-copy.
+    open3d::geometry::RGBDImage rgbd;
+    rgbd.color_.Prepare(width, height, 3, 1);
     if (rgb_data != nullptr) {
         std::memcpy(
-            color_img.data_.data(),
+            rgbd.color_.data_.data(),
             rgb_data,
             static_cast<size_t>(width) * static_cast<size_t>(height) * 3u);
     }
 
-    open3d::geometry::Image depth_img;
-    depth_img.Prepare(width, height, 1, 4);  // Float32 in meters
-    float* depth_ptr = reinterpret_cast<float*>(depth_img.data_.data());
+    rgbd.depth_.Prepare(width, height, 1, 4);  // Float32 in meters
+    float* depth_ptr = reinterpret_cast<float*>(rgbd.depth_.data_.data());
 
     size_t consistency_rejected = 0;
     size_t roi_accepted = 0;
@@ -532,19 +578,22 @@ void TsdfVolumeManager::IntegrateKeyframe(
         &consistency_rejected,
         &roi_accepted);
 
-    auto rgbd = open3d::geometry::RGBDImage::CreateFromColorAndDepth(
-        color_img,
-        depth_img,
-        /*depth_scale=*/1.0,
-        /*depth_trunc=*/static_cast<double>(max_integration_depth_m_),
-        /*convert_rgb_to_intensity=*/false);
-
     open3d::camera::PinholeCameraIntrinsic intrinsic(
         width, height, K.fx, K.fy, K.cx, K.cy);
 
     // Open3D Integrate expects Extrinsic = World-to-Camera (T_cw = T_wc^-1) in double precision
     const Eigen::Matrix4d extrinsic_T_cw = T_wc.cast<double>().inverse();
-    volume_->Integrate(*rgbd, intrinsic, extrinsic_T_cw, frame_weight);
+    volume_->Integrate(rgbd, intrinsic, extrinsic_T_cw, frame_weight);
+    if (volume_->IsMemoryBudgetReached() && !logged_memory_budget_reached_) {
+        logged_memory_budget_reached_ = true;
+        LOGW("Integrate #%d: TSDF memory budget reached (blocks=%zu, alloc=%.1fMB, limit=%.1fMB, slabs=%zu); "
+             "continuing to refine existing blocks without allocating new ones",
+             integrated_keyframe_count_,
+             volume_->AllocatedBlockCount(),
+             static_cast<double>(volume_->AllocatedBytesEstimate()) / (1024.0 * 1024.0),
+             static_cast<double>(max_memory_bytes_) / (1024.0 * 1024.0),
+             volume_->SlabCount());
+    }
 
     // Maintain lightweight depth-only spatial reference bank for non-sequential consistency
     if (frame_weight >= 0.45f && roi_accepted > 0 && spatial_ref_bank_.size() < kMaxSpatialRefBankSize) {
@@ -599,11 +648,13 @@ void TsdfVolumeManager::IntegrateKeyframe(
     const float cons_rej_pct = total_px > 0
         ? (100.0f * static_cast<float>(consistency_rejected) / static_cast<float>(total_px))
         : 0.0f;
-    LOGI("Integrate #%d: w=%.2f, %dx%d, roi_acc=%zu, cons_rej=%zu(%.1f%%), refs=%zu(seq=%zu,bank=%zu/%zu), blocks=%zu, %.1fms",
+    LOGI("Integrate #%d: w=%.2f, %dx%d, roi_acc=%zu, cons_rej=%zu(%.1f%%), refs=%zu(seq=%zu,bank=%zu/%zu), blocks=%zu(%.1fMB), %.1fms",
          integrated_keyframe_count_ - 1, frame_weight, width, height,
          roi_accepted, consistency_rejected, cons_rej_pct,
          ref_ptrs.size(), seq_ref_count, bank_ref_used, spatial_ref_bank_.size(),
-         volume_->AllocatedBlockCount(), last_integration_latency_ms_);
+         volume_->AllocatedBlockCount(),
+         static_cast<double>(volume_->AllocatedBytesEstimate()) / (1024.0 * 1024.0),
+         last_integration_latency_ms_);
 }
 
 void TsdfVolumeManager::IntegrateKeyframe(
@@ -682,10 +733,12 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractPrevie
         return nullptr;
     }
     const size_t blocks = volume_->AllocatedBlockCount();
+    const size_t res = static_cast<size_t>(std::max(1, volume_->VolumeUnitResolution()));
+    const size_t allocated_voxels = blocks * res * res * res;
     int stride = 1;
-    if (blocks < 256) {
+    if (allocated_voxels < 256u * 4096u) {
         stride = 1;
-    } else if (blocks < 4000) {
+    } else if (allocated_voxels < 4000u * 4096u) {
         stride = 2;
     } else {
         stride = (sdf_trunc_ >= 3.5f * voxel_length_) ? 4 : 2;
@@ -1018,7 +1071,7 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
     }
     LOGI("ExtractTriangleMesh: raw_verts=%zu, raw_tris=%zu, %.1fms",
          raw_mesh->vertices_.size(), raw_mesh->triangles_.size(), extract_ms);
-    std::shared_ptr<open3d::geometry::TriangleMesh> raw_copy_for_env;
+    bool raw_saved = false;
     if (!raw_mesh_cache_path.empty()) {
         const std::filesystem::path p(raw_mesh_cache_path);
         if (p.has_parent_path()) {
@@ -1026,7 +1079,7 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
             std::filesystem::create_directories(p.parent_path(), ec);
         }
         const auto t_cache_start = std::chrono::steady_clock::now();
-        const bool raw_saved = SaveRawMeshBinary(raw_mesh_cache_path, *raw_mesh);
+        raw_saved = SaveRawMeshBinary(raw_mesh_cache_path, *raw_mesh);
         const double raw_cache_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cache_start).count();
         std::error_code ec;
@@ -1041,9 +1094,6 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
             const double cam_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cam_start).count();
             LOGI("ExtractAndExportMesh cam sidecar: ok=%d, %.1fms", cam_saved ? 1 : 0, cam_ms);
-            if (cfg.export_options.mode != MeshExportMode::kTabletopSolid) {
-                raw_copy_for_env = std::make_shared<open3d::geometry::TriangleMesh>(*raw_mesh);
-            }
         }
     }
     cfg.max_mesh_triangles = max_triangles;
@@ -1052,27 +1102,35 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
         std::move(raw_mesh), cfg, keyframes, nullptr, &built_env,
         roi_enabled_snap, &roi_box_snap);
     if (!raw_mesh_cache_path.empty()) {
-        if (!built_env && raw_copy_for_env && keyframes != nullptr && !keyframes->empty()) {
-            const auto t_env_start = std::chrono::steady_clock::now();
-            raw_copy_for_env->RemoveDuplicatedVertices();
-            raw_copy_for_env->RemoveDegenerateTriangles();
-            raw_copy_for_env->RemoveUnreferencedVertices();
-            raw_copy_for_env->ComputeVertexNormals(true);
-            SupportPlaneResult plane;
-            if (cfg.export_options.auto_remove_tabletop) {
-                plane = DetectHorizontalSupportPlane(*raw_copy_for_env);
-                if (plane.found) {
-                    RemoveSupportPlaneAndKeepObjects(*raw_copy_for_env, plane);
+        if (!built_env && raw_saved &&
+            cfg.export_options.mode != MeshExportMode::kTabletopSolid &&
+            keyframes != nullptr && !keyframes->empty()) {
+            // Reload raw mesh from disk cache after PostProcessMesh completes so we do not
+            // hold a duplicate 1M+ triangle mesh in RAM alongside QEM decimation structures.
+            auto raw_copy_for_env = LoadRawMeshBinary(raw_mesh_cache_path);
+            if (raw_copy_for_env && !raw_copy_for_env->vertices_.empty() &&
+                !raw_copy_for_env->triangles_.empty()) {
+                const auto t_env_start = std::chrono::steady_clock::now();
+                raw_copy_for_env->RemoveDuplicatedVertices();
+                raw_copy_for_env->RemoveDegenerateTriangles();
+                raw_copy_for_env->RemoveUnreferencedVertices();
+                raw_copy_for_env->ComputeVertexNormals(true);
+                SupportPlaneResult plane;
+                if (cfg.export_options.auto_remove_tabletop) {
+                    plane = DetectHorizontalSupportPlane(*raw_copy_for_env);
+                    if (plane.found) {
+                        RemoveSupportPlaneAndKeepObjects(*raw_copy_for_env, plane);
+                    }
                 }
+                built_env = BuildVisibilityEnvelopeMesh(
+                    *raw_copy_for_env, *keyframes, plane.found ? &plane : nullptr, /*max_grid_dim=*/48);
+                const double env_ms =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_env_start).count();
+                LOGI("ExtractAndExportMesh fallback envelope built in %.1fms: (%zu verts, %zu tris)",
+                     env_ms,
+                     built_env ? built_env->vertices_.size() : 0u,
+                     built_env ? built_env->triangles_.size() : 0u);
             }
-            built_env = BuildVisibilityEnvelopeMesh(
-                *raw_copy_for_env, *keyframes, plane.found ? &plane : nullptr, /*max_grid_dim=*/48);
-            const double env_ms =
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_env_start).count();
-            LOGI("ExtractAndExportMesh fallback envelope built in %.1fms: (%zu verts, %zu tris)",
-                 env_ms,
-                 built_env ? built_env->vertices_.size() : 0u,
-                 built_env ? built_env->triangles_.size() : 0u);
         }
         if (built_env && !built_env->vertices_.empty() && !built_env->triangles_.empty()) {
             const bool env_saved = SaveRawMeshBinary(raw_mesh_cache_path + ".env", *built_env);

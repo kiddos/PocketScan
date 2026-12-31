@@ -75,7 +75,7 @@ class TsdfVolumeManager {
 public:
     static constexpr float kDefaultVoxelLengthM = 0.0025f;  // 2.5 mm
     static constexpr float kDefaultSdfTruncM = 0.010f;      // 10.0 mm
-    static constexpr int kDefaultVolumeUnitResolution = 16;
+    static constexpr int kDefaultVolumeUnitResolution = 8;
     static constexpr int kDefaultDepthSamplingStride = 4;
 
     static constexpr float kMinIntegrationDepthM = 0.10f;
@@ -144,6 +144,16 @@ public:
     TsdfPostProcessConfig GetPostProcessConfig() const;
     void SetExtractionMethod(open3d::pipelines::integration::MeshExtractionMethod method);
     open3d::pipelines::integration::MeshExtractionMethod GetExtractionMethod() const;
+
+    /**
+     * Configures an upper memory budget (in bytes) for TSDF voxel block allocations
+     * (0 = unlimited). When reached, existing blocks continue to be updated while new
+     * block allocations are gracefully skipped instead of throwing std::bad_alloc.
+     */
+    static size_t GetDefaultMaxMemoryBytes() noexcept;
+    void SetMaxMemoryBytes(size_t max_bytes);
+    size_t GetMaxMemoryBytes() const;
+    bool IsMemoryBudgetReached() const;
 
     /**
      * Prepares the masked depth buffer for keyframe k by applying:
@@ -359,6 +369,8 @@ private:
         open3d::pipelines::integration::MeshExtractionMethod::MarchingCubes;
 
     int integrated_keyframe_count_ = 0;
+    size_t max_memory_bytes_ = 0;
+    bool logged_memory_budget_reached_ = false;
     double last_integration_latency_ms_ = 0.0;
     size_t last_consistency_rejected_pixels_ = 0;
     size_t last_roi_accepted_pixels_ = 0;
