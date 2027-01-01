@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import subprocess
 import sys
@@ -425,7 +426,20 @@ def get_commit_hash() -> str:
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
-        return out or "unknown"
+        if not out:
+            return "unknown"
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain"],
+            stderr=subprocess.DEVNULL,
+        )
+        if status.strip():
+            diff = subprocess.check_output(
+                ["git", "diff", "HEAD"],
+                stderr=subprocess.DEVNULL,
+            )
+            h = hashlib.sha256(status + b"\0" + diff).hexdigest()[:7]
+            return f"{out}-dirty-{h}"
+        return out
     except Exception:
         return "unknown"
 
