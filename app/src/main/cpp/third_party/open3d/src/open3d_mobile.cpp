@@ -787,9 +787,9 @@ void ScalableTSDFVolume::Integrate(
 
                 if (has_u && has_v && inv_fx > 0.0 && inv_fy > 0.0) {
                     const float rel_grad = std::max(std::abs(dz_du), std::abs(dz_dv)) / d;
-                    if (rel_grad > 0.020f) {
-                        const float excess = (rel_grad - 0.020f) / 0.05f;
-                        w_obs *= std::clamp(1.0f - 0.95f * excess, 0.05f, 1.0f);
+                    if (rel_grad > 0.025f) {
+                        const float excess = (rel_grad - 0.025f) / 0.05f;
+                        w_obs *= std::clamp(1.0f - 0.80f * excess, 0.20f, 1.0f);
                     }
 
                     const double nx = (static_cast<double>(px) - intrinsic.cx_) * inv_fx;
@@ -800,21 +800,21 @@ void ScalableTSDFVolume::Integrate(
                     const double n_len = std::sqrt(gx * gx + gy * gy + nz * nz);
                     const double v_len = std::sqrt(nx * nx + ny * ny + 1.0);
                     const double cos_theta = std::abs(nz) / std::max(1e-9, n_len * v_len);
-                    if (cos_theta < 0.55) {
-                        const float angle_factor = static_cast<float>(std::clamp(cos_theta / 0.55, 0.05, 1.0));
+                    if (cos_theta < 0.50) {
+                        const float angle_factor = static_cast<float>(std::clamp(cos_theta / 0.50, 0.15, 1.0));
                         w_obs *= angle_factor;
                     }
                 }
             }
 
             // Smooth outer-border vignette (central 70% full weight 1.0; outer 15%
-            // tapers smoothly down to 0.10 so central views dominate overlapping borders).
+            // tapers smoothly down to 0.25 so central views dominate overlapping borders).
             const float nx_border = std::abs((static_cast<float>(px) + 0.5f - half_w) / std::max(1.0f, half_w));
             const float border_dist = std::max(nx_border, ny_border);
             if (border_dist > 0.70f) {
                 const float t = std::clamp((border_dist - 0.70f) / 0.30f, 0.0f, 1.0f);
                 const float smooth_t = t * t * (3.0f - 2.0f * t);
-                w_obs *= (1.0f - 0.90f * smooth_t);
+                w_obs *= (1.0f - 0.75f * smooth_t);
             }
 
             // Depth noise of monocular / ToF depth grows ~z^2: down-weight far

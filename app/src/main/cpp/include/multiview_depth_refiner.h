@@ -24,7 +24,6 @@ struct ExportMultiViewRefinementConfig {
     int min_unsupported_obs_views = 3;
     bool enable_consensus_fusion = true;
     float max_fusion_shift_rel = 0.06f;
-    int consensus_passes = 2;
 };
 
 struct MultiViewRefinementStats {

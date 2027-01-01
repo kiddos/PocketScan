@@ -115,32 +115,6 @@ float EstimateCovisibilityScore(
     return static_cast<float>(overlap) / static_cast<float>(tested);
 }
 
-float ComputeWeightedMedian(std::vector<std::pair<float, float>>& samples) {
-    if (samples.empty()) {
-        return 0.0f;
-    }
-    if (samples.size() == 1) {
-        return samples[0].first;
-    }
-    std::sort(samples.begin(), samples.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
-    float total_w = 0.0f;
-    for (const auto& s : samples) {
-        total_w += s.second;
-    }
-    if (total_w <= 1e-9f) {
-        return samples[samples.size() / 2].first;
-    }
-    float cum_w = 0.0f;
-    for (const auto& s : samples) {
-        cum_w += s.second;
-        if (cum_w >= 0.5f * total_w) {
-            return s.first;
-        }
-    }
-    return samples.back().first;
-}
-
 }  // namespace
 
 void RefineKeyframesMultiView(
@@ -159,12 +133,6 @@ void RefineKeyframesMultiView(
     }
 
     const size_t n = input_kfs.size();
-    const int num_passes = cfg.enable_consensus_fusion
-        ? std::clamp(cfg.consensus_passes, 1, 3)
-        : 1;
-
-    // Precompute view poses and neighbor lists once from input_kfs so both passes share
-    // identical neighbor topology while Pass 2 reads Pass 1's converged depth maps.
     std::vector<PreparedView> views(n);
     for (size_t i = 0; i < n; ++i) {
         const auto& kf = input_kfs[i];
@@ -194,12 +162,20 @@ void RefineKeyframesMultiView(
     const float eff_max_dist = std::max(cfg.max_neighbor_dist_m, 0.75f * max_depth_m);
     const int max_nb = std::max(1, cfg.max_neighbors);
 
-    std::vector<std::vector<size_t>> neighbor_lists(n);
+    size_t total_valid = 0;
+    size_t rej_fsv = 0;
+    size_t rej_seethrough = 0;
+    size_t rej_unsup = 0;
+    size_t fused_px = 0;
+    size_t kfs_done = 0;
+
     for (size_t k = 0; k < n; ++k) {
         const PreparedView& cur = views[k];
         if (!cur.valid) {
             continue;
         }
+
+        // Select up to max_neighbors diverse covisible neighbors (preferring mix of earlier & later)
         struct Cand {
             size_t idx = 0;
             float score = 0.0f;
@@ -227,15 +203,18 @@ void RefineKeyframesMultiView(
             const float score = covis * (0.5f + 0.5f * cos_ang) * (0.4f + 0.6f * views[m].conf);
             cands.push_back({m, score, m < k});
         }
+
         if (cands.empty()) {
             continue;
         }
+
         std::sort(cands.begin(), cands.end(),
                   [](const Cand& a, const Cand& b) { return a.score > b.score; });
 
-        auto& selected = neighbor_lists[k];
+        std::vector<size_t> selected;
         selected.reserve(static_cast<size_t>(max_nb));
         std::vector<bool> picked(cands.size(), false);
+
         const int half_nb = max_nb / 2;
         int n_earlier = 0;
         int n_later = 0;
@@ -255,240 +234,196 @@ void RefineKeyframesMultiView(
                 selected.push_back(cands[ci].idx);
             }
         }
-    }
 
-    // src_kfs holds the read-only input for the current pass; out_refined_kfs holds the write buffer.
-    std::vector<MetricKeyframe> src_kfs = input_kfs;
-
-    size_t total_valid = 0;
-    size_t rej_fsv = 0;
-    size_t rej_seethrough = 0;
-    size_t rej_unsup = 0;
-    size_t fused_px = 0;
-    size_t kfs_done = 0;
-
-    for (int pass = 0; pass < num_passes; ++pass) {
-        const bool is_final_pass = (pass == num_passes - 1);
-        if (pass > 0) {
-            src_kfs.swap(out_refined_kfs);
-            for (size_t i = 0; i < n; ++i) {
-                views[i].kf = &src_kfs[i];
-            }
+        if (selected.empty()) {
+            continue;
         }
 
-        size_t pass_valid = 0;
-        size_t pass_rej_fsv = 0;
-        size_t pass_rej_st = 0;
-        size_t pass_rej_unsup = 0;
-        size_t pass_fused = 0;
-        size_t pass_kfs = 0;
+        const int w = cur.K.width;
+        const int h = cur.K.height;
+        const float inv_fx = 1.0f / cur.K.fx;
+        const float inv_fy = 1.0f / cur.K.fy;
+        const float* d_cur = cur.kf->metric_depth_m.data();
+        float* d_out = out_refined_kfs[k].metric_depth_m.data();
+        const float reproj_px_tol =
+            std::max(1.5f, cfg.reproj_px_tol_256 * static_cast<float>(w) / 256.0f);
+        const float reproj_px_tol_sq = reproj_px_tol * reproj_px_tol;
 
-        for (size_t k = 0; k < n; ++k) {
-            const PreparedView& cur = views[k];
-            const auto& selected = neighbor_lists[k];
-            if (!cur.valid || selected.empty()) {
-                if (pass > 0 && cur.valid) {
-                    out_refined_kfs[k].metric_depth_m = src_kfs[k].metric_depth_m;
-                }
-                continue;
-            }
-
-            const int w = cur.K.width;
-            const int h = cur.K.height;
-            const float inv_fx = 1.0f / cur.K.fx;
-            const float inv_fy = 1.0f / cur.K.fy;
-            const float* d_cur = src_kfs[k].metric_depth_m.data();
-            float* d_out = out_refined_kfs[k].metric_depth_m.data();
-            const float reproj_px_tol =
-                std::max(1.5f, cfg.reproj_px_tol_256 * static_cast<float>(w) / 256.0f);
-            const float reproj_px_tol_sq = reproj_px_tol * reproj_px_tol;
-
-            size_t kf_valid = 0;
-            size_t kf_rej_fsv = 0;
-            size_t kf_rej_st = 0;
-            size_t kf_rej_unsup = 0;
-            size_t kf_fused = 0;
+        size_t kf_valid = 0;
+        size_t kf_rej_fsv = 0;
+        size_t kf_rej_st = 0;
+        size_t kf_rej_unsup = 0;
+        size_t kf_fused = 0;
 
 #pragma omp parallel for schedule(static) reduction(+:kf_valid, kf_rej_fsv, kf_rej_st, kf_rej_unsup, kf_fused)
-            for (int v = 0; v < h; ++v) {
-                std::vector<std::pair<float, float>> fuse_samples;
-                fuse_samples.reserve(static_cast<size_t>(max_nb) + 1u);
-                for (int u = 0; u < w; ++u) {
-                    const int idx = v * w + u;
-                    const float z_k = d_cur[idx];
-                    if (!std::isfinite(z_k) || z_k < min_depth_m || z_k > max_depth_m) {
-                        d_out[idx] = 0.0f;
+        for (int v = 0; v < h; ++v) {
+            for (int u = 0; u < w; ++u) {
+                const int idx = v * w + u;
+                const float z_k = d_cur[idx];
+                if (!std::isfinite(z_k) || z_k < min_depth_m || z_k > max_depth_m) {
+                    d_out[idx] = 0.0f;
+                    continue;
+                }
+                ++kf_valid;
+
+                const Eigen::Vector3f p_c(
+                    (static_cast<float>(u) - cur.K.cx) * z_k * inv_fx,
+                    (static_cast<float>(v) - cur.K.cy) * z_k * inv_fy,
+                    z_k);
+                const Eigen::Vector3f X_w = cur.R_wc * p_c + cur.t_wc;
+
+                int observing_views = 0;
+                int consistent_views = 0;
+                int fsv_views = 0;
+                int strong_fsv = 0;
+                int seethrough_conflicts = 0;
+
+                const float w_k = cur.conf;
+                double fuse_w_sum = static_cast<double>(w_k);
+                double fuse_z_sum = static_cast<double>(w_k) * static_cast<double>(z_k);
+
+                for (size_t nb_idx : selected) {
+                    const PreparedView& ref = views[nb_idx];
+                    const Eigen::Vector3f X_c_ref = ref.R_cw * X_w + ref.t_cw;
+                    const float z_proj = X_c_ref.z();
+                    if (z_proj <= 0.05f) {
                         continue;
                     }
-                    ++kf_valid;
+                    const float u_ref = (ref.K.fx * X_c_ref.x() / z_proj) + ref.K.cx;
+                    const float v_ref = (ref.K.fy * X_c_ref.y() / z_proj) + ref.K.cy;
+                    if (u_ref < 0.0f || u_ref >= static_cast<float>(ref.K.width - 1) ||
+                        v_ref < 0.0f || v_ref >= static_cast<float>(ref.K.height - 1)) {
+                        continue;
+                    }
 
-                    const Eigen::Vector3f p_c(
-                        (static_cast<float>(u) - cur.K.cx) * z_k * inv_fx,
-                        (static_cast<float>(v) - cur.K.cy) * z_k * inv_fy,
-                        z_k);
-                    const Eigen::Vector3f X_w = cur.R_wc * p_c + cur.t_wc;
+                    const float* d_ref_ptr = ref.kf->metric_depth_m.data();
+                    const float d_ref = SampleDepthBilinearOrNearest(
+                        d_ref_ptr, ref.K.width, ref.K.height, u_ref, v_ref);
+                    if (d_ref <= 0.05f || !std::isfinite(d_ref)) {
+                        continue;
+                    }
 
-                    int observing_views = 0;
-                    int consistent_views = 0;
-                    int fsv_views = 0;
-                    int strong_fsv = 0;
-                    int seethrough_conflicts = 0;
-
-                    fuse_samples.clear();
-                    const float w_k = cur.conf;
-                    fuse_samples.emplace_back(z_k, w_k);
-
-                    for (size_t nb_idx : selected) {
-                        const PreparedView& ref = views[nb_idx];
-                        const Eigen::Vector3f X_c_ref = ref.R_cw * X_w + ref.t_cw;
-                        const float z_proj = X_c_ref.z();
-                        if (z_proj <= 0.05f) {
-                            continue;
-                        }
-                        const float u_ref = (ref.K.fx * X_c_ref.x() / z_proj) + ref.K.cx;
-                        const float v_ref = (ref.K.fy * X_c_ref.y() / z_proj) + ref.K.cy;
-                        if (u_ref < 0.0f || u_ref >= static_cast<float>(ref.K.width - 1) ||
-                            v_ref < 0.0f || v_ref >= static_cast<float>(ref.K.height - 1)) {
-                            continue;
-                        }
-
-                        const float* d_ref_ptr = src_kfs[nb_idx].metric_depth_m.data();
-                        const float d_ref = SampleDepthBilinearOrNearest(
-                            d_ref_ptr, ref.K.width, ref.K.height, u_ref, v_ref);
-                        if (d_ref <= 0.05f || !std::isfinite(d_ref)) {
-                            continue;
-                        }
-
-                        // Slope-guarded 3x3 continuous depth interval (<= 12% continuity tolerance)
-                        float d_min = d_ref;
-                        float d_max = d_ref;
-                        const int uc = static_cast<int>(std::lround(u_ref));
-                        const int vc = static_cast<int>(std::lround(v_ref));
-                        const int v_lo = std::max(0, vc - 1);
-                        const int v_hi = std::min(ref.K.height - 1, vc + 1);
-                        const int u_lo = std::max(0, uc - 1);
-                        const int u_hi = std::min(ref.K.width - 1, uc + 1);
-                        const float cont_tol = 0.12f * d_ref;
-                        for (int nv = v_lo; nv <= v_hi; ++nv) {
-                            for (int nu = u_lo; nu <= u_hi; ++nu) {
-                                const float d_nb = d_ref_ptr[nv * ref.K.width + nu];
-                                if (d_nb > 0.05f && std::abs(d_nb - d_ref) <= cont_tol) {
-                                    d_min = std::min(d_min, d_nb);
-                                    d_max = std::max(d_max, d_nb);
-                                }
+                    // Slope-guarded 3x3 continuous depth interval (<= 12% continuity tolerance)
+                    float d_min = d_ref;
+                    float d_max = d_ref;
+                    const int uc = static_cast<int>(std::lround(u_ref));
+                    const int vc = static_cast<int>(std::lround(v_ref));
+                    const int v_lo = std::max(0, vc - 1);
+                    const int v_hi = std::min(ref.K.height - 1, vc + 1);
+                    const int u_lo = std::max(0, uc - 1);
+                    const int u_hi = std::min(ref.K.width - 1, uc + 1);
+                    const float cont_tol = 0.12f * d_ref;
+                    for (int nv = v_lo; nv <= v_hi; ++nv) {
+                        for (int nu = u_lo; nu <= u_hi; ++nu) {
+                            const float d_nb = d_ref_ptr[nv * ref.K.width + nu];
+                            if (d_nb > 0.05f && std::abs(d_nb - d_ref) <= cont_tol) {
+                                d_min = std::min(d_min, d_nb);
+                                d_max = std::max(d_max, d_nb);
                             }
                         }
+                    }
 
-                        const float depth_tol_boost = std::clamp((z_k - 1.8f) * 0.020f, 0.0f, 0.045f);
-                        const float eff_fsv_tol = cfg.fsv_rel_tol + depth_tol_boost;
-                        const float eff_consist_tol = (is_final_pass ? 1.0f : 1.15f) *
-                            (cfg.consist_rel_tol + depth_tol_boost);
-                        const float rel_min = (z_proj - d_min) / d_min;
-                        const float rel_max = (z_proj - d_max) / d_max;
+                    const float depth_tol_boost = std::clamp((z_k - 1.5f) * 0.025f, 0.0f, 0.06f);
+                    const float eff_fsv_tol = cfg.fsv_rel_tol + depth_tol_boost;
+                    const float eff_consist_tol = cfg.consist_rel_tol + depth_tol_boost;
+                    const float rel_min = (z_proj - d_min) / d_min;
+                    const float rel_max = (z_proj - d_max) / d_max;
 
-                        if (is_final_pass && rel_min < -eff_fsv_tol) {
-                            ++observing_views;
-                            ++fsv_views;
-                            if (rel_min < -1.8f * eff_fsv_tol && d_ref < z_k && ref.conf >= cur.conf + 0.10f) {
-                                ++strong_fsv;
-                            }
-                            continue;
+                    if (rel_min < -eff_fsv_tol) {
+                        ++observing_views;
+                        ++fsv_views;
+                        if (rel_min < -1.8f * eff_fsv_tol && d_ref < z_k && ref.conf >= cur.conf + 0.10f) {
+                            ++strong_fsv;
                         }
+                        continue;
+                    }
 
-                        if (is_final_pass && rel_max > eff_consist_tol) {
+                    if (rel_max > eff_consist_tol) {
+                        const Eigen::Vector3f p_ref_c(
+                            (u_ref - ref.K.cx) * d_ref / ref.K.fx,
+                            (v_ref - ref.K.cy) * d_ref / ref.K.fy,
+                            d_ref);
+                        const Eigen::Vector3f p_cur_c =
+                            cur.R_cw * (ref.R_wc * p_ref_c + ref.t_wc) + cur.t_cw;
+                        if (p_cur_c.z() > 0.05f) {
+                            const float du =
+                                (cur.K.fx * p_cur_c.x() / p_cur_c.z() + cur.K.cx) - static_cast<float>(u);
+                            const float dv =
+                                (cur.K.fy * p_cur_c.y() / p_cur_c.z() + cur.K.cy) - static_cast<float>(v);
+                            if (du * du + dv * dv <= reproj_px_tol_sq) {
+                                ++observing_views;
+                                ++seethrough_conflicts;
+                            }
+                        }
+                        continue;
+                    }
+
+                    if (rel_min >= -eff_consist_tol && rel_max <= eff_consist_tol) {
+                        ++observing_views;
+                        ++consistent_views;
+                        if (cfg.enable_consensus_fusion) {
                             const Eigen::Vector3f p_ref_c(
                                 (u_ref - ref.K.cx) * d_ref / ref.K.fx,
                                 (v_ref - ref.K.cy) * d_ref / ref.K.fy,
                                 d_ref);
                             const Eigen::Vector3f p_cur_c =
                                 cur.R_cw * (ref.R_wc * p_ref_c + ref.t_wc) + cur.t_cw;
-                            if (p_cur_c.z() > 0.05f) {
+                            if (p_cur_c.z() >= min_depth_m && p_cur_c.z() <= max_depth_m) {
                                 const float du =
                                     (cur.K.fx * p_cur_c.x() / p_cur_c.z() + cur.K.cx) - static_cast<float>(u);
                                 const float dv =
                                     (cur.K.fy * p_cur_c.y() / p_cur_c.z() + cur.K.cy) - static_cast<float>(v);
                                 if (du * du + dv * dv <= reproj_px_tol_sq) {
-                                    ++observing_views;
-                                    ++seethrough_conflicts;
-                                }
-                            }
-                            continue;
-                        }
-
-                        if (rel_min >= -eff_consist_tol && rel_max <= eff_consist_tol) {
-                            ++observing_views;
-                            ++consistent_views;
-                            if (cfg.enable_consensus_fusion) {
-                                const Eigen::Vector3f p_ref_c(
-                                    (u_ref - ref.K.cx) * d_ref / ref.K.fx,
-                                    (v_ref - ref.K.cy) * d_ref / ref.K.fy,
-                                    d_ref);
-                                const Eigen::Vector3f p_cur_c =
-                                    cur.R_cw * (ref.R_wc * p_ref_c + ref.t_wc) + cur.t_cw;
-                                if (p_cur_c.z() >= min_depth_m && p_cur_c.z() <= max_depth_m) {
-                                    const float du =
-                                        (cur.K.fx * p_cur_c.x() / p_cur_c.z() + cur.K.cx) - static_cast<float>(u);
-                                    const float dv =
-                                        (cur.K.fy * p_cur_c.y() / p_cur_c.z() + cur.K.cy) - static_cast<float>(v);
-                                    if (du * du + dv * dv <= reproj_px_tol_sq) {
-                                        fuse_samples.emplace_back(p_cur_c.z(), ref.conf);
-                                    }
+                                    const float w_m = ref.conf;
+                                    fuse_w_sum += static_cast<double>(w_m);
+                                    fuse_z_sum += static_cast<double>(w_m) * static_cast<double>(p_cur_c.z());
                                 }
                             }
                         }
-                    }
-
-                    if (is_final_pass) {
-                        if (observing_views == 0) {
-                            d_out[idx] = z_k;
-                            continue;
-                        }
-                        if (fsv_views >= cfg.min_fsv_reject_views ||
-                            (strong_fsv >= 1 && consistent_views == 0)) {
-                            d_out[idx] = 0.0f;
-                            ++kf_rej_fsv;
-                            continue;
-                        }
-                        if (seethrough_conflicts >= 2 && consistent_views == 0) {
-                            d_out[idx] = 0.0f;
-                            ++kf_rej_st;
-                            continue;
-                        }
-                        if (observing_views >= cfg.min_unsupported_obs_views && consistent_views == 0) {
-                            d_out[idx] = 0.0f;
-                            ++kf_rej_unsup;
-                            continue;
-                        }
-                    }
-
-                    if (cfg.enable_consensus_fusion && consistent_views >= 1 && fuse_samples.size() >= 2u) {
-                        const float z_med = ComputeWeightedMedian(fuse_samples);
-                        const float lo = z_k * (1.0f - cfg.max_fusion_shift_rel);
-                        const float hi = z_k * (1.0f + cfg.max_fusion_shift_rel);
-                        d_out[idx] = std::clamp(z_med, lo, hi);
-                        ++kf_fused;
-                    } else {
-                        d_out[idx] = z_k;
                     }
                 }
+
+                if (observing_views == 0) {
+                    d_out[idx] = z_k;
+                    continue;
+                }
+
+                if (fsv_views >= cfg.min_fsv_reject_views ||
+                    (strong_fsv >= 1 && consistent_views == 0)) {
+                    d_out[idx] = 0.0f;
+                    ++kf_rej_fsv;
+                    continue;
+                }
+                if (seethrough_conflicts >= 2 && consistent_views == 0) {
+                    d_out[idx] = 0.0f;
+                    ++kf_rej_st;
+                    continue;
+                }
+                if (observing_views >= cfg.min_unsupported_obs_views && consistent_views == 0) {
+                    d_out[idx] = 0.0f;
+                    ++kf_rej_unsup;
+                    continue;
+                }
+
+                if (cfg.enable_consensus_fusion && consistent_views >= 1 &&
+                    fuse_w_sum > static_cast<double>(w_k) + 1e-6) {
+                    const float z_fused = static_cast<float>(fuse_z_sum / fuse_w_sum);
+                    const float lo = z_k * (1.0f - cfg.max_fusion_shift_rel);
+                    const float hi = z_k * (1.0f + cfg.max_fusion_shift_rel);
+                    d_out[idx] = std::clamp(z_fused, lo, hi);
+                    ++kf_fused;
+                } else {
+                    d_out[idx] = z_k;
+                }
             }
-
-            pass_valid += kf_valid;
-            pass_rej_fsv += kf_rej_fsv;
-            pass_rej_st += kf_rej_st;
-            pass_rej_unsup += kf_rej_unsup;
-            pass_fused += kf_fused;
-            ++pass_kfs;
         }
 
-        if (is_final_pass) {
-            total_valid = pass_valid;
-            rej_fsv = pass_rej_fsv;
-            rej_seethrough = pass_rej_st;
-            rej_unsup = pass_rej_unsup;
-            fused_px = pass_fused;
-            kfs_done = pass_kfs;
-        }
+        total_valid += kf_valid;
+        rej_fsv += kf_rej_fsv;
+        rej_seethrough += kf_rej_st;
+        rej_unsup += kf_rej_unsup;
+        fused_px += kf_fused;
+        ++kfs_done;
     }
 
     stats.keyframes_processed = kfs_done;
@@ -502,8 +437,7 @@ void RefineKeyframesMultiView(
 
     if (total_valid > 0) {
         const double inv = 100.0 / static_cast<double>(total_valid);
-        LOGI("RefineKeyframesMultiView (%d passes): kfs=%zu, rej_fsv=%.1f%%, rej_st=%.1f%%, rej_unsup=%.1f%%, fused=%.1f%%, %.1fms",
-             num_passes,
+        LOGI("RefineKeyframesMultiView: kfs=%zu, rej_fsv=%.1f%%, rej_st=%.1f%%, rej_unsup=%.1f%%, fused=%.1f%%, %.1fms",
              kfs_done,
              static_cast<double>(rej_fsv) * inv,
              static_cast<double>(rej_seethrough) * inv,
