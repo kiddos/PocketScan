@@ -2,10 +2,8 @@ package app.kiddos.pocketscan
 
 import app.kiddos.pocketscan.engine.DepthModelType
 import app.kiddos.pocketscan.engine.DepthRefinementMode
-import app.kiddos.pocketscan.engine.MeshPostProcessSettings
 import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.ScanConfig
-import app.kiddos.pocketscan.engine.TsdfVolumeSettings
 import app.kiddos.pocketscan.engine.VoxelQualityPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -76,35 +74,6 @@ class NativeReconstructionEngineTest {
         assertEquals(MeshSmoothingMode.BI_LAPLACIAN, MeshSmoothingMode.fromOrdinal(1))
         assertEquals(MeshSmoothingMode.SD_NORMAL_FILTER, MeshSmoothingMode.fromOrdinal(2))
         assertEquals(MeshSmoothingMode.BI_LAPLACIAN, MeshSmoothingMode.fromOrdinal(999))
-    }
-
-    @Test
-    fun testTsdfAndPostProcessDefaultsMatchNativeConstants() {
-        val tsdf = TsdfVolumeSettings()
-        assertEquals(0.10f, tsdf.minIntegrationDepthM, 1e-6f)
-        assertTrue(tsdf.multiViewConsistencyEnabled)
-        assertEquals(2, tsdf.consistencyWindowSize)
-        assertEquals(24, tsdf.maxSpatialRefBankSize)
-        assertEquals(0.08f, tsdf.maxRelativeDepthDiff, 1e-6f)
-        assertEquals(1.8f, tsdf.consistencyFarDepthStartM, 1e-6f)
-        assertEquals(0.025f, tsdf.consistencyFarDepthSlopePerM, 1e-6f)
-        assertEquals(0.05f, tsdf.consistencyFarDepthMaxBoost, 1e-6f)
-        assertEquals(20, tsdf.extractWeightLowKfThreshold)
-        assertEquals(60, tsdf.extractWeightMidKfThreshold)
-        assertEquals(0.25f, tsdf.extractWeightLowKf, 1e-6f)
-        assertEquals(0.35f, tsdf.extractWeightMidKf, 1e-6f)
-        assertEquals(0.45f, tsdf.extractWeightHighKf, 1e-6f)
-        assertEquals(0.28f, tsdf.extractWeightLargeScene, 1e-6f)
-
-        val pp = MeshPostProcessSettings()
-        assertEquals(150_000, pp.maxMeshTriangles)
-        assertTrue(pp.enableAreaScaledTriangleBudget)
-        assertEquals(6.0f, pp.areaScaleMinM2, 1e-6f)
-        assertEquals(22.0f, pp.areaScaleMaxM2, 1e-6f)
-        assertEquals(250_000, pp.maxAreaScaledTriangles)
-        assertEquals(50, pp.minClusterRemovalTriangles)
-        assertEquals(1_000, pp.maxClusterRemovalTriangles)
-        assertEquals(15, pp.clusterRemovalMaxTriDivisor)
     }
 
     @Test

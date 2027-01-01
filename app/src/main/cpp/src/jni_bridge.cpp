@@ -486,7 +486,7 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExp
     } else {
         LOGI("nativeExtractAndExportMesh start: glb=\"%s\", obj=\"%s\"",
              glb_path.c_str(), obj_path.c_str());
-        summary = pipeline->ExtractAndExportMesh(glb_path, obj_path, /*max_triangles=*/0);
+        summary = pipeline->ExtractAndExportMesh(glb_path, obj_path);
         LOGI("nativeExtractAndExportMesh done: success=%d, verts=%d, tris=%d, watertight=%d, boundary=%d, err=\"%s\"",
              summary.success ? 1 : 0, summary.vertex_count, summary.triangle_count,
              summary.is_watertight ? 1 : 0, summary.boundary_edge_count,
@@ -548,9 +548,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetLatestDept
     }
 
     std::vector<uint8_t> rgba;
-    const float min_depth_m = pipeline->GetTsdfVolumeConfig().min_integration_depth_m;
     if (!pipeline->GetLatestDepthHeatmapRgba(
-            static_cast<int>(width), static_cast<int>(height), rgba, min_depth_m) ||
+            static_cast<int>(width), static_cast<int>(height), rgba) ||
         rgba.empty()) {
         return nullptr;
     }
@@ -1086,117 +1085,6 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOpti
          opts.cutaway_padding_mm, opts.cutaway_seal_pinholes ? 1 : 0);
 }
 
-static void ApplyClampedPostProcessSettings(
-    pocketscan::TsdfPostProcessConfig& cfg,
-    jint max_mesh_triangles,
-    jboolean enable_area_scaled_triangle_budget,
-    jfloat area_scale_min_m2,
-    jfloat area_scale_max_m2,
-    jint max_area_scaled_triangles,
-    jint min_cluster_removal_triangles,
-    jint max_cluster_removal_triangles,
-    jint cluster_removal_max_tri_divisor) {
-    const int clamped_base_tris = std::clamp(static_cast<int>(max_mesh_triangles), 10000, 1000000);
-    const double clamped_area_min = std::clamp(static_cast<double>(area_scale_min_m2), 0.5, 100.0);
-    const double clamped_area_max = std::clamp(static_cast<double>(area_scale_max_m2), clamped_area_min, 200.0);
-    const int clamped_area_tris = std::clamp(static_cast<int>(max_area_scaled_triangles), clamped_base_tris, 1000000);
-    const int clamped_min_cluster = std::clamp(static_cast<int>(min_cluster_removal_triangles), 0, 10000);
-    const int clamped_max_cluster = std::clamp(static_cast<int>(max_cluster_removal_triangles), clamped_min_cluster, 50000);
-    const int clamped_divisor = std::clamp(static_cast<int>(cluster_removal_max_tri_divisor), 1, 200);
-
-    cfg.max_mesh_triangles = static_cast<size_t>(clamped_base_tris);
-    cfg.enable_area_scaled_triangle_budget = (enable_area_scaled_triangle_budget == JNI_TRUE);
-    cfg.area_scale_min_m2 = clamped_area_min;
-    cfg.area_scale_max_m2 = clamped_area_max;
-    cfg.max_area_scaled_triangles = static_cast<size_t>(clamped_area_tris);
-    cfg.min_cluster_removal_triangles = static_cast<size_t>(clamped_min_cluster);
-    cfg.max_cluster_removal_triangles = static_cast<size_t>(clamped_max_cluster);
-    cfg.cluster_removal_max_tri_divisor = static_cast<size_t>(clamped_divisor);
-}
-
-JNIEXPORT void JNICALL
-Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetTsdfVolumeConfig(
-    JNIEnv* /*env*/,
-    jobject /*thiz*/,
-    jlong handle,
-    jfloat min_integration_depth_m,
-    jboolean multi_view_consistency_enabled,
-    jint consistency_window_size,
-    jint max_spatial_ref_bank_size,
-    jfloat max_rel_depth_diff,
-    jfloat consistency_far_depth_start_m,
-    jfloat consistency_far_depth_slope_per_m,
-    jfloat consistency_far_depth_max_boost,
-    jint extract_weight_low_kf_threshold,
-    jint extract_weight_mid_kf_threshold,
-    jfloat extract_weight_low_kf,
-    jfloat extract_weight_mid_kf,
-    jfloat extract_weight_high_kf,
-    jfloat extract_weight_large_scene) {
-    auto* pipeline = pocketscan::FromHandle(handle);
-    if (pipeline == nullptr) {
-        return;
-    }
-    pocketscan::TsdfVolumeConfig cfg;
-    cfg.min_integration_depth_m = std::clamp(static_cast<float>(min_integration_depth_m), 0.05f, 1.00f);
-    cfg.multi_view_consistency_enabled = (multi_view_consistency_enabled == JNI_TRUE);
-    cfg.consistency_window_size = static_cast<size_t>(std::clamp(static_cast<int>(consistency_window_size), 0, 8));
-    cfg.max_spatial_ref_bank_size = static_cast<size_t>(std::clamp(static_cast<int>(max_spatial_ref_bank_size), 0, 64));
-    cfg.max_rel_depth_diff = std::clamp(static_cast<float>(max_rel_depth_diff), 0.01f, 0.30f);
-    cfg.consistency_far_depth_start_m = std::clamp(static_cast<float>(consistency_far_depth_start_m), 0.5f, 5.0f);
-    cfg.consistency_far_depth_slope_per_m = std::clamp(static_cast<float>(consistency_far_depth_slope_per_m), 0.0f, 0.15f);
-    cfg.consistency_far_depth_max_boost = std::clamp(static_cast<float>(consistency_far_depth_max_boost), 0.0f, 0.20f);
-    cfg.extract_weight_low_kf_threshold = std::clamp(static_cast<int>(extract_weight_low_kf_threshold), 1, 100);
-    cfg.extract_weight_mid_kf_threshold = std::clamp(
-        static_cast<int>(extract_weight_mid_kf_threshold), cfg.extract_weight_low_kf_threshold, 200);
-    cfg.extract_weight_low_kf = std::clamp(static_cast<float>(extract_weight_low_kf), 0.05f, 2.0f);
-    cfg.extract_weight_mid_kf = std::clamp(static_cast<float>(extract_weight_mid_kf), 0.05f, 2.0f);
-    cfg.extract_weight_high_kf = std::clamp(static_cast<float>(extract_weight_high_kf), 0.05f, 2.0f);
-    cfg.extract_weight_large_scene = std::clamp(static_cast<float>(extract_weight_large_scene), 0.05f, 2.0f);
-    pipeline->SetTsdfVolumeConfig(cfg);
-    LOGI("nativeSetTsdfVolumeConfig: min_d=%.2fm, mv=%d, win=%zu, bank=%zu, max_rel=%.3f, far=[%.2f,%.3f,%.3f], thr=[%d,%d], w=[%.2f,%.2f,%.2f,%.2f]",
-         cfg.min_integration_depth_m, cfg.multi_view_consistency_enabled ? 1 : 0,
-         cfg.consistency_window_size, cfg.max_spatial_ref_bank_size, cfg.max_rel_depth_diff,
-         cfg.consistency_far_depth_start_m, cfg.consistency_far_depth_slope_per_m, cfg.consistency_far_depth_max_boost,
-         cfg.extract_weight_low_kf_threshold, cfg.extract_weight_mid_kf_threshold,
-         cfg.extract_weight_low_kf, cfg.extract_weight_mid_kf, cfg.extract_weight_high_kf, cfg.extract_weight_large_scene);
-}
-
-JNIEXPORT void JNICALL
-Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetPostProcessSettings(
-    JNIEnv* /*env*/,
-    jobject /*thiz*/,
-    jlong handle,
-    jint max_mesh_triangles,
-    jboolean enable_area_scaled_triangle_budget,
-    jfloat area_scale_min_m2,
-    jfloat area_scale_max_m2,
-    jint max_area_scaled_triangles,
-    jint min_cluster_removal_triangles,
-    jint max_cluster_removal_triangles,
-    jint cluster_removal_max_tri_divisor) {
-    auto* pipeline = pocketscan::FromHandle(handle);
-    if (pipeline == nullptr) {
-        return;
-    }
-    pocketscan::TsdfPostProcessConfig cfg = pipeline->GetPostProcessConfig();
-    ApplyClampedPostProcessSettings(
-        cfg,
-        max_mesh_triangles,
-        enable_area_scaled_triangle_budget,
-        area_scale_min_m2,
-        area_scale_max_m2,
-        max_area_scaled_triangles,
-        min_cluster_removal_triangles,
-        max_cluster_removal_triangles,
-        cluster_removal_max_tri_divisor);
-    pipeline->SetPostProcessConfig(cfg);
-    LOGI("nativeSetPostProcessSettings: max_tris=%zu, area_scale=%d [%.1f..%.1fm2 -> %zu], cluster=[%zu..%zu, div=%zu]",
-         cfg.max_mesh_triangles, cfg.enable_area_scaled_triangle_budget ? 1 : 0,
-         cfg.area_scale_min_m2, cfg.area_scale_max_m2, cfg.max_area_scaled_triangles,
-         cfg.min_cluster_removal_triangles, cfg.max_cluster_removal_triangles, cfg.cluster_removal_max_tri_divisor);
-}
-
 JNIEXPORT jobject JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMeshWithCache(
     JNIEnv* env,
@@ -1226,7 +1114,7 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExp
     const pocketscan::MeshExportSummary summary = pipeline->ExtractAndExportMesh(
         glb_path,
         obj_path,
-        /*max_triangles=*/0,
+        pocketscan::TsdfVolumeManager::kDefaultMaxMeshTriangles,
         raw_path);
     LOGI("nativeExtractAndExportMeshWithCache done: success=%d, verts=%d, tris=%d, watertight=%d, boundary=%d, err=\"%s\"",
          summary.success ? 1 : 0, summary.vertex_count, summary.triangle_count,
@@ -1253,15 +1141,7 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     jfloat shell_thickness_mm,
     jfloat shell_closing_radius_mm,
     jfloat cutaway_padding_mm,
-    jboolean cutaway_seal_pinholes,
-    jint max_mesh_triangles,
-    jboolean enable_area_scaled_triangle_budget,
-    jfloat area_scale_min_m2,
-    jfloat area_scale_max_m2,
-    jint max_area_scaled_triangles,
-    jint min_cluster_removal_triangles,
-    jint max_cluster_removal_triangles,
-    jint cluster_removal_max_tri_divisor) {
+    jboolean cutaway_seal_pinholes) {
     const std::string raw_path = pocketscan::JStringToStdString(env, raw_mesh_path);
     const std::string glb_path = pocketscan::JStringToStdString(env, output_glb_path);
     const std::string obj_path = pocketscan::JStringToStdString(env, output_obj_path);
@@ -1281,28 +1161,15 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     cfg.export_options.shell_closing_radius_mm = std::clamp(static_cast<float>(shell_closing_radius_mm), 0.0f, 20.0f);
     cfg.export_options.cutaway_padding_mm = std::clamp(static_cast<float>(cutaway_padding_mm), 0.0f, 80.0f);
     cfg.export_options.cutaway_seal_pinholes = (cutaway_seal_pinholes == JNI_TRUE);
-    ApplyClampedPostProcessSettings(
-        cfg,
-        max_mesh_triangles,
-        enable_area_scaled_triangle_budget,
-        area_scale_min_m2,
-        area_scale_max_m2,
-        max_area_scaled_triangles,
-        min_cluster_removal_triangles,
-        max_cluster_removal_triangles,
-        cluster_removal_max_tri_divisor);
 
-    LOGI("nativeReprocessMesh start: raw=\"%s\", glb=\"%s\", obj=\"%s\", mode=%d, smooth=%d, cut=%.3f, hole=%d, wt=%d, p_depth=%d, flat_base=%d, auto_table=%d, shell_t=%.1f, shell_c=%.1f, cut_pad=%.1f, cut_seal=%d, max_tris=%zu, area_scale=%d [%.1f..%.1fm2 -> %zu], cluster=[%zu..%zu, div=%zu]",
+    LOGI("nativeReprocessMesh start: raw=\"%s\", glb=\"%s\", obj=\"%s\", mode=%d, smooth=%d, cut=%.3f, hole=%d, wt=%d, p_depth=%d, flat_base=%d, auto_table=%d, shell_t=%.1f, shell_c=%.1f, cut_pad=%.1f, cut_seal=%d",
          raw_path.c_str(), glb_path.c_str(), obj_path.c_str(),
          static_cast<int>(cfg.export_options.mode), static_cast<int>(cfg.smoothing_mode),
          cfg.export_options.plane_cut_height_ratio, cfg.export_options.max_hole_boundary_edges,
          cfg.export_options.force_watertight ? 1 : 0, cfg.export_options.poisson_depth,
          cfg.export_options.poisson_flat_base_cut ? 1 : 0, cfg.export_options.auto_remove_tabletop ? 1 : 0,
          cfg.export_options.shell_thickness_mm, cfg.export_options.shell_closing_radius_mm,
-         cfg.export_options.cutaway_padding_mm, cfg.export_options.cutaway_seal_pinholes ? 1 : 0,
-         cfg.max_mesh_triangles, cfg.enable_area_scaled_triangle_budget ? 1 : 0,
-         cfg.area_scale_min_m2, cfg.area_scale_max_m2, cfg.max_area_scaled_triangles,
-         cfg.min_cluster_removal_triangles, cfg.max_cluster_removal_triangles, cfg.cluster_removal_max_tri_divisor);
+         cfg.export_options.cutaway_padding_mm, cfg.export_options.cutaway_seal_pinholes ? 1 : 0);
 
     const pocketscan::MeshExportResult res = pocketscan::TsdfVolumeManager::ReprocessRawMeshAndExport(
         raw_path, glb_path, obj_path, cfg);

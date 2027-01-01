@@ -118,32 +118,6 @@ class ScanConfigRepositoryTest {
                 shellClosingRadiusMm = 11f,
                 cutawayPaddingMm = 45f,
                 cutawaySealPinholes = false
-            ),
-            tsdfVolumeSettings = TsdfVolumeSettings(
-                minIntegrationDepthM = 0.25f,
-                multiViewConsistencyEnabled = false,
-                consistencyWindowSize = 5,
-                maxSpatialRefBankSize = 40,
-                maxRelativeDepthDiff = 0.12f,
-                consistencyFarDepthStartM = 2.3f,
-                consistencyFarDepthSlopePerM = 0.04f,
-                consistencyFarDepthMaxBoost = 0.085f,
-                extractWeightLowKfThreshold = 15,
-                extractWeightMidKfThreshold = 50,
-                extractWeightLowKf = 0.15f,
-                extractWeightMidKf = 0.30f,
-                extractWeightHighKf = 0.55f,
-                extractWeightLargeScene = 0.20f
-            ),
-            meshPostProcessSettings = MeshPostProcessSettings(
-                maxMeshTriangles = 120_000,
-                enableAreaScaledTriangleBudget = false,
-                areaScaleMinM2 = 9.0f,
-                areaScaleMaxM2 = 34.0f,
-                maxAreaScaledTriangles = 360_000,
-                minClusterRemovalTriangles = 80,
-                maxClusterRemovalTriangles = 1_800,
-                clusterRemovalMaxTriDivisor = 22
             )
         )
 
@@ -165,9 +139,7 @@ class ScanConfigRepositoryTest {
                 showDepthPip = false,
                 showMeshPreview = false,
                 baSettings = it.baSettings.copy(enabled = false, globalIterations = 29),
-                exportMultiViewRefinement = it.exportMultiViewRefinement.copy(enabled = false, maxNeighbors = 11),
-                tsdfVolumeSettings = it.tsdfVolumeSettings.copy(minIntegrationDepthM = 0.35f, consistencyWindowSize = 6),
-                meshPostProcessSettings = it.meshPostProcessSettings.copy(maxMeshTriangles = 80_000, minClusterRemovalTriangles = 120)
+                exportMultiViewRefinement = it.exportMultiViewRefinement.copy(enabled = false, maxNeighbors = 11)
             )
         }
 

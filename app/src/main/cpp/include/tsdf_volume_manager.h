@@ -30,27 +30,6 @@ struct MeshExportResult {
 };
 
 /**
- * Runtime-tunable volume, online multi-view consistency, and adaptive extraction
- * weight parameters for TsdfVolumeManager.
- */
-struct TsdfVolumeConfig {
-    float min_integration_depth_m = 0.10f;
-    bool multi_view_consistency_enabled = true;
-    size_t consistency_window_size = 2;
-    size_t max_spatial_ref_bank_size = 24;
-    float max_rel_depth_diff = 0.08f;
-    float consistency_far_depth_start_m = 1.8f;
-    float consistency_far_depth_slope_per_m = 0.025f;
-    float consistency_far_depth_max_boost = 0.05f;
-    int extract_weight_low_kf_threshold = 20;
-    int extract_weight_mid_kf_threshold = 60;
-    float extract_weight_low_kf = 0.25f;
-    float extract_weight_mid_kf = 0.35f;
-    float extract_weight_high_kf = 0.45f;
-    float extract_weight_large_scene = 0.28f;
-};
-
-/**
  * Runtime-tunable parameters for 4-stage TSDF mesh post-processing.
  */
 struct TsdfPostProcessConfig {
@@ -68,13 +47,6 @@ struct TsdfPostProcessConfig {
     int sd_vertex_update_iterations = 15;
     double sd_closeness_weight = 0.005;
     size_t max_mesh_triangles = 150000;
-    size_t min_cluster_removal_triangles = 50;
-    size_t max_cluster_removal_triangles = 1000;
-    size_t cluster_removal_max_tri_divisor = 15;
-    bool enable_area_scaled_triangle_budget = true;
-    double area_scale_min_m2 = 6.0;
-    double area_scale_max_m2 = 22.0;
-    size_t max_area_scaled_triangles = 250000;
     MeshExportOptions export_options{};
 };
 
@@ -106,24 +78,13 @@ public:
     static constexpr int kDefaultVolumeUnitResolution = 8;
     static constexpr int kDefaultDepthSamplingStride = 4;
 
-    static constexpr float kDefaultMinIntegrationDepthM = 0.10f;
-    static constexpr float kDefaultMaxIntegrationDepthM = 2.50f;
+    static constexpr float kMinIntegrationDepthM = 0.10f;
+    static constexpr float kMaxIntegrationDepthM = 2.50f;
     static constexpr size_t kDefaultConsistencyWindowSize = 2;
-    static constexpr size_t kDefaultMaxSpatialRefBankSize = 24;
+    static constexpr size_t kMaxSpatialRefBankSize = 24;
     // 8%: monocular depth after per-frame scale/shift alignment routinely disagrees by
     // 5-7% across views; a 5% gate discarded large fractions of valid surface.
     static constexpr float kDefaultMaxRelativeDepthDiff = 0.08f;
-    static constexpr float kDefaultConsistencyFarDepthStartM = 1.8f;
-    static constexpr float kDefaultConsistencyFarDepthSlopePerM = 0.025f;
-    static constexpr float kDefaultConsistencyFarDepthMaxBoost = 0.05f;
-
-    // Adaptive Marching Cubes minimum extraction weight thresholds
-    static constexpr int kDefaultExtractWeightLowKfThreshold = 20;
-    static constexpr int kDefaultExtractWeightMidKfThreshold = 60;
-    static constexpr float kDefaultExtractWeightLowKf = 0.25f;
-    static constexpr float kDefaultExtractWeightLargeScene = 0.28f;
-    static constexpr float kDefaultExtractWeightMidKf = 0.35f;
-    static constexpr float kDefaultExtractWeightHighKf = 0.45f;
 
     // Phase 5.1: 4-Stage Mesh Post-Processing Constants
     static constexpr int kDefaultTaubinIterations = 8;
@@ -181,8 +142,6 @@ public:
     float GetMinIntegrationDepthM() const;
     void SetPostProcessConfig(const TsdfPostProcessConfig& config);
     TsdfPostProcessConfig GetPostProcessConfig() const;
-    void SetVolumeConfig(const TsdfVolumeConfig& config);
-    TsdfVolumeConfig GetVolumeConfig() const;
     void SetExtractionMethod(open3d::pipelines::integration::MeshExtractionMethod method);
     open3d::pipelines::integration::MeshExtractionMethod GetExtractionMethod() const;
 
@@ -313,11 +272,10 @@ public:
 
     /**
      * Extracts the zero-crossing iso-surface mesh via Marching Cubes and applies
-     * the 4-stage mesh post-processing pipeline. Passing `max_triangles == 0`
-     * uses `post_process_config_.max_mesh_triangles` (with area scaling if enabled).
+     * the 4-stage mesh post-processing pipeline.
      */
     std::shared_ptr<open3d::geometry::TriangleMesh> ExtractPostProcessedMesh(
-        size_t max_triangles = 0);
+        size_t max_triangles = kDefaultMaxMeshTriangles);
 
     /**
      * Extracts all allocated voxels with weight > min_weight as 3D cubes.
@@ -335,7 +293,7 @@ public:
     MeshExportResult ExtractAndExportMesh(
         const std::string& output_glb_path,
         const std::string& output_obj_path,
-        size_t max_triangles = 0,
+        size_t max_triangles = kDefaultMaxMeshTriangles,
         const std::string& raw_mesh_cache_path = "",
         const std::vector<MetricKeyframe>* keyframes = nullptr);
 
@@ -403,19 +361,9 @@ private:
     std::vector<MetricKeyframe> spatial_ref_bank_;
     bool multi_view_consistency_enabled_ = true;
     size_t consistency_window_size_ = kDefaultConsistencyWindowSize;
-    size_t max_spatial_ref_bank_size_ = kDefaultMaxSpatialRefBankSize;
     float max_rel_depth_diff_ = kDefaultMaxRelativeDepthDiff;
-    float consistency_far_depth_start_m_ = kDefaultConsistencyFarDepthStartM;
-    float consistency_far_depth_slope_per_m_ = kDefaultConsistencyFarDepthSlopePerM;
-    float consistency_far_depth_max_boost_ = kDefaultConsistencyFarDepthMaxBoost;
-    int extract_weight_low_kf_threshold_ = kDefaultExtractWeightLowKfThreshold;
-    int extract_weight_mid_kf_threshold_ = kDefaultExtractWeightMidKfThreshold;
-    float extract_weight_low_kf_ = kDefaultExtractWeightLowKf;
-    float extract_weight_mid_kf_ = kDefaultExtractWeightMidKf;
-    float extract_weight_high_kf_ = kDefaultExtractWeightHighKf;
-    float extract_weight_large_scene_ = kDefaultExtractWeightLargeScene;
-    float min_integration_depth_m_ = kDefaultMinIntegrationDepthM;
-    float max_integration_depth_m_ = kDefaultMaxIntegrationDepthM;
+    float min_integration_depth_m_ = kMinIntegrationDepthM;
+    float max_integration_depth_m_ = kMaxIntegrationDepthM;
     TsdfPostProcessConfig post_process_config_{};
     open3d::pipelines::integration::MeshExtractionMethod extraction_method_ =
         open3d::pipelines::integration::MeshExtractionMethod::MarchingCubes;

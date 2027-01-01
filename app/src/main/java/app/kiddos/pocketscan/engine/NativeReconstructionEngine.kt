@@ -110,8 +110,6 @@ class NativeReconstructionEngine {
             setBaConfig(config.baSettings)
             setSequentialIcpConfig(config.sequentialIcpSettings)
             setExportMultiViewRefinementConfig(config.exportMultiViewRefinement)
-            setTsdfVolumeConfig(config.tsdfVolumeSettings)
-            setMeshPostProcessSettings(config.meshPostProcessSettings)
             setExportOptions(config.exportOptions)
         }
         return ok
@@ -159,8 +157,6 @@ class NativeReconstructionEngine {
             setBaConfig(config.baSettings)
             setSequentialIcpConfig(config.sequentialIcpSettings)
             setExportMultiViewRefinementConfig(config.exportMultiViewRefinement)
-            setTsdfVolumeConfig(config.tsdfVolumeSettings)
-            setMeshPostProcessSettings(config.meshPostProcessSettings)
             setExportOptions(config.exportOptions)
         }
         return ok
@@ -516,48 +512,6 @@ class NativeReconstructionEngine {
         }
     }
 
-    fun setTsdfVolumeConfig(settings: TsdfVolumeSettings) {
-        readLock.withLock {
-            if (nativeHandle != 0L) {
-                nativeSetTsdfVolumeConfig(
-                    nativeHandle,
-                    settings.minIntegrationDepthM,
-                    settings.multiViewConsistencyEnabled,
-                    settings.consistencyWindowSize,
-                    settings.maxSpatialRefBankSize,
-                    settings.maxRelativeDepthDiff,
-                    settings.consistencyFarDepthStartM,
-                    settings.consistencyFarDepthSlopePerM,
-                    settings.consistencyFarDepthMaxBoost,
-                    settings.extractWeightLowKfThreshold,
-                    settings.extractWeightMidKfThreshold,
-                    settings.extractWeightLowKf,
-                    settings.extractWeightMidKf,
-                    settings.extractWeightHighKf,
-                    settings.extractWeightLargeScene
-                )
-            }
-        }
-    }
-
-    fun setMeshPostProcessSettings(settings: MeshPostProcessSettings) {
-        readLock.withLock {
-            if (nativeHandle != 0L) {
-                nativeSetPostProcessSettings(
-                    nativeHandle,
-                    settings.maxMeshTriangles,
-                    settings.enableAreaScaledTriangleBudget,
-                    settings.areaScaleMinM2,
-                    settings.areaScaleMaxM2,
-                    settings.maxAreaScaledTriangles,
-                    settings.minClusterRemovalTriangles,
-                    settings.maxClusterRemovalTriangles,
-                    settings.clusterRemovalMaxTriDivisor
-                )
-            }
-        }
-    }
-
     fun destroy() {
         writeLock.withLock {
             if (nativeHandle != 0L) {
@@ -692,36 +646,6 @@ class NativeReconstructionEngine {
         cutawayPaddingMm: Float,
         cutawaySealPinholes: Boolean
     )
-    external fun nativeSetTsdfVolumeConfig(
-        handle: Long,
-        minIntegrationDepthM: Float,
-        multiViewConsistencyEnabled: Boolean,
-        consistencyWindowSize: Int,
-        maxSpatialRefBankSize: Int,
-        maxRelDepthDiff: Float,
-        consistencyFarDepthStartM: Float,
-        consistencyFarDepthSlopePerM: Float,
-        consistencyFarDepthMaxBoost: Float,
-        extractWeightLowKfThreshold: Int,
-        extractWeightMidKfThreshold: Int,
-        extractWeightLowKf: Float,
-        extractWeightMidKf: Float,
-        extractWeightHighKf: Float,
-        extractWeightLargeScene: Float
-    )
-
-    external fun nativeSetPostProcessSettings(
-        handle: Long,
-        maxMeshTriangles: Int,
-        enableAreaScaledTriangleBudget: Boolean,
-        areaScaleMinM2: Float,
-        areaScaleMaxM2: Float,
-        maxAreaScaledTriangles: Int,
-        minClusterRemovalTriangles: Int,
-        maxClusterRemovalTriangles: Int,
-        clusterRemovalMaxTriDivisor: Int
-    )
-
     external fun nativeReprocessMesh(
         rawMeshPath: String,
         outputGlbPath: String,
@@ -737,15 +661,7 @@ class NativeReconstructionEngine {
         shellThicknessMm: Float,
         shellClosingRadiusMm: Float,
         cutawayPaddingMm: Float,
-        cutawaySealPinholes: Boolean,
-        maxMeshTriangles: Int,
-        enableAreaScaledTriangleBudget: Boolean,
-        areaScaleMinM2: Float,
-        areaScaleMaxM2: Float,
-        maxAreaScaledTriangles: Int,
-        minClusterRemovalTriangles: Int,
-        maxClusterRemovalTriangles: Int,
-        clusterRemovalMaxTriDivisor: Int
+        cutawaySealPinholes: Boolean
     ): MeshExportSummary
 
     companion object {
@@ -760,11 +676,10 @@ class NativeReconstructionEngine {
             outputGlbPath: String,
             outputObjPath: String,
             smoothingMode: MeshSmoothingMode,
-            options: MeshExportOptions,
-            postProcessSettings: MeshPostProcessSettings = MeshPostProcessSettings()
+            options: MeshExportOptions
         ): MeshExportSummary {
             val t0 = System.nanoTime()
-            Log.i(TAG, "reprocessMesh start: raw=$rawMeshPath, glb=$outputGlbPath, mode=${options.mode}, smooth=$smoothingMode, maxTris=${postProcessSettings.maxMeshTriangles}")
+            Log.i(TAG, "reprocessMesh start: raw=$rawMeshPath, glb=$outputGlbPath, mode=${options.mode}, smooth=$smoothingMode")
             val summary = NativeReconstructionEngine().nativeReprocessMesh(
                 rawMeshPath = rawMeshPath,
                 outputGlbPath = outputGlbPath,
@@ -780,15 +695,7 @@ class NativeReconstructionEngine {
                 shellThicknessMm = options.shellThicknessMm,
                 shellClosingRadiusMm = options.shellClosingRadiusMm,
                 cutawayPaddingMm = options.cutawayPaddingMm,
-                cutawaySealPinholes = options.cutawaySealPinholes,
-                maxMeshTriangles = postProcessSettings.maxMeshTriangles,
-                enableAreaScaledTriangleBudget = postProcessSettings.enableAreaScaledTriangleBudget,
-                areaScaleMinM2 = postProcessSettings.areaScaleMinM2,
-                areaScaleMaxM2 = postProcessSettings.areaScaleMaxM2,
-                maxAreaScaledTriangles = postProcessSettings.maxAreaScaledTriangles,
-                minClusterRemovalTriangles = postProcessSettings.minClusterRemovalTriangles,
-                maxClusterRemovalTriangles = postProcessSettings.maxClusterRemovalTriangles,
-                clusterRemovalMaxTriDivisor = postProcessSettings.clusterRemovalMaxTriDivisor
+                cutawaySealPinholes = options.cutawaySealPinholes
             )
             val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
             Log.i(TAG, "reprocessMesh done in %.1fms: success=${summary.success}, verts=${summary.vertexCount}, tris=${summary.triangleCount}, wt=${summary.isWatertight}, boundary=${summary.boundaryEdgeCount}, err=\"${summary.errorMessage}\"".format(elapsedMs))

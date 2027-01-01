@@ -33,7 +33,6 @@ struct KeyframeGatekeeperConfig {
     float motion_blur_sharpness_ratio = 0.38f;
     float motion_blur_linear_velocity_mps = 0.08f;
     float motion_blur_angular_velocity_rad_ps = 0.35f;
-    float rejected_sharpness_baseline_decay = 0.06f;
     bool enable_sift_gatekeeper = true;
     float min_auxiliary_point_confidence = 0.15f;
     float max_auxiliary_point_depth_m = 4.50f;

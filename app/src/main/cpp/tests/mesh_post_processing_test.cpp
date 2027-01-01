@@ -718,36 +718,5 @@ TEST(MeshPostProcessingTest, SdNormalFilterPreservesSharpCubeEdgesBetterThanTaub
     EXPECT_GT(compute_volume(*cube_bilap), 0.90);
 }
 
-TEST(MeshPostProcessingTest, GentlerIslandRemovalPreservesMediumClustersAndRemovesTinyDebris) {
-    // Large main sphere (~20000 tris) + medium cluster (~800 tris, kept) + tiny debris (~40 tris, removed)
-    auto main_mesh = CreateSyntheticUvSphereMesh(Eigen::Vector3d(0.0, 0.0, 0.0), 1.0, 100, 100);
-    auto mid_mesh = CreateSyntheticUvSphereMesh(Eigen::Vector3d(3.0, 0.0, 0.0), 0.2, 20, 20);
-    auto tiny_mesh = CreateSyntheticUvSphereMesh(Eigen::Vector3d(6.0, 0.0, 0.0), 0.05, 5, 5);
-
-    auto combined = std::make_shared<open3d::geometry::TriangleMesh>();
-    auto append_mesh = [&](const open3d::geometry::TriangleMesh& src) {
-        const int base = static_cast<int>(combined->vertices_.size());
-        combined->vertices_.insert(combined->vertices_.end(), src.vertices_.begin(), src.vertices_.end());
-        combined->vertex_colors_.insert(combined->vertex_colors_.end(), src.vertex_colors_.begin(), src.vertex_colors_.end());
-        for (const auto& t : src.triangles_) {
-            combined->triangles_.emplace_back(t(0) + base, t(1) + base, t(2) + base);
-        }
-    };
-    append_mesh(*main_mesh);
-    append_mesh(*mid_mesh);
-    append_mesh(*tiny_mesh);
-
-    TsdfPostProcessConfig cfg;
-    cfg.max_mesh_triangles = 0;  // keep exact cluster triangles
-    cfg.max_cluster_removal_triangles = 600;
-    auto out = TsdfVolumeManager::PostProcessMesh(combined, cfg);
-    ASSERT_NE(out, nullptr);
-
-    auto [cluster_ids, cluster_n_tris, _] = out->ClusterConnectedTriangles();
-    (void)cluster_ids;
-    (void)_;
-    EXPECT_EQ(cluster_n_tris.size(), 2u);
-}
-
 }  // namespace
 }  // namespace pocketscan

@@ -818,10 +818,9 @@ void ScalableTSDFVolume::Integrate(
             }
 
             // Depth noise of monocular / ToF depth grows ~z^2: down-weight far
-            // observations relative to close-range ones while keeping a 0.30 floor
-            // so room walls at 2.0-4.5 m accumulate weight in 2-3 views.
-            const float z_ratio = 1.15f / d;
-            w_obs *= std::clamp(z_ratio * z_ratio, 0.30f, 1.0f);
+            // observations relative to close-range ones (full weight at <= 0.85 m).
+            const float z_ratio = 0.85f / d;
+            w_obs *= std::clamp(z_ratio * z_ratio, 0.12f, 1.0f);
             weight_map[idx] = std::max(0.02f, w_obs * fw);
         }
     }
@@ -921,22 +920,17 @@ void ScalableTSDFVolume::Integrate(
                     if (sdf > trunc_eff && vox.weight_q == 0) {
                         continue;
                     }
-                    // Guard against 3-5% far-range monocular depth jitter erasing real walls
-                    if (sdf > trunc_eff && sdf <= std::max(1.5 * trunc_eff, 0.045 * static_cast<double>(d))) {
-                        continue;
-                    }
 
                     const float tsdf_val = static_cast<float>(std::min(1.0, sdf / trunc_eff));
                     const float w_obs = weight_map[static_cast<size_t>(v * width + u)];
                     if (w_obs <= 0.0f) continue;
                     float w_eff = w_obs;
                     if (sdf > trunc_eff) {
-                        const float r_surf = 1.15f / std::max(0.10f, d);
-                        const float wz_surf = std::clamp(r_surf * r_surf, 0.30f, 1.0f);
-                        const float r_vox = 1.15f / std::max(0.10f, static_cast<float>(x_c.z()));
-                        const float wz_vox = std::clamp(r_vox * r_vox, 0.30f, 1.0f);
-                        const float carve_ratio = std::clamp(wz_vox / wz_surf, 0.5f, 2.0f);
-                        w_eff = std::min(0.65f * fw, 0.65f * w_obs * carve_ratio);
+                        const float r_surf = 0.85f / std::max(0.10f, d);
+                        const float wz_surf = std::clamp(r_surf * r_surf, 0.12f, 1.0f);
+                        const float r_vox = 0.85f / std::max(0.10f, static_cast<float>(x_c.z()));
+                        const float wz_vox = std::clamp(r_vox * r_vox, 0.12f, 1.0f);
+                        w_eff = std::min(fw, w_obs * (wz_vox / wz_surf));
                     }
 
                     const float old_w = vox.Weight();

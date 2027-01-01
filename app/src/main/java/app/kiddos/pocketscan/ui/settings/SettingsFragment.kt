@@ -28,13 +28,11 @@ import app.kiddos.pocketscan.engine.ExportMultiViewRefinementSettings
 import app.kiddos.pocketscan.engine.MeshExportMode
 import app.kiddos.pocketscan.engine.MeshExportOptions
 import app.kiddos.pocketscan.engine.MeshExtractionMethod
-import app.kiddos.pocketscan.engine.MeshPostProcessSettings
 import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.PoissonQualityPreset
 import app.kiddos.pocketscan.engine.ScanConfig
 import app.kiddos.pocketscan.engine.ScanConfigRepository
 import app.kiddos.pocketscan.engine.SequentialIcpSettings
-import app.kiddos.pocketscan.engine.TsdfVolumeSettings
 import app.kiddos.pocketscan.engine.VoxelQualityPreset
 import app.kiddos.pocketscan.ui.scanner.ParameterHint
 import app.kiddos.pocketscan.ui.scanner.ParameterHints
@@ -43,7 +41,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Full-screen dedicated Settings page organized into 7 horizontal chip-filtered
+ * Full-screen dedicated Settings page organized into 6 horizontal chip-filtered
  * functional groups, persisted via [ScanConfigRepository].
  */
 class SettingsFragment : Fragment() {
@@ -57,11 +55,6 @@ class SettingsFragment : Fragment() {
             label = "Depth & Scan",
             title = "Depth & Scan",
             subtitle = "Depth estimation model, voxel resolution, range & depth filtering"
-        ),
-        TSDF_VOLUME(
-            label = "TSDF Volume",
-            title = "TSDF Volume & Extraction",
-            subtitle = "Online multi-view consistency filtering and adaptive extraction weights"
         ),
         DISPLAY(
             label = "Display",
@@ -209,7 +202,6 @@ class SettingsFragment : Fragment() {
 
         when (category) {
             SettingsCategory.DEPTH_SCAN -> renderDepthAndScan(cfg)
-            SettingsCategory.TSDF_VOLUME -> renderTsdfVolume(cfg.tsdfVolumeSettings)
             SettingsCategory.DISPLAY -> renderDisplay(cfg)
             SettingsCategory.BUNDLE_ADJUSTMENT -> renderBundleAdjustment(cfg.baSettings)
             SettingsCategory.SEQUENTIAL_ICP -> renderSequentialIcp(cfg.sequentialIcpSettings)
@@ -270,20 +262,6 @@ class SettingsFragment : Fragment() {
         addDivider()
 
         addSlider(
-            label = "Min Integration Depth",
-            maxProgress = 19,
-            initialProgress = ((cfg.tsdfVolumeSettings.minIntegrationDepthM - 0.05f) / 0.05f).roundToInt().coerceIn(0, 19),
-            valueColor = "#60A5FA",
-            hint = ParameterHints.minIntegrationDepth,
-            formatValue = { p -> String.format(Locale.US, "%.2f m", 0.05f + p * 0.05f) }
-        ) { p ->
-            val minD = 0.05f + p * 0.05f
-            repository.update {
-                it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(minIntegrationDepthM = minD))
-            }
-        }
-
-        addSlider(
             label = "Max Integration Depth",
             maxProgress = 50,
             initialProgress = ((cfg.maxDepthMeters - 1.0f) * 10f).roundToInt().coerceIn(0, 50),
@@ -305,159 +283,7 @@ class SettingsFragment : Fragment() {
     }
 
     // -------------------------------------------------------------------------
-    // Category 2: TSDF Volume & Extraction — 13 params
-    // -------------------------------------------------------------------------
-
-    private fun renderTsdfVolume(tsdf: TsdfVolumeSettings) {
-        addSubheader("Online Multi-View Consistency")
-
-        addSwitch(
-            label = "Enable Multi-View Consistency",
-            subtitle = "Reject inconsistent depth pixels before TSDF integration",
-            checked = tsdf.multiViewConsistencyEnabled,
-            hint = ParameterHints.tsdfMvConsistencyEnabled
-        ) { v ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(multiViewConsistencyEnabled = v)) }
-        }
-
-        addSlider(
-            label = "Consistency Window Size",
-            maxProgress = 8,
-            initialProgress = tsdf.consistencyWindowSize.coerceIn(0, 8),
-            valueColor = "#60A5FA",
-            hint = ParameterHints.tsdfConsistencyWindowSize,
-            formatValue = { p -> if (p <= 0) "Off" else "$p KFs" }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(consistencyWindowSize = p)) }
-        }
-
-        addSlider(
-            label = "Spatial Reference Bank Size",
-            maxProgress = 16,
-            initialProgress = (tsdf.maxSpatialRefBankSize / 4).coerceIn(0, 16),
-            valueColor = "#60A5FA",
-            hint = ParameterHints.tsdfMaxSpatialRefBankSize,
-            formatValue = { p -> if (p <= 0) "Off" else "${p * 4} KFs" }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(maxSpatialRefBankSize = p * 4)) }
-        }
-
-        addSlider(
-            label = "Max Relative Depth Diff",
-            maxProgress = 23,
-            initialProgress = (tsdf.maxRelativeDepthDiff * 100f - 2f).roundToInt().coerceIn(0, 23),
-            valueColor = "#34D399",
-            hint = ParameterHints.tsdfMaxRelDepthDiff,
-            formatValue = { p -> "${2 + p}%" }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(maxRelativeDepthDiff = (2 + p) / 100f)) }
-        }
-
-        addSlider(
-            label = "Far-Range Relaxation Start",
-            maxProgress = 40,
-            initialProgress = ((tsdf.consistencyFarDepthStartM - 0.5f) / 0.1f).roundToInt().coerceIn(0, 40),
-            valueColor = "#FBBF24",
-            hint = ParameterHints.tsdfFarDepthStartM,
-            formatValue = { p -> String.format(Locale.US, "%.1f m", 0.5f + p * 0.1f) }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(consistencyFarDepthStartM = 0.5f + p * 0.1f)) }
-        }
-
-        addSlider(
-            label = "Far-Range Tolerance Slope",
-            maxProgress = 20,
-            initialProgress = (tsdf.consistencyFarDepthSlopePerM / 0.005f).roundToInt().coerceIn(0, 20),
-            valueColor = "#FBBF24",
-            hint = ParameterHints.tsdfFarDepthSlopePerM,
-            formatValue = { p -> String.format(Locale.US, "%.1f%%/m", p * 0.5f) }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(consistencyFarDepthSlopePerM = p * 0.005f)) }
-        }
-
-        addSlider(
-            label = "Far-Range Max Boost",
-            maxProgress = 30,
-            initialProgress = (tsdf.consistencyFarDepthMaxBoost / 0.005f).roundToInt().coerceIn(0, 30),
-            valueColor = "#FBBF24",
-            hint = ParameterHints.tsdfFarDepthMaxBoost,
-            formatValue = { p -> String.format(Locale.US, "%.1f%%", p * 0.5f) }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(consistencyFarDepthMaxBoost = p * 0.005f)) }
-        }
-
-        addDivider()
-        addSubheader("Adaptive Extraction Weight")
-
-        addSlider(
-            label = "Low-Keyframe Threshold",
-            maxProgress = 11,
-            initialProgress = ((tsdf.extractWeightLowKfThreshold - 5) / 5).coerceIn(0, 11),
-            valueColor = "#E0E7FF",
-            hint = ParameterHints.tsdfExtractWeightLowKfThreshold,
-            formatValue = { p -> "${5 + p * 5} KFs" }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(extractWeightLowKfThreshold = 5 + p * 5)) }
-        }
-
-        addSlider(
-            label = "Mid-Keyframe Threshold",
-            maxProgress = 26,
-            initialProgress = ((tsdf.extractWeightMidKfThreshold - 20) / 5).coerceIn(0, 26),
-            valueColor = "#E0E7FF",
-            hint = ParameterHints.tsdfExtractWeightMidKfThreshold,
-            formatValue = { p -> "${20 + p * 5} KFs" }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(extractWeightMidKfThreshold = 20 + p * 5)) }
-        }
-
-        addSlider(
-            label = "Low-Keyframe Min Weight",
-            maxProgress = 19,
-            initialProgress = ((tsdf.extractWeightLowKf - 0.05f) / 0.05f).roundToInt().coerceIn(0, 19),
-            valueColor = "#34D399",
-            hint = ParameterHints.tsdfExtractWeightLowKf,
-            formatValue = { p -> String.format(Locale.US, "%.2f", 0.05f + p * 0.05f) }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(extractWeightLowKf = 0.05f + p * 0.05f)) }
-        }
-
-        addSlider(
-            label = "Mid-Keyframe Min Weight",
-            maxProgress = 19,
-            initialProgress = ((tsdf.extractWeightMidKf - 0.05f) / 0.05f).roundToInt().coerceIn(0, 19),
-            valueColor = "#34D399",
-            hint = ParameterHints.tsdfExtractWeightMidKf,
-            formatValue = { p -> String.format(Locale.US, "%.2f", 0.05f + p * 0.05f) }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(extractWeightMidKf = 0.05f + p * 0.05f)) }
-        }
-
-        addSlider(
-            label = "High-Keyframe Min Weight",
-            maxProgress = 19,
-            initialProgress = ((tsdf.extractWeightHighKf - 0.05f) / 0.05f).roundToInt().coerceIn(0, 19),
-            valueColor = "#34D399",
-            hint = ParameterHints.tsdfExtractWeightHighKf,
-            formatValue = { p -> String.format(Locale.US, "%.2f", 0.05f + p * 0.05f) }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(extractWeightHighKf = 0.05f + p * 0.05f)) }
-        }
-
-        addSlider(
-            label = "Large-Scene Min Weight",
-            maxProgress = 19,
-            initialProgress = ((tsdf.extractWeightLargeScene - 0.05f) / 0.05f).roundToInt().coerceIn(0, 19),
-            valueColor = "#60A5FA",
-            hint = ParameterHints.tsdfExtractWeightLargeScene,
-            formatValue = { p -> String.format(Locale.US, "%.2f", 0.05f + p * 0.05f) }
-        ) { p ->
-            repository.update { it.copy(tsdfVolumeSettings = it.tsdfVolumeSettings.copy(extractWeightLargeScene = 0.05f + p * 0.05f)) }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Category 3: Display
+    // Category 2: Display
     // -------------------------------------------------------------------------
 
     private fun renderDisplay(cfg: ScanConfig) {
@@ -1009,100 +835,6 @@ class SettingsFragment : Fragment() {
         ) { v ->
             repository.update { it.copy(exportOptions = it.exportOptions.copy(forceWatertight = v)) }
         }
-
-        val pp = cfg.meshPostProcessSettings
-
-        addDivider()
-        addSubheader("Floating Island Removal")
-
-        addSlider(
-            label = "Min Island Triangles",
-            maxProgress = 50,
-            initialProgress = (pp.minClusterRemovalTriangles / 10).coerceIn(0, 50),
-            valueColor = "#FBBF24",
-            hint = ParameterHints.postProcMinClusterTriangles,
-            formatValue = { p -> "${p * 10}" }
-        ) { p ->
-            repository.update { it.copy(meshPostProcessSettings = it.meshPostProcessSettings.copy(minClusterRemovalTriangles = p * 10)) }
-        }
-
-        addSlider(
-            label = "Max Island Cap",
-            maxProgress = 49,
-            initialProgress = ((pp.maxClusterRemovalTriangles / 100) - 1).coerceIn(0, 49),
-            valueColor = "#FBBF24",
-            hint = ParameterHints.postProcMaxClusterTriangles,
-            formatValue = { p -> String.format(Locale.US, "%,d", (1 + p) * 100) }
-        ) { p ->
-            repository.update { it.copy(meshPostProcessSettings = it.meshPostProcessSettings.copy(maxClusterRemovalTriangles = (1 + p) * 100)) }
-        }
-
-        addSlider(
-            label = "Largest-Component Divisor",
-            maxProgress = 45,
-            initialProgress = (pp.clusterRemovalMaxTriDivisor - 5).coerceIn(0, 45),
-            valueColor = "#FBBF24",
-            hint = ParameterHints.postProcClusterTriDivisor,
-            formatValue = { p -> "1/${5 + p}" }
-        ) { p ->
-            repository.update { it.copy(meshPostProcessSettings = it.meshPostProcessSettings.copy(clusterRemovalMaxTriDivisor = 5 + p)) }
-        }
-
-        addDivider()
-        addSubheader("Triangle Budget & Decimation")
-
-        addSlider(
-            label = "Base Max Triangles",
-            maxProgress = 55,
-            initialProgress = ((pp.maxMeshTriangles - 25_000) / 5_000).coerceIn(0, 55),
-            valueColor = "#60A5FA",
-            hint = ParameterHints.postProcMaxMeshTriangles,
-            formatValue = { p -> "${25 + p * 5}k" }
-        ) { p ->
-            repository.update { it.copy(meshPostProcessSettings = it.meshPostProcessSettings.copy(maxMeshTriangles = 25_000 + p * 5_000)) }
-        }
-
-        addSwitch(
-            label = "Area-Scaled Triangle Budget",
-            subtitle = "Automatically raise triangle budget on large rooms",
-            checked = pp.enableAreaScaledTriangleBudget,
-            hint = ParameterHints.postProcEnableAreaScaledBudget
-        ) { v ->
-            repository.update { it.copy(meshPostProcessSettings = it.meshPostProcessSettings.copy(enableAreaScaledTriangleBudget = v)) }
-        }
-
-        addSlider(
-            label = "Area Scale Start",
-            maxProgress = 19,
-            initialProgress = (pp.areaScaleMinM2.roundToInt() - 1).coerceIn(0, 19),
-            valueColor = "#34D399",
-            hint = ParameterHints.postProcAreaScaleMinM2,
-            formatValue = { p -> "${1 + p} m²" }
-        ) { p ->
-            repository.update { it.copy(meshPostProcessSettings = it.meshPostProcessSettings.copy(areaScaleMinM2 = (1 + p).toFloat())) }
-        }
-
-        addSlider(
-            label = "Area Scale Full",
-            maxProgress = 55,
-            initialProgress = (pp.areaScaleMaxM2.roundToInt() - 5).coerceIn(0, 55),
-            valueColor = "#34D399",
-            hint = ParameterHints.postProcAreaScaleMaxM2,
-            formatValue = { p -> "${5 + p} m²" }
-        ) { p ->
-            repository.update { it.copy(meshPostProcessSettings = it.meshPostProcessSettings.copy(areaScaleMaxM2 = (5 + p).toFloat())) }
-        }
-
-        addSlider(
-            label = "Max Area-Scaled Triangles",
-            maxProgress = 40,
-            initialProgress = ((pp.maxAreaScaledTriangles - 100_000) / 10_000).coerceIn(0, 40),
-            valueColor = "#60A5FA",
-            hint = ParameterHints.postProcMaxAreaScaledTriangles,
-            formatValue = { p -> "${100 + p * 10}k" }
-        ) { p ->
-            repository.update { it.copy(meshPostProcessSettings = it.meshPostProcessSettings.copy(maxAreaScaledTriangles = 100_000 + p * 10_000)) }
-        }
     }
 
     // -------------------------------------------------------------------------
@@ -1123,10 +855,7 @@ class SettingsFragment : Fragment() {
                             depthModel = defaults.depthModel,
                             qualityPreset = defaults.qualityPreset,
                             maxDepthMeters = defaults.maxDepthMeters,
-                            depthRefinementMode = defaults.depthRefinementMode,
-                            tsdfVolumeSettings = it.tsdfVolumeSettings.copy(
-                                minIntegrationDepthM = defaults.tsdfVolumeSettings.minIntegrationDepthM
-                            )
+                            depthRefinementMode = defaults.depthRefinementMode
                         )
                     }
                     renderCategory(selectedCategory)
@@ -1141,16 +870,6 @@ class SettingsFragment : Fragment() {
                 } else {
                     applyReset()
                 }
-            }
-            SettingsCategory.TSDF_VOLUME -> {
-                repository.update {
-                    it.copy(
-                        tsdfVolumeSettings = defaults.tsdfVolumeSettings.copy(
-                            minIntegrationDepthM = it.tsdfVolumeSettings.minIntegrationDepthM
-                        )
-                    )
-                }
-                renderCategory(selectedCategory)
             }
             SettingsCategory.DISPLAY -> {
                 repository.update {
@@ -1177,8 +896,7 @@ class SettingsFragment : Fragment() {
                 repository.update {
                     it.copy(
                         meshSmoothingMode = defaults.meshSmoothingMode,
-                        exportOptions = MeshExportOptions(),
-                        meshPostProcessSettings = MeshPostProcessSettings()
+                        exportOptions = MeshExportOptions()
                     )
                 }
                 renderCategory(selectedCategory)
