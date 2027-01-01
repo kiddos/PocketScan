@@ -142,6 +142,18 @@ def make_summary_figure(
     print(f"Saved {out_png}")
 
 
+def get_commit_hash() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "unknown"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run PocketScan ETH3D MVS laser-GT benchmark.")
     parser.add_argument("--python", default=sys.executable)
@@ -149,7 +161,7 @@ def main() -> int:
     parser.add_argument("--runner", default=None)
     parser.add_argument("--raw-root", default="data/eth3d/mvs")
     parser.add_argument("--prepared-root", default="data/eth3d/prepared")
-    parser.add_argument("--out-root", default="test-result/eth3d_eval")
+    parser.add_argument("--out-root", default=None, help="Output directory (default: test-result/eth3d_eval_<commit_hash>).")
     parser.add_argument("--scenes", nargs="+", default=None)
     parser.add_argument("--models", nargs="+", default=None)
     parser.add_argument("--max-dim", type=int, default=1280)
@@ -182,7 +194,7 @@ def main() -> int:
     runner = Path(args.runner) if args.runner else (build_dir / "pocketscan_pipeline_runner")
     raw_root = Path(args.raw_root)
     prepared_root = Path(args.prepared_root)
-    out_root = Path(args.out_root)
+    out_root = Path(args.out_root) if args.out_root else Path(f"test-result/eth3d_eval_{get_commit_hash()}")
 
     prepare_script = BENCHMARK_DIR / "prepare_eth3d_mvs.py"
     tflite_script = BENCHMARK_DIR / "run_tflite_batch.py"

@@ -61,6 +61,18 @@ MODELS = [
 ]
 
 
+def get_commit_hash() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "unknown"
+
+
 def run_cmd(cmd):
     print("+", " ".join(str(c) for c in cmd), flush=True)
     subprocess.run([str(c) for c in cmd], check=True)
@@ -167,7 +179,7 @@ def main() -> int:
     parser.add_argument("--runner", default=None, help="Path to pocketscan_pipeline_runner binary.")
     parser.add_argument("--datasets", nargs="+", default=None, help="Subset of datasets (e.g. phone table2).")
     parser.add_argument("--models", nargs="+", default=None, help="Subset of models (e.g. da2_518 moge_2_vits).")
-    parser.add_argument("--out-root", default="test-result/pipeline_eval", help="Output directory for renders and summaries.")
+    parser.add_argument("--out-root", default=None, help="Output directory for renders and summaries (default: test-result/pipeline_eval_<commit_hash>).")
     parser.add_argument("--force-dump", action="store_true", help="Re-dump and re-run TFLite inference even if cached.")
     parser.add_argument("--icp-gicp", type=int, default=1, choices=[0, 1], help="Use Plane-to-Plane GICP (1) or Point-to-Plane (0).")
     parser.add_argument("--icp-rel-scale", type=int, default=1, choices=[0, 1], help="Enable 7-DOF relative depth scale in ICP (1 or 0).")
@@ -206,7 +218,7 @@ def main() -> int:
 
     build_dir = Path(args.build_dir)
     runner = Path(args.runner) if args.runner else (build_dir / "pocketscan_pipeline_runner")
-    out_root = Path(args.out_root)
+    out_root = Path(args.out_root) if args.out_root else Path(f"test-result/pipeline_eval_{get_commit_hash()}")
     tflite_script = BENCHMARK_DIR / "run_tflite_batch.py"
     eval_script = BENCHMARK_DIR / "eval_dataset_result.py"
 

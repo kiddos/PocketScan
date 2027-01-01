@@ -293,6 +293,7 @@ int main(int argc, char** argv) {
     float cutaway_padding_mm = 20.0f;
     int cutaway_seal_pinholes = 1;
     std::string raw_mesh_path;
+    int save_raw_mesh = 0;
     int ba_enabled = 1;
     int covis_local_ba = 0;
     int ba_surface_pose_drift = 0;
@@ -370,6 +371,7 @@ int main(int argc, char** argv) {
         else if (arg == "--cutaway-padding-mm") cutaway_padding_mm = std::stof(next_val());
         else if (arg == "--cutaway-seal-pinholes") cutaway_seal_pinholes = std::stoi(next_val());
         else if (arg == "--raw-mesh") raw_mesh_path = next_val();
+        else if (arg == "--save-raw-mesh") save_raw_mesh = std::stoi(next_val());
         else if (arg == "--ba-enabled") ba_enabled = std::stoi(next_val());
         else if (arg == "--covis-local-ba") covis_local_ba = std::stoi(next_val());
         else if (arg == "--ba-surface-pose-drift") ba_surface_pose_drift = std::stoi(next_val());
@@ -1512,13 +1514,17 @@ int main(int argc, char** argv) {
                   << " non_manifold=" << raw_topo.non_manifold_edge_count
                   << " boundary=" << raw_topo.boundary_edge_count
                   << " extract_ms=" << std::fixed << std::setprecision(1) << raw_extract_ms << "\n";
-        open3d::io::WriteTriangleMesh((fs::path(out_dir) / "raw_mesh.obj").string(), *raw_mesh, true, false, true, true);
-        SaveRawMeshBinary((fs::path(out_dir) / "raw_mesh.psms").string(), *raw_mesh);
+        if (save_raw_mesh) {
+            open3d::io::WriteTriangleMesh((fs::path(out_dir) / "raw_mesh.obj").string(), *raw_mesh, true, false, true, true);
+            SaveRawMeshBinary((fs::path(out_dir) / "raw_mesh.psms").string(), *raw_mesh);
+        }
     }
 
     const std::string glb_path = (fs::path(out_dir) / "model.glb").string();
     const std::string obj_path = (fs::path(out_dir) / "model.obj").string();
-    const std::string raw_psms_path = (fs::path(out_dir) / "raw_mesh.psms").string();
+    const std::string raw_psms_path = save_raw_mesh
+        ? (fs::path(out_dir) / "raw_mesh.psms").string()
+        : std::string();
     const auto t_exp0 = std::chrono::steady_clock::now();
     const MeshExportResult exp_res = tsdf.ExtractAndExportMesh(
         glb_path,

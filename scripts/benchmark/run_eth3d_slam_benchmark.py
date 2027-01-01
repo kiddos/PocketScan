@@ -418,6 +418,18 @@ def print_markdown_table(results: list[dict]) -> None:
         )
 
 
+def get_commit_hash() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "unknown"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run ETH3D SLAM Vicon-GT pose & RGB-D benchmark.")
     parser.add_argument("--python", default=sys.executable)
@@ -425,7 +437,7 @@ def main() -> int:
     parser.add_argument("--runner", default=None)
     parser.add_argument("--raw-root", default="data/eth3d/slam")
     parser.add_argument("--prepared-root", default="data/eth3d/slam_prepared")
-    parser.add_argument("--out-root", default="test-result/eth3d_slam_eval")
+    parser.add_argument("--out-root", default=None, help="Output directory (default: test-result/eth3d_slam_eval_<commit_hash>).")
     parser.add_argument("--scenes", nargs="+", default=None)
     parser.add_argument("--model", default="da2_518", choices=[m[0] for m in MODELS])
     parser.add_argument("--drift-levels", nargs="+", default=list(DEFAULT_DRIFT_LEVELS))
@@ -444,7 +456,7 @@ def main() -> int:
     build_dir = Path(args.build_dir)
     runner = Path(args.runner) if args.runner else (build_dir / "pocketscan_pipeline_runner")
     prepared_root = Path(args.prepared_root)
-    out_root = Path(args.out_root)
+    out_root = Path(args.out_root) if args.out_root else Path(f"test-result/eth3d_slam_eval_{get_commit_hash()}")
     prepare_script = BENCHMARK_DIR / "prepare_eth3d_slam.py"
     tflite_script = BENCHMARK_DIR / "run_tflite_batch.py"
 
