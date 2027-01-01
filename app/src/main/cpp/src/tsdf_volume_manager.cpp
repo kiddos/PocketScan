@@ -177,6 +177,19 @@ float TsdfVolumeManager::GetMaxRelativeDepthDiff() const {
     return max_rel_depth_diff_;
 }
 
+void TsdfVolumeManager::SetMaxSpatialRefBankSize(size_t max_size) {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    max_spatial_ref_bank_size_ = std::max<size_t>(1, max_size);
+    if (spatial_ref_bank_.size() > max_spatial_ref_bank_size_) {
+        spatial_ref_bank_.resize(max_spatial_ref_bank_size_);
+    }
+}
+
+size_t TsdfVolumeManager::GetMaxSpatialRefBankSize() const {
+    std::lock_guard<std::mutex> lock(volume_mutex_);
+    return max_spatial_ref_bank_size_;
+}
+
 void TsdfVolumeManager::SetMaxIntegrationDepthM(float max_depth_m) {
     std::lock_guard<std::mutex> lock(volume_mutex_);
     max_integration_depth_m_ = std::clamp(max_depth_m, min_integration_depth_m_ + 0.10f, 6.0f);
@@ -596,7 +609,7 @@ void TsdfVolumeManager::IntegrateKeyframe(
     }
 
     // Maintain lightweight depth-only spatial reference bank for non-sequential consistency
-    if (frame_weight >= 0.45f && roi_accepted > 0 && spatial_ref_bank_.size() < kMaxSpatialRefBankSize) {
+    if (frame_weight >= 0.45f && roi_accepted > 0 && spatial_ref_bank_.size() < max_spatial_ref_bank_size_) {
         bool spaced = spatial_ref_bank_.empty();
         if (!spaced) {
             const auto& last_ref = spatial_ref_bank_.back();

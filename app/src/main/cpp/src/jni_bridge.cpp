@@ -815,6 +815,61 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxDepthMe
     }
 }
 
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMinDepthMeters(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloat min_depth_meters) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->SetMinDepthMeters(static_cast<float>(min_depth_meters));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxCachedKeyframesForReintegration(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint max_keyframes) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->SetMaxCachedKeyframesForReintegration(
+            static_cast<size_t>(std::max(1, static_cast<int>(max_keyframes))));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetPreviewMeshConfig(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint max_triangles,
+    jint keyframe_interval,
+    jint min_interval_ms) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->SetPreviewMeshConfig(
+            static_cast<size_t>(std::max(1000, static_cast<int>(max_triangles))),
+            static_cast<int>(keyframe_interval),
+            static_cast<int64_t>(min_interval_ms));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxSpatialRefBankSize(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint max_size) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline != nullptr) {
+        pipeline->SetMaxSpatialRefBankSize(
+            static_cast<size_t>(std::max(1, static_cast<int>(max_size))));
+    }
+}
+
 JNIEXPORT jlong JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshVersion(
     JNIEnv* /*env*/,
@@ -892,7 +947,15 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     jfloat vio_prior_scale,
     jint sliding_window_interval,
     jint sliding_window_size,
-    jint global_iterations) {
+    jint global_iterations,
+    jfloat surface_depth_gate_min_m,
+    jfloat surface_depth_gate_rel,
+    jfloat surface_depth_weight_ref_m,
+    jfloat loop_surface_max_angle_deg,
+    jfloat loop_surface_min_covisibility,
+    jint loop_surface_min_anchors,
+    jfloat min_affine_scale,
+    jfloat min_inv_depth_m) {
     auto* pipeline = pocketscan::FromHandle(handle);
     if (pipeline == nullptr) {
         return;
@@ -909,6 +972,14 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     cfg.sliding_window_interval = static_cast<int>(sliding_window_interval);
     cfg.sliding_window_size = static_cast<int>(sliding_window_size);
     cfg.global_iterations = static_cast<int>(global_iterations);
+    cfg.surface_depth_gate_min_m = static_cast<float>(surface_depth_gate_min_m);
+    cfg.surface_depth_gate_rel = static_cast<float>(surface_depth_gate_rel);
+    cfg.surface_depth_weight_ref_m = static_cast<double>(surface_depth_weight_ref_m);
+    cfg.loop_surface_max_angle_deg = static_cast<float>(loop_surface_max_angle_deg);
+    cfg.loop_surface_min_covisibility = static_cast<float>(loop_surface_min_covisibility);
+    cfg.loop_surface_min_anchors = static_cast<size_t>(std::max(0, static_cast<int>(loop_surface_min_anchors)));
+    cfg.min_affine_scale = static_cast<float>(min_affine_scale);
+    cfg.min_inv_depth_m = static_cast<double>(min_inv_depth_m);
     pipeline->SetBaConfig(cfg);
     LOGI("nativeSetBaConfig: enabled=%d, global_ba=%d, lock_shift=%d, covis_lba=%d, surf_pose_drift=%d, max_scale_dev=%.2f, surf_w=%.2f, vio_w=%.2f, sw_int=%d, sw_size=%d, global_iters=%d",
          cfg.enabled ? 1 : 0, cfg.enable_global_ba ? 1 : 0, cfg.lock_depth_shift ? 1 : 0,
@@ -978,7 +1049,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     jint min_well_constrained_dofs,
     jfloat max_delta_translation_m,
     jfloat max_delta_rotation_deg,
-    jfloat edge_weight) {
+    jfloat edge_weight,
+    jfloat min_icp_depth_m) {
     auto* pipeline = pocketscan::FromHandle(handle);
     if (pipeline == nullptr) {
         return;
@@ -999,6 +1071,7 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     cfg.max_delta_translation_m = static_cast<float>(max_delta_translation_m);
     cfg.max_delta_rotation_deg = static_cast<float>(max_delta_rotation_deg);
     cfg.edge_weight = static_cast<float>(edge_weight);
+    cfg.min_icp_depth_m = static_cast<float>(min_icp_depth_m);
     pipeline->SetSequentialIcpConfig(cfg);
     LOGI("nativeSetSequentialIcpConfig: enabled=%d, gicp=%d, rel_scale=%d, sift_ransac=%d, loop_ransac=%d, ac_ransac=%d, sift_w=%.1f, dist=%.3fm, max_rmse=%.4fm, ratio=%.2f, inliers=%d, dofs=%d, max_t=%.3fm, max_r=%.1fdeg, w=%.2f",
          cfg.enabled ? 1 : 0, cfg.use_plane_to_plane_gicp ? 1 : 0,

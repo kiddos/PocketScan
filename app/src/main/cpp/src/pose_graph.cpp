@@ -16,9 +16,40 @@ void PoseGraph::Reset() {
     has_refined_edges_ = false;
 }
 
+void PoseGraph::SetDepthRangeM(
+    float min_valid_depth_m,
+    float max_valid_depth_m,
+    float max_recovered_depth_m) {
+    const float max_valid = std::max(0.15f, max_valid_depth_m);
+    const float min_valid = std::clamp(min_valid_depth_m, 0.02f, max_valid - 0.05f);
+    const float max_rec =
+        (max_recovered_depth_m > max_valid) ? max_recovered_depth_m : (max_valid + 0.50f);
+    std::lock_guard<std::mutex> lock(mutex_);
+    min_valid_depth_m_ = min_valid;
+    max_valid_depth_m_ = max_valid;
+    max_recovered_depth_m_ = max_rec;
+}
+
+float PoseGraph::GetMinValidDepthM() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return min_valid_depth_m_;
+}
+
+float PoseGraph::GetMaxValidDepthM() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return max_valid_depth_m_;
+}
+
+float PoseGraph::GetMaxRecoveredDepthM() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return max_recovered_depth_m_;
+}
+
 float PoseGraph::ComputeCovisibilityRatio(
     const PoseGraphNode& node_a,
-    const PoseGraphNode& node_b) {
+    const PoseGraphNode& node_b,
+    float min_valid_depth_m,
+    float max_valid_depth_m) {
     // 1. If node_a has 3D landmarks, compute fraction visible inside node_b's frustum
     if (!node_a.world_landmarks.empty() &&
         node_b.intrinsics.width > 0 &&
@@ -32,7 +63,7 @@ float PoseGraph::ComputeCovisibilityRatio(
         size_t visible_count = 0;
         for (const auto& pt_w : node_a.world_landmarks) {
             const Eigen::Vector3f p_c = R_cw_b * pt_w + t_cw_b;
-            if (p_c.z() < kMinValidDepthM || p_c.z() > kMaxValidDepthM) {
+            if (p_c.z() < min_valid_depth_m || p_c.z() > max_valid_depth_m) {
                 continue;
             }
             const float u = (node_b.intrinsics.fx * p_c.x() / p_c.z()) + node_b.intrinsics.cx;
@@ -155,6 +186,13 @@ size_t PoseGraph::AddMetricKeyframe(
                keyframe.depth_intrinsics.height > 0 &&
                keyframe.depth_intrinsics.fx > 0.0f &&
                keyframe.depth_intrinsics.fy > 0.0f) {
+        float min_valid_depth_m = kDefaultMinValidDepthM;
+        float max_valid_depth_m = kDefaultMaxValidDepthM;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            min_valid_depth_m = min_valid_depth_m_;
+            max_valid_depth_m = max_valid_depth_m_;
+        }
         // Sample strided 3D surface points from the metric depth map for covisibility
         const int w = keyframe.depth_intrinsics.width;
         const int h = keyframe.depth_intrinsics.height;
@@ -164,7 +202,7 @@ size_t PoseGraph::AddMetricKeyframe(
         for (int v = stride / 2; v < h; v += stride) {
             for (int u = stride / 2; u < w; u += stride) {
                 const float z = keyframe.metric_depth_m[static_cast<size_t>(v * w + u)];
-                if (z >= kMinValidDepthM && z <= kMaxValidDepthM) {
+                if (z >= min_valid_depth_m && z <= max_valid_depth_m) {
                     const Eigen::Vector3f p_c(
                         (static_cast<float>(u) - keyframe.depth_intrinsics.cx) * z / keyframe.depth_intrinsics.fx,
                         (static_cast<float>(v) - keyframe.depth_intrinsics.cy) * z / keyframe.depth_intrinsics.fy,
@@ -188,6 +226,13 @@ size_t PoseGraph::AddMetricKeyframe(
         const int w = keyframe.depth_intrinsics.width;
         const int h = keyframe.depth_intrinsics.height;
 
+        float min_valid_depth_m = kDefaultMinValidDepthM;
+        float max_valid_depth_m = kDefaultMaxValidDepthM;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            min_valid_depth_m = min_valid_depth_m_;
+            max_valid_depth_m = max_valid_depth_m_;
+        }
         anchors.reserve(std::min<size_t>(world_pts_4d.size(), 150));
         for (const auto& pt : world_pts_4d) {
             if (anchors.size() >= 150) {
@@ -197,7 +242,7 @@ size_t PoseGraph::AddMetricKeyframe(
                 continue;
             }
             const Eigen::Vector3f p_c = R_cw * pt.head<3>() + t_cw;
-            if (p_c.z() < kMinValidDepthM || p_c.z() > kMaxValidDepthM) {
+            if (p_c.z() < min_valid_depth_m || p_c.z() > max_valid_depth_m) {
                 continue;
             }
             const float uf = (keyframe.depth_intrinsics.fx * p_c.x() / p_c.z()) + keyframe.depth_intrinsics.cx;
@@ -216,10 +261,10 @@ size_t PoseGraph::AddMetricKeyframe(
             const float d11 = keyframe.metric_depth_m[static_cast<size_t>(v1 * w + u1)];
             float z_kf = 0.0f;
             if (std::isfinite(d00) && std::isfinite(d10) && std::isfinite(d01) && std::isfinite(d11) &&
-                d00 >= kMinValidDepthM && d10 >= kMinValidDepthM &&
-                d01 >= kMinValidDepthM && d11 >= kMinValidDepthM &&
-                d00 <= kMaxValidDepthM && d10 <= kMaxValidDepthM &&
-                d01 <= kMaxValidDepthM && d11 <= kMaxValidDepthM) {
+                d00 >= min_valid_depth_m && d10 >= min_valid_depth_m &&
+                d01 >= min_valid_depth_m && d11 >= min_valid_depth_m &&
+                d00 <= max_valid_depth_m && d10 <= max_valid_depth_m &&
+                d01 <= max_valid_depth_m && d11 <= max_valid_depth_m) {
                 const float du = uf - static_cast<float>(u0);
                 const float dv = vf - static_cast<float>(v0);
                 z_kf = (1.0f - dv) * ((1.0f - du) * d00 + du * d10) +
@@ -229,13 +274,14 @@ size_t PoseGraph::AddMetricKeyframe(
                 const int vn = std::clamp(static_cast<int>(std::lround(vf)), 0, h - 1);
                 z_kf = keyframe.metric_depth_m[static_cast<size_t>(vn * w + un)];
             }
-            if (std::isfinite(z_kf) && z_kf >= kMinValidDepthM && z_kf <= kMaxValidDepthM) {
+            if (std::isfinite(z_kf) && z_kf >= min_valid_depth_m && z_kf <= max_valid_depth_m) {
                 anchors.push_back({z_kf, p_c.z(), pt.w()});
             }
         }
     }
 
-    OrganizedSurfaceCloud cloud = BuildOrganizedSurfaceCloud(keyframe, 80, precomputed_2d_sift);
+    OrganizedSurfaceCloud cloud = BuildOrganizedSurfaceCloud(
+        keyframe, 80, precomputed_2d_sift, kDefaultMinIcpDepthM, GetMaxValidDepthM());
     const float alignment_conf = std::clamp(keyframe.alignment_confidence, 0.05f, 1.0f);
     return AddKeyframeImpl(
         keyframe.frame_id,
@@ -334,6 +380,9 @@ size_t PoseGraph::ApplyOptimizedPosesToKeyframes(
         state_map[node.frame_id] = {node.T_wc, node.affine_a, node.affine_b};
     }
 
+    const float min_valid_depth_m = min_valid_depth_m_;
+    const float max_recovered_depth_m = max_recovered_depth_m_;
+
     size_t updated_count = 0;
     for (auto& kf : keyframes) {
         auto it = state_map.find(kf.frame_id);
@@ -345,8 +394,8 @@ size_t PoseGraph::ApplyOptimizedPosesToKeyframes(
                 for (float& z : kf.metric_depth_m) {
                     if (z > 0.0f && std::isfinite(z)) {
                         const float d_new = a * (1.0f / z) + b;
-                        z = (d_new > 1.0f / kMaxRecoveredDepthM)
-                                ? std::clamp(1.0f / d_new, kMinValidDepthM, kMaxRecoveredDepthM)
+                        z = (d_new > 1.0f / max_recovered_depth_m)
+                                ? std::clamp(1.0f / d_new, min_valid_depth_m, max_recovered_depth_m)
                                 : 0.0f;
                     }
                 }

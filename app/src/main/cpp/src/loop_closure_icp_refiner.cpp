@@ -206,6 +206,8 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
             seq_icp_cfg.sift_reproj_weight = static_cast<double>(seq_cfg.sift_reproj_weight);
             seq_icp_cfg.enable_sift_ransac = seq_cfg.enable_sift_ransac;
             seq_icp_cfg.use_ac_ransac = seq_cfg.use_ac_ransac;
+            seq_icp_cfg.min_icp_depth_m = seq_cfg.min_icp_depth_m;
+            seq_icp_cfg.max_icp_depth_m = graph.GetMaxValidDepthM();
 
             const IcpRefinementResult icp = RefineRelativePoseProjectiveIcp(
                 nodes[prev_idx].icp_cloud,
@@ -312,6 +314,8 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
                 loop_icp_cfg.sift_reproj_weight = static_cast<double>(seq_cfg.sift_reproj_weight);
                 loop_icp_cfg.enable_sift_ransac = seq_cfg.enable_loop_sift_ransac;
                 loop_icp_cfg.use_ac_ransac = seq_cfg.use_ac_ransac;
+                loop_icp_cfg.min_icp_depth_m = seq_cfg.min_icp_depth_m;
+                loop_icp_cfg.max_icp_depth_m = graph.GetMaxValidDepthM();
 
                 const IcpRefinementResult loop_icp = RefineRelativePoseProjectiveIcp(
                     nodes[best_cand_idx].icp_cloud,

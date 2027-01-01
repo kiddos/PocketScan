@@ -61,17 +61,17 @@ struct KeyframeGatekeeperConfig {
  */
 class ArCoreTracker {
 public:
-    static constexpr int kMinValidFeaturePoints = 25;
-    static constexpr float kMinPointConfidence = 0.2f;
-    static constexpr float kMaxAngularVelocityRadPerSec = 1.2f;
-    static constexpr float kMinTranslationDeltaMeters = 0.05f;
-    static constexpr float kMinRotationDeltaRad = 10.0f * 3.14159265358979323846f / 180.0f;
-    static constexpr float kMinTexturedSharpnessBaseline = 25.0f;
-    static constexpr float kGuaranteedCrispSharpness = 110.0f;
-    static constexpr float kSevereBlurSharpnessRatio = 0.18f;
-    static constexpr float kMotionBlurSharpnessRatio = 0.38f;
-    static constexpr float kMotionBlurLinearVelocityThresholdMps = 0.08f;
-    static constexpr float kMotionBlurAngularVelocityThresholdRadPs = 0.35f;
+    static constexpr int kDefaultMinValidFeaturePoints = 25;
+    static constexpr float kDefaultMinPointConfidence = 0.2f;
+    static constexpr float kDefaultMaxAngularVelocityRadPerSec = 1.2f;
+    static constexpr float kDefaultMinTranslationDeltaMeters = 0.05f;
+    static constexpr float kDefaultMinRotationDeltaRad = 10.0f * 3.14159265358979323846f / 180.0f;
+    static constexpr float kDefaultMinTexturedSharpnessBaseline = 25.0f;
+    static constexpr float kDefaultGuaranteedCrispSharpness = 110.0f;
+    static constexpr float kDefaultSevereBlurSharpnessRatio = 0.18f;
+    static constexpr float kDefaultMotionBlurSharpnessRatio = 0.38f;
+    static constexpr float kDefaultMotionBlurLinearVelocityThresholdMps = 0.08f;
+    static constexpr float kDefaultMotionBlurAngularVelocityThresholdRadPs = 0.35f;
 
     ArCoreTracker() = default;
     virtual ~ArCoreTracker();
@@ -153,7 +153,7 @@ public:
      */
     static int CountValidFeaturePoints(
         const std::vector<Eigen::Vector4f>& world_pts,
-        float min_confidence = kMinPointConfidence);
+        float min_confidence = kDefaultMinPointConfidence);
 
     /**
      * Computes the rigid world-space relocalization correction matrix
@@ -215,7 +215,7 @@ public:
         const Eigen::Matrix4f& T_wc_curr,
         int64_t timestamp_ns,
         const std::vector<Eigen::Vector4f>& world_pts,
-        int min_valid_points = kMinValidFeaturePoints,
+        int min_valid_points = kDefaultMinValidFeaturePoints,
         float frame_sharpness = -1.0f,
         int visible_sift_3d_points = 0,
         LiveSift2dStats live_sift_2d = {});

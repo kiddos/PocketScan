@@ -724,7 +724,7 @@ bool ArCoreTracker::EvaluateKeyframeGates(
         return false;
     }
     const int required_3d =
-        (min_valid_points == kMinValidFeaturePoints
+        (min_valid_points == kDefaultMinValidFeaturePoints
              ? gatekeeper_config_.min_valid_feature_points
              : min_valid_points);
     const bool tier1_arcore = (last_valid_feature_points_ >= required_3d);

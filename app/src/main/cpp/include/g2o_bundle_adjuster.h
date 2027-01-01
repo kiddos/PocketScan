@@ -23,6 +23,14 @@ struct BaConfig {
     int sliding_window_interval = 5;
     int sliding_window_size = 8;
     int global_iterations = 15;
+    float surface_depth_gate_min_m = 0.15f;
+    float surface_depth_gate_rel = 0.08f;
+    double surface_depth_weight_ref_m = 0.85;
+    float loop_surface_max_angle_deg = 45.0f;
+    float loop_surface_min_covisibility = 0.38f;
+    size_t loop_surface_min_anchors = 12;
+    float min_affine_scale = 0.4f;
+    double min_inv_depth_m = 0.18;
 };
 
 /**
@@ -47,12 +55,12 @@ struct PoseGraphOptimizationResult {
  */
 class G2oBundleAdjuster {
 public:
-    static constexpr float kSurfaceDepthGateMinM = 0.15f;
-    static constexpr float kSurfaceDepthGateRel = 0.08f;
-    static constexpr double kSurfaceDepthWeightRefM = 0.85;
-    static constexpr float kLoopSurfaceMaxAngleDeg = 45.0f;
-    static constexpr float kLoopSurfaceMinCovisibility = 0.38f;
-    static constexpr size_t kLoopSurfaceMinAnchors = 12;
+    static constexpr float kDefaultSurfaceDepthGateMinM = 0.15f;
+    static constexpr float kDefaultSurfaceDepthGateRel = 0.08f;
+    static constexpr double kDefaultSurfaceDepthWeightRefM = 0.85;
+    static constexpr float kDefaultLoopSurfaceMaxAngleDeg = 45.0f;
+    static constexpr float kDefaultLoopSurfaceMinCovisibility = 0.38f;
+    static constexpr size_t kDefaultLoopSurfaceMinAnchors = 12;
 
     enum class NodeBaState {
         kRefined = 0,

@@ -1027,9 +1027,9 @@ TEST(ReconstructionPipelineJniTest, PreviewExtractionSkipsWhenQueueNonEmptyAndRu
     constexpr int kH = 48;
     const Intrinsics K{55.0f, 55.0f, 32.0f, 24.0f, kW, kH};
 
-    // Push kPreviewMeshKeyframeInterval + 1 items synchronously without workers running.
+    // Push kDefaultPreviewMeshKeyframeInterval + 1 items synchronously without workers running.
     // While items remain queued, MaybeUpdatePreviewMesh must skip; once drained, it runs.
-    const size_t total = static_cast<size_t>(ReconstructionPipeline::kPreviewMeshKeyframeInterval + 1);
+    const size_t total = static_cast<size_t>(ReconstructionPipeline::kDefaultPreviewMeshKeyframeInterval + 1);
     for (size_t i = 0; i < total; ++i) {
         TsdfQueueItem item;
         item.add_to_pose_graph = false;

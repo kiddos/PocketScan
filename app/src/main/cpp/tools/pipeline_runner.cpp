@@ -269,8 +269,8 @@ int main(int argc, char** argv) {
     int respect_cache_cap = 1;
     int enable_tilt = 1;
     int enable_warp = 1;
-    float tilt_lambda = MetricDepthAligner::kTiltRidgeLambda;
-    float silhouette_grad = MetricDepthAligner::kMaxSilhouetteGradientMetersPerPx;
+    float tilt_lambda = MetricDepthAligner::kDefaultTiltRidgeLambda;
+    float silhouette_grad = MetricDepthAligner::kDefaultMaxSilhouetteGradientMetersPerPx;
     float max_fit_rel_err = 0.0f;
     std::string depth_refinement = "bend";
     float max_rel_diff = TsdfVolumeManager::kDefaultMaxRelativeDepthDiff;
@@ -317,7 +317,7 @@ int main(int argc, char** argv) {
     float pose_drift_t_mm = 0.0f;
     float pose_drift_r_deg = 0.0f;
     int pose_drift_seed = 42;
-    float min_trans_delta = ArCoreTracker::kMinTranslationDeltaMeters;
+    float min_trans_delta = ArCoreTracker::kDefaultMinTranslationDeltaMeters;
     float min_rot_deg = 10.0f;
 
     bool has_cli_roi = false;
@@ -858,7 +858,7 @@ int main(int argc, char** argv) {
         ? max_depth_override
         : ((roi_diag > 2.60f)
             ? std::clamp(roi_diag * 0.80f, 2.50f, 4.50f)
-            : TsdfVolumeManager::kMaxIntegrationDepthM);
+            : TsdfVolumeManager::kDefaultMaxIntegrationDepthM);
     aligner.SetMaxDepthRangeM(max_valid_depth, max_valid_depth + 0.60f);
     tsdf.SetMaxIntegrationDepthM(max_valid_depth);
     if (max_valid_depth > 2.50f || roi_diag > 2.60f) {

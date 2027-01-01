@@ -68,7 +68,7 @@ BenchmarkReconstructionPipeline::ProcessMockFrameWithDisparity(
     {
         std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
         if (!respect_cache_cap ||
-            integrated_keyframes_.size() < kMaxCachedKeyframesForReintegration) {
+            integrated_keyframes_.size() < kDefaultMaxCachedKeyframesForReintegration) {
             integrated_keyframes_.push_back(out.metric_keyframe);
         } else {
             ++uncached_integrated_keyframes_;

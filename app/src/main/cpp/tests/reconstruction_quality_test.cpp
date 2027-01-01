@@ -597,7 +597,7 @@ TEST(ReconstructionQualityTest, AdaptiveSharpnessGateRejectsMotionBlurDuringFast
 
     // Frame 0: crisp -> accepted and establishes sharp baseline
     EXPECT_TRUE(tracker.ProcessMockFrame(make_frame(0, 1'000'000'000LL, 0.00f, y_sharp.data()), queue));
-    EXPECT_GT(tracker.GetRunningSharpnessBaseline(), ArCoreTracker::kMinTexturedSharpnessBaseline);
+    EXPECT_GT(tracker.GetRunningSharpnessBaseline(), ArCoreTracker::kDefaultMinTexturedSharpnessBaseline);
 
     // Frame 1: fast lateral translation (0.20 m/s, zero rotation!) + severe blur -> rejected
     EXPECT_FALSE(tracker.ProcessMockFrame(make_frame(1, 1'300'000'000LL, 0.06f, y_blur.data()), queue));
@@ -817,10 +817,10 @@ TEST(ReconstructionQualityTest, SharpnessGateAdaptsFromHighContrastToSmoothTextu
         for (int c = 0; c < kW; ++c) {
             // High-contrast fine checkerboard (S > 8000)
             y_high[static_cast<size_t>(r * kW + c)] = (((r / 2) + (c / 2)) % 2 == 0) ? 230 : 25;
-            // Crisp medium-contrast smooth pattern (S ~ 200..400, > kGuaranteedCrispSharpness)
+            // Crisp medium-contrast smooth pattern (S ~ 200..400, > kDefaultGuaranteedCrispSharpness)
             y_smooth_crisp[static_cast<size_t>(r * kW + c)] =
                 static_cast<uint8_t>(128 + (((r / 4) + (c / 4)) % 2 == 0 ? 12 : -12));
-            // Severe motion blur (S ~ 36, < kGuaranteedCrispSharpness)
+            // Severe motion blur (S ~ 36, < kDefaultGuaranteedCrispSharpness)
             y_blur[static_cast<size_t>(r * kW + c)] =
                 static_cast<uint8_t>(128 + (((r / 4) % 2 == 0) ? 3 : -3));
         }
@@ -937,7 +937,7 @@ TEST(ReconstructionQualityTest, ExtendedDepthReferencePoseUpdatePreservesFarSurf
     constexpr int kH = 48;
     const Intrinsics K{80.0f, 80.0f, 32.0f, 24.0f, kW, kH};
 
-    // Disparity corresponding to z = 3.80 m (> static kMaxRecoveredDepthM = 3.00 m)
+    // Disparity corresponding to z = 3.80 m (> static kDefaultMaxRecoveredDepthM = 3.00 m)
     std::vector<float> disp(kW * kH, 0.0f);
     std::vector<Eigen::Vector4f> pts;
     for (int v = 0; v < kH; ++v) {

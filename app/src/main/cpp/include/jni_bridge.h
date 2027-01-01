@@ -386,6 +386,36 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxDepthMe
     jlong handle,
     jfloat max_depth_meters);
 
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMinDepthMeters(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jfloat min_depth_meters);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxCachedKeyframesForReintegration(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint max_keyframes);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetPreviewMeshConfig(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint max_triangles,
+    jint keyframe_interval,
+    jint min_interval_ms);
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxSpatialRefBankSize(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint max_size);
+
 JNIEXPORT jlong JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetPreviewMeshVersion(
     JNIEnv* env,
@@ -419,7 +449,15 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     jfloat vio_prior_scale,
     jint sliding_window_interval,
     jint sliding_window_size,
-    jint global_iterations);
+    jint global_iterations,
+    jfloat surface_depth_gate_min_m = 0.15f,
+    jfloat surface_depth_gate_rel = 0.08f,
+    jfloat surface_depth_weight_ref_m = 0.85f,
+    jfloat loop_surface_max_angle_deg = 45.0f,
+    jfloat loop_surface_min_covisibility = 0.38f,
+    jint loop_surface_min_anchors = 12,
+    jfloat min_affine_scale = 0.4f,
+    jfloat min_inv_depth_m = 0.18f);
 
 JNIEXPORT void JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMultiViewRefinementConfig(
@@ -458,7 +496,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     jint min_well_constrained_dofs,
     jfloat max_delta_translation_m,
     jfloat max_delta_rotation_deg,
-    jfloat edge_weight);
+    jfloat edge_weight,
+    jfloat min_icp_depth_m = 0.08f);
 
 JNIEXPORT void JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetDepthRefinementMode(

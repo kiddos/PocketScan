@@ -430,6 +430,7 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
             const float max_valid = std::clamp(roi_diag * 0.80f, 2.50f, 4.50f);
             tsdf_manager_.SetMaxIntegrationDepthM(max_valid);
             metric_aligner_.SetMaxDepthRangeM(max_valid, max_valid + 0.60f);
+            pose_graph_.SetDepthRangeM(min_depth_m_.load(std::memory_order_relaxed), max_valid, max_valid + 0.60f);
             const float max_loop_trans =
                 std::clamp(roi_diag * 0.18f, LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM, 0.90f);
             loop_icp_refiner_.SetMaxLoopTranslationM(max_loop_trans);
@@ -438,10 +439,14 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
             gk_cfg.max_auxiliary_point_depth_m = max_valid;
             arcore_tracker_.SetGatekeeperConfig(gk_cfg);
         } else {
-            tsdf_manager_.SetMaxIntegrationDepthM(TsdfVolumeManager::kMaxIntegrationDepthM);
+            tsdf_manager_.SetMaxIntegrationDepthM(TsdfVolumeManager::kDefaultMaxIntegrationDepthM);
             metric_aligner_.SetMaxDepthRangeM(
-                MetricDepthAligner::kMaxValidDepthM,
-                MetricDepthAligner::kMaxRecoveredDepthM);
+                MetricDepthAligner::kDefaultMaxValidDepthM,
+                MetricDepthAligner::kDefaultMaxRecoveredDepthM);
+            pose_graph_.SetDepthRangeM(
+                min_depth_m_.load(std::memory_order_relaxed),
+                PoseGraph::kDefaultMaxValidDepthM,
+                PoseGraph::kDefaultMaxRecoveredDepthM);
             loop_icp_refiner_.SetMaxLoopTranslationM(
                 LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM);
             bundle_adjuster_.SetMaxLoopTranslationM(
@@ -466,6 +471,7 @@ void ReconstructionPipeline::SetMaxDepthMeters(float max_depth_m) {
     const float clamped = std::clamp(max_depth_m, 0.50f, 6.00f);
     tsdf_manager_.SetMaxIntegrationDepthM(clamped);
     metric_aligner_.SetMaxDepthRangeM(clamped, clamped + 0.60f);
+    pose_graph_.SetDepthRangeM(min_depth_m_.load(std::memory_order_relaxed), clamped, clamped + 0.60f);
     const float max_loop_trans =
         std::clamp(clamped * 0.20f, LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM, 0.90f);
     loop_icp_refiner_.SetMaxLoopTranslationM(max_loop_trans);
@@ -474,6 +480,63 @@ void ReconstructionPipeline::SetMaxDepthMeters(float max_depth_m) {
     gk_cfg.max_auxiliary_point_depth_m = clamped;
     arcore_tracker_.SetGatekeeperConfig(gk_cfg);
     LOGI("SetMaxDepthMeters: max_depth=%.2fm", clamped);
+}
+
+void ReconstructionPipeline::SetMinDepthMeters(float min_depth_m) {
+    const float max_d = tsdf_manager_.GetMaxIntegrationDepthM();
+    const float clamped = std::clamp(min_depth_m, 0.02f, std::max(0.05f, max_d - 0.10f));
+    min_depth_m_.store(clamped, std::memory_order_relaxed);
+    tsdf_manager_.SetMinIntegrationDepthM(clamped);
+    MetricDepthAlignerConfig cfg = metric_aligner_.GetConfig();
+    cfg.min_valid_depth_m = clamped;
+    metric_aligner_.SetConfig(cfg);
+    pose_graph_.SetDepthRangeM(clamped, max_d, max_d + 0.60f);
+    LOGI("SetMinDepthMeters: min_depth=%.2fm", clamped);
+}
+
+float ReconstructionPipeline::GetMinDepthMeters() const noexcept {
+    return min_depth_m_.load(std::memory_order_relaxed);
+}
+
+void ReconstructionPipeline::SetMaxCachedKeyframesForReintegration(size_t max_keyframes) noexcept {
+    max_cached_keyframes_for_reintegration_.store(
+        std::max<size_t>(1, max_keyframes), std::memory_order_relaxed);
+}
+
+size_t ReconstructionPipeline::GetMaxCachedKeyframesForReintegration() const noexcept {
+    return max_cached_keyframes_for_reintegration_.load(std::memory_order_relaxed);
+}
+
+void ReconstructionPipeline::SetPreviewMeshConfig(
+    size_t max_triangles,
+    int keyframe_interval,
+    int64_t min_interval_ms) noexcept {
+    preview_mesh_max_triangles_.store(
+        std::max<size_t>(1000, max_triangles), std::memory_order_relaxed);
+    preview_mesh_keyframe_interval_.store(
+        std::max(1, keyframe_interval), std::memory_order_relaxed);
+    preview_mesh_min_interval_ms_.store(
+        std::max<int64_t>(0, min_interval_ms), std::memory_order_relaxed);
+}
+
+size_t ReconstructionPipeline::GetPreviewMeshMaxTriangles() const noexcept {
+    return preview_mesh_max_triangles_.load(std::memory_order_relaxed);
+}
+
+int ReconstructionPipeline::GetPreviewMeshKeyframeInterval() const noexcept {
+    return preview_mesh_keyframe_interval_.load(std::memory_order_relaxed);
+}
+
+int64_t ReconstructionPipeline::GetPreviewMeshMinIntervalMs() const noexcept {
+    return preview_mesh_min_interval_ms_.load(std::memory_order_relaxed);
+}
+
+void ReconstructionPipeline::SetMaxSpatialRefBankSize(size_t max_size) {
+    tsdf_manager_.SetMaxSpatialRefBankSize(max_size);
+}
+
+size_t ReconstructionPipeline::GetMaxSpatialRefBankSize() const {
+    return tsdf_manager_.GetMaxSpatialRefBankSize();
 }
 
 void ReconstructionPipeline::SetTargetDepthResolution(int width, int height) {
@@ -1146,7 +1209,10 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
     if (!depth_to_tsdf_queue_.Empty()) {
         return;
     }
-    if (integrated_keyframes < kPreviewMeshKeyframeInterval) {
+    const size_t max_preview_tris = preview_mesh_max_triangles_.load(std::memory_order_relaxed);
+    const int preview_kf_interval = preview_mesh_keyframe_interval_.load(std::memory_order_relaxed);
+    const int64_t preview_min_ms = preview_mesh_min_interval_ms_.load(std::memory_order_relaxed);
+    if (integrated_keyframes < preview_kf_interval) {
         return;
     }
 
@@ -1155,13 +1221,13 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
         std::lock_guard<std::mutex> lock(preview_mesh_mutex_);
         const bool is_first_extract = (last_preview_keyframe_count_ == 0);
         if (!is_first_extract) {
-            if (integrated_keyframes - last_preview_keyframe_count_ < kPreviewMeshKeyframeInterval) {
+            if (integrated_keyframes - last_preview_keyframe_count_ < preview_kf_interval) {
                 return;
             }
             const auto elapsed_ms =
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     now - last_preview_extract_time_).count();
-            if (elapsed_ms < kPreviewMeshMinIntervalMs) {
+            if (elapsed_ms < preview_min_ms) {
                 return;
             }
         }
@@ -1200,7 +1266,7 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
     std::vector<float> packed_vertices;
     std::vector<int32_t> packed_indices;
 
-    if (total_tris <= kPreviewMeshMaxTriangles) {
+    if (total_tris <= max_preview_tris) {
         packed_vertices.reserve(mesh->vertices_.size() * 9u);
         for (size_t i = 0; i < mesh->vertices_.size(); ++i) {
             append_vertex(packed_vertices, i);
@@ -1235,7 +1301,7 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
         const double max_extent = extent.maxCoeff();
         // Estimate average vertex spacing from total_tris vs bounding box surface/extent
         const double target_grid_res = std::max(
-            4.0, std::sqrt(static_cast<double>(kPreviewMeshMaxTriangles) * 0.5));
+            4.0, std::sqrt(static_cast<double>(max_preview_tris) * 0.5));
         double cell_size = std::max(1e-4, max_extent / target_grid_res);
 
         struct ClusterAccum {
@@ -1263,7 +1329,7 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
             clusters.clear();
             candidate_indices.clear();
             std::unordered_map<uint64_t, int32_t> cell_map;
-            cell_map.reserve(std::min<size_t>(mesh->vertices_.size(), kPreviewMeshMaxTriangles));
+            cell_map.reserve(std::min<size_t>(mesh->vertices_.size(), max_preview_tris));
 
             const double inv_cell = 1.0 / cell_size;
             for (size_t i = 0; i < mesh->vertices_.size(); ++i) {
@@ -1287,7 +1353,7 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
                 vert_to_cluster[i] = acc.out_index;
             }
 
-            candidate_indices.reserve(std::min(total_tris, kPreviewMeshMaxTriangles) * 3u);
+            candidate_indices.reserve(std::min(total_tris, max_preview_tris) * 3u);
             for (const Eigen::Vector3i& tri : mesh->triangles_) {
                 if (tri.x() < 0 || static_cast<size_t>(tri.x()) >= mesh->vertices_.size() ||
                     tri.y() < 0 || static_cast<size_t>(tri.y()) >= mesh->vertices_.size() ||
@@ -1305,14 +1371,14 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
                 candidate_indices.push_back(c2);
             }
 
-            if (candidate_indices.size() / 3u <= kPreviewMeshMaxTriangles) {
+            if (candidate_indices.size() / 3u <= max_preview_tris) {
                 break;
             }
             cell_size *= 1.45;
         }
 
-        if (candidate_indices.size() / 3u > kPreviewMeshMaxTriangles) {
-            candidate_indices.resize(kPreviewMeshMaxTriangles * 3u);
+        if (candidate_indices.size() / 3u > max_preview_tris) {
+            candidate_indices.resize(max_preview_tris * 3u);
         }
 
         packed_vertices.reserve(clusters.size() * 9u);
@@ -1341,7 +1407,7 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
     }
 
     const size_t preview_tris = packed_indices.size() / 3u;
-    const bool was_clustered = (total_tris > kPreviewMeshMaxTriangles);
+    const bool was_clustered = (total_tris > max_preview_tris);
     const auto finish_time = std::chrono::steady_clock::now();
     const float preview_ms =
         std::chrono::duration<float, std::milli>(finish_time - now).count();
@@ -1641,8 +1707,8 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
         // metric alignment fails (low texture / too few sparse correspondences).
         std::vector<float> preview = BuildRelativeDepthPreview(
             pred_disparity,
-            TsdfVolumeManager::kMinIntegrationDepthM,
-            TsdfVolumeManager::kMaxIntegrationDepthM);
+            TsdfVolumeManager::kDefaultMinIntegrationDepthM,
+            TsdfVolumeManager::kDefaultMaxIntegrationDepthM);
         std::lock_guard<std::mutex> lock(overlay_mutex_);
         latest_sparse_points_ = packet.world_pts;
         latest_metric_depth_ = std::move(preview);
@@ -1706,7 +1772,9 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
     RefreshMemoryTelemetry();
     {
         std::lock_guard<std::mutex> lock(integrated_keyframes_mutex_);
-        if (integrated_keyframes_.size() < kMaxCachedKeyframesForReintegration) {
+        const size_t max_cached =
+            max_cached_keyframes_for_reintegration_.load(std::memory_order_relaxed);
+        if (integrated_keyframes_.size() < max_cached) {
             try {
                 integrated_keyframes_.push_back(metric_kf);
             } catch (const std::bad_alloc&) {
@@ -1720,7 +1788,7 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
             ++uncached_integrated_keyframes_;
             if (uncached_integrated_keyframes_ == 1) {
                 LOGW("TsdfWorker: reached keyframe cache cap (%zu); subsequent keyframes will not be cached for BA re-integration",
-                     kMaxCachedKeyframesForReintegration);
+                     max_cached);
             }
         }
     }

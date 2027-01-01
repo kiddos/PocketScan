@@ -629,7 +629,7 @@ TEST(ScanConfigEngineTest, ArScanFragmentLifecycleRoiResizeResetAndModelViewerEx
     EXPECT_EQ(preview_snapshot.indices.size() % 3u, 0u);
     EXPECT_LE(
         preview_snapshot.indices.size() / 3u,
-        ReconstructionPipeline::kPreviewMeshMaxTriangles);
+        ReconstructionPipeline::kDefaultPreviewMeshMaxTriangles);
 
     // 5. Simulate tapping "Start / Reset Scan" -> nativeResetVolume
     Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeResetVolume(
@@ -1129,11 +1129,12 @@ TEST(ScanConfigEngineTest, BaAndExportMultiViewRefinementConfigForwardAndClampVi
     auto* pipeline = reinterpret_cast<ReconstructionPipeline*>(static_cast<intptr_t>(handle));
     ASSERT_NE(pipeline, nullptr);
 
-    // Forward valid BA config including allow_unverified_surface_pose_drift
+    // Forward valid BA config including allow_unverified_surface_pose_drift and Group B fields
     Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
         env, nullptr, handle,
         JNI_TRUE, JNI_TRUE, JNI_TRUE, JNI_FALSE, JNI_TRUE,
-        0.20f, 1.5f, 0.8f, 4, 10, 18);
+        0.20f, 1.5f, 0.8f, 4, 10, 18,
+        0.20f, 0.12f, 1.10f, 50.0f, 0.42f, 16, 0.30f, 0.22f);
     const BaConfig ba = pipeline->GetBaConfig();
     EXPECT_TRUE(ba.enabled);
     EXPECT_TRUE(ba.enable_global_ba);
@@ -1146,6 +1147,36 @@ TEST(ScanConfigEngineTest, BaAndExportMultiViewRefinementConfigForwardAndClampVi
     EXPECT_EQ(ba.sliding_window_interval, 4);
     EXPECT_EQ(ba.sliding_window_size, 10);
     EXPECT_EQ(ba.global_iterations, 18);
+    EXPECT_FLOAT_EQ(ba.surface_depth_gate_min_m, 0.20f);
+    EXPECT_FLOAT_EQ(ba.surface_depth_gate_rel, 0.12f);
+    EXPECT_DOUBLE_EQ(ba.surface_depth_weight_ref_m, 1.10f);
+    EXPECT_FLOAT_EQ(ba.loop_surface_max_angle_deg, 50.0f);
+    EXPECT_FLOAT_EQ(ba.loop_surface_min_covisibility, 0.42f);
+    EXPECT_EQ(ba.loop_surface_min_anchors, 16u);
+    EXPECT_FLOAT_EQ(ba.min_affine_scale, 0.30f);
+    EXPECT_DOUBLE_EQ(ba.min_inv_depth_m, 0.22f);
+
+    // Forward Group B runtime setters via JNI
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMinDepthMeters(
+        env, nullptr, handle, 0.25f);
+    EXPECT_FLOAT_EQ(pipeline->GetMinDepthMeters(), 0.25f);
+    EXPECT_FLOAT_EQ(pipeline->GetPoseGraph().GetMinValidDepthM(), 0.25f);
+    EXPECT_FLOAT_EQ(pipeline->GetMetricDepthAligner().GetConfig().min_valid_depth_m, 0.25f);
+    EXPECT_FLOAT_EQ(pipeline->GetTsdfVolumeManager().GetMinIntegrationDepthM(), 0.25f);
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxCachedKeyframesForReintegration(
+        env, nullptr, handle, 120);
+    EXPECT_EQ(pipeline->GetMaxCachedKeyframesForReintegration(), 120u);
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetPreviewMeshConfig(
+        env, nullptr, handle, 25000, 5, 3500);
+    EXPECT_EQ(pipeline->GetPreviewMeshMaxTriangles(), 25000u);
+    EXPECT_EQ(pipeline->GetPreviewMeshKeyframeInterval(), 5);
+    EXPECT_EQ(pipeline->GetPreviewMeshMinIntervalMs(), 3500);
+
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxSpatialRefBankSize(
+        env, nullptr, handle, 12);
+    EXPECT_EQ(pipeline->GetMaxSpatialRefBankSize(), 12u);
 
     // Forward valid MV refinement config
     Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMultiViewRefinementConfig(

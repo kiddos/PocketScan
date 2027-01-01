@@ -136,10 +136,10 @@ class ReconstructionPipeline {
 public:
     static constexpr size_t kQueueCapacity = 4;
     static constexpr size_t kDepthToTsdfQueueCapacity = 16;
-    static constexpr size_t kMaxCachedKeyframesForReintegration = 240;
-    static constexpr size_t kPreviewMeshMaxTriangles = 50000;
-    static constexpr int kPreviewMeshKeyframeInterval = 3;
-    static constexpr int64_t kPreviewMeshMinIntervalMs = 2000;
+    static constexpr size_t kDefaultMaxCachedKeyframesForReintegration = 240;
+    static constexpr size_t kDefaultPreviewMeshMaxTriangles = 50000;
+    static constexpr int kDefaultPreviewMeshKeyframeInterval = 3;
+    static constexpr int64_t kDefaultPreviewMeshMinIntervalMs = 2000;
 
     ReconstructionPipeline();
     virtual ~ReconstructionPipeline();
@@ -230,6 +230,20 @@ public:
      * Updates g2o Bundle Adjustment parameters (thread-safe, applies live to
      * subsequent sliding-window and export-time global BA runs).
      */
+    void SetMinDepthMeters(float min_depth_m);
+    float GetMinDepthMeters() const noexcept;
+    void SetMaxCachedKeyframesForReintegration(size_t max_keyframes) noexcept;
+    size_t GetMaxCachedKeyframesForReintegration() const noexcept;
+    void SetPreviewMeshConfig(
+        size_t max_triangles,
+        int keyframe_interval,
+        int64_t min_interval_ms) noexcept;
+    size_t GetPreviewMeshMaxTriangles() const noexcept;
+    int GetPreviewMeshKeyframeInterval() const noexcept;
+    int64_t GetPreviewMeshMinIntervalMs() const noexcept;
+    void SetMaxSpatialRefBankSize(size_t max_size);
+    size_t GetMaxSpatialRefBankSize() const;
+
     void SetBaConfig(const BaConfig& config);
     BaConfig GetBaConfig() const;
 
@@ -330,8 +344,8 @@ public:
         int dst_w,
         int dst_h,
         std::vector<uint8_t>& out_rgba,
-        float min_depth_m = TsdfVolumeManager::kMinIntegrationDepthM,
-        float max_depth_m = TsdfVolumeManager::kMaxIntegrationDepthM) const;
+        float min_depth_m = TsdfVolumeManager::kDefaultMinIntegrationDepthM,
+        float max_depth_m = TsdfVolumeManager::kDefaultMaxIntegrationDepthM) const;
     void GetRoiWireframeVertices(std::vector<float>& out_vertices) const;
 
     /**
@@ -476,6 +490,11 @@ private:
 
     // Live 3D preview mesh state (produced by tsdf_worker_, consumed by GL thread via JNI)
     std::atomic<bool> mesh_preview_enabled_{true};
+    std::atomic<size_t> max_cached_keyframes_for_reintegration_{kDefaultMaxCachedKeyframesForReintegration};
+    std::atomic<size_t> preview_mesh_max_triangles_{kDefaultPreviewMeshMaxTriangles};
+    std::atomic<int> preview_mesh_keyframe_interval_{kDefaultPreviewMeshKeyframeInterval};
+    std::atomic<int64_t> preview_mesh_min_interval_ms_{kDefaultPreviewMeshMinIntervalMs};
+    std::atomic<float> min_depth_m_{TsdfVolumeManager::kDefaultMinIntegrationDepthM};
     std::atomic<uint64_t> preview_mesh_version_{0};
     mutable std::mutex preview_mesh_mutex_;
     PreviewMeshSnapshot latest_preview_mesh_;

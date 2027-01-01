@@ -91,7 +91,7 @@ bool BenchmarkArCoreTracker::ProcessMockFrame(
             T_wc_cv,
             mock_frame.timestamp_ns,
             aligned_world_pts,
-            kMinValidFeaturePoints,
+            kDefaultMinValidFeaturePoints,
             frame_sharpness,
             visible_sift_3d,
             live_sift_2d)) {

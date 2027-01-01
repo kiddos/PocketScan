@@ -107,6 +107,14 @@ class NativeReconstructionEngine {
         if (ok) {
             setRoiClippingEnabled(false)
             setMaxDepthMeters(config.maxDepthMeters)
+            setMinDepthMeters(config.minDepthMeters)
+            setMaxCachedKeyframesForReintegration(config.maxCachedKeyframesForReintegration)
+            setPreviewMeshConfig(
+                config.previewMeshMaxTriangles,
+                config.previewMeshKeyframeInterval,
+                config.previewMeshMinIntervalMs
+            )
+            setMaxSpatialRefBankSize(config.maxSpatialRefBankSize)
             setBaConfig(config.baSettings)
             setSequentialIcpConfig(config.sequentialIcpSettings)
             setExportMultiViewRefinementConfig(config.exportMultiViewRefinement)
@@ -154,6 +162,14 @@ class NativeReconstructionEngine {
         if (ok) {
             setRoiClippingEnabled(false)
             setMaxDepthMeters(config.maxDepthMeters)
+            setMinDepthMeters(config.minDepthMeters)
+            setMaxCachedKeyframesForReintegration(config.maxCachedKeyframesForReintegration)
+            setPreviewMeshConfig(
+                config.previewMeshMaxTriangles,
+                config.previewMeshKeyframeInterval,
+                config.previewMeshMinIntervalMs
+            )
+            setMaxSpatialRefBankSize(config.maxSpatialRefBankSize)
             setBaConfig(config.baSettings)
             setSequentialIcpConfig(config.sequentialIcpSettings)
             setExportMultiViewRefinementConfig(config.exportMultiViewRefinement)
@@ -385,6 +401,42 @@ class NativeReconstructionEngine {
         }
     }
 
+    fun setMinDepthMeters(minDepthMeters: Float) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetMinDepthMeters(nativeHandle, minDepthMeters)
+            }
+        }
+    }
+
+    fun setMaxCachedKeyframesForReintegration(maxKeyframes: Int) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetMaxCachedKeyframesForReintegration(nativeHandle, maxKeyframes)
+            }
+        }
+    }
+
+    fun setPreviewMeshConfig(
+        maxTriangles: Int,
+        keyframeInterval: Int,
+        minIntervalMs: Int
+    ) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetPreviewMeshConfig(nativeHandle, maxTriangles, keyframeInterval, minIntervalMs)
+            }
+        }
+    }
+
+    fun setMaxSpatialRefBankSize(maxSize: Int) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetMaxSpatialRefBankSize(nativeHandle, maxSize)
+            }
+        }
+    }
+
     fun getPreviewMeshVersion(): Long {
         readLock.withLock {
             if (nativeHandle == 0L) return 0L
@@ -421,7 +473,15 @@ class NativeReconstructionEngine {
                     settings.vioPriorScale,
                     settings.slidingWindowInterval,
                     settings.slidingWindowSize,
-                    settings.globalIterations
+                    settings.globalIterations,
+                    settings.surfaceDepthGateMinM,
+                    settings.surfaceDepthGateRel,
+                    settings.surfaceDepthWeightRefM,
+                    settings.loopSurfaceMaxAngleDeg,
+                    settings.loopSurfaceMinCovisibility,
+                    settings.loopSurfaceMinAnchors,
+                    settings.minAffineScale,
+                    settings.minInvDepthM
                 )
             }
         }
@@ -468,7 +528,8 @@ class NativeReconstructionEngine {
                     settings.minWellConstrainedDofs,
                     settings.maxDeltaTranslationM,
                     settings.maxDeltaRotationDeg,
-                    settings.edgeWeight
+                    settings.edgeWeight,
+                    settings.minIcpDepthM
                 )
             }
         }
@@ -576,6 +637,15 @@ class NativeReconstructionEngine {
     external fun nativeStopDepthInferenceForReconstruction(handle: Long)
     external fun nativeSetRoiClippingEnabled(handle: Long, enabled: Boolean)
     external fun nativeSetMaxDepthMeters(handle: Long, maxDepthMeters: Float)
+    external fun nativeSetMinDepthMeters(handle: Long, minDepthMeters: Float)
+    external fun nativeSetMaxCachedKeyframesForReintegration(handle: Long, maxKeyframes: Int)
+    external fun nativeSetPreviewMeshConfig(
+        handle: Long,
+        maxTriangles: Int,
+        keyframeInterval: Int,
+        minIntervalMs: Int
+    )
+    external fun nativeSetMaxSpatialRefBankSize(handle: Long, maxSize: Int)
     external fun nativeGetPreviewMeshVersion(handle: Long): Long
     external fun nativeGetPreviewMeshVertices(handle: Long): FloatArray?
     external fun nativeGetPreviewMeshIndices(handle: Long): IntArray?
@@ -591,7 +661,15 @@ class NativeReconstructionEngine {
         vioPriorScale: Float,
         slidingWindowInterval: Int,
         slidingWindowSize: Int,
-        globalIterations: Int
+        globalIterations: Int,
+        surfaceDepthGateMinM: Float,
+        surfaceDepthGateRel: Float,
+        surfaceDepthWeightRefM: Float,
+        loopSurfaceMaxAngleDeg: Float,
+        loopSurfaceMinCovisibility: Float,
+        loopSurfaceMinAnchors: Int,
+        minAffineScale: Float,
+        minInvDepthM: Float
     )
 
     external fun nativeSetExportMultiViewRefinementConfig(
@@ -626,7 +704,8 @@ class NativeReconstructionEngine {
         minWellConstrainedDofs: Int,
         maxDeltaTranslationM: Float,
         maxDeltaRotationDeg: Float,
-        edgeWeight: Float
+        edgeWeight: Float,
+        minIcpDepthM: Float
     )
 
     external fun nativeSetDepthRefinementMode(handle: Long, modeOrdinal: Int)

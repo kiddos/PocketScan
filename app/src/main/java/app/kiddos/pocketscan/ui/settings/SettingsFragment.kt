@@ -74,7 +74,7 @@ class SettingsFragment : Fragment() {
         MULTI_VIEW(
             label = "Multi-View",
             title = "Multi-View Refinement",
-            subtitle = "Export-time all-view consistency checks and consensus depth fusion"
+            subtitle = "Online TSDF spatial reference bank & export-time consensus depth fusion"
         ),
         MESH_EXPORT(
             label = "Mesh & Export",
@@ -205,7 +205,7 @@ class SettingsFragment : Fragment() {
             SettingsCategory.DISPLAY -> renderDisplay(cfg)
             SettingsCategory.BUNDLE_ADJUSTMENT -> renderBundleAdjustment(cfg.baSettings)
             SettingsCategory.SEQUENTIAL_ICP -> renderSequentialIcp(cfg.sequentialIcpSettings)
-            SettingsCategory.MULTI_VIEW -> renderMultiView(cfg.exportMultiViewRefinement)
+            SettingsCategory.MULTI_VIEW -> renderMultiView(cfg)
             SettingsCategory.MESH_EXPORT -> renderMeshAndExport(cfg)
         }
     }
@@ -269,7 +269,38 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.maxIntegrationDepth,
             formatValue = { p -> String.format(Locale.US, "%.1f m", 1.0f + p * 0.1f) }
         ) { p ->
-            repository.update { it.copy(maxDepthMeters = 1.0f + p * 0.1f) }
+            val nextMax = 1.0f + p * 0.1f
+            repository.update {
+                it.copy(
+                    maxDepthMeters = nextMax,
+                    minDepthMeters = it.minDepthMeters.coerceAtMost((nextMax - 0.10f).coerceAtLeast(0.05f))
+                )
+            }
+        }
+
+        addSlider(
+            label = "Min Integration Depth",
+            maxProgress = 95,
+            initialProgress = ((cfg.minDepthMeters - 0.05f) * 100f).roundToInt().coerceIn(0, 95),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.minIntegrationDepth,
+            formatValue = { p -> String.format(Locale.US, "%.2f m", 0.05f + p * 0.01f) }
+        ) { p ->
+            val nextMin = 0.05f + p * 0.01f
+            repository.update {
+                it.copy(minDepthMeters = nextMin.coerceAtMost((it.maxDepthMeters - 0.10f).coerceAtLeast(0.05f)))
+            }
+        }
+
+        addSlider(
+            label = "Reintegration Cache Cap",
+            maxProgress = 57,
+            initialProgress = ((cfg.maxCachedKeyframesForReintegration - 30) / 10).coerceIn(0, 57),
+            valueColor = "#E0E7FF",
+            hint = ParameterHints.maxCachedKeyframesForReintegration,
+            formatValue = { p -> "${30 + p * 10} KFs" }
+        ) { p ->
+            repository.update { it.copy(maxCachedKeyframesForReintegration = 30 + p * 10) }
         }
 
         addDropdown(
@@ -305,6 +336,41 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.showDepthPip
         ) { checked ->
             repository.update { it.copy(showDepthPip = checked) }
+        }
+
+        addDivider()
+
+        addSlider(
+            label = "Preview Mesh Max Triangles",
+            maxProgress = 29,
+            initialProgress = ((cfg.previewMeshMaxTriangles - 5000) / 5000).coerceIn(0, 29),
+            valueColor = "#E0E7FF",
+            hint = ParameterHints.previewMeshMaxTriangles,
+            formatValue = { p -> String.format(Locale.US, "%,d tris", 5000 + p * 5000) }
+        ) { p ->
+            repository.update { it.copy(previewMeshMaxTriangles = 5000 + p * 5000) }
+        }
+
+        addSlider(
+            label = "Preview Refresh Interval",
+            maxProgress = 19,
+            initialProgress = (cfg.previewMeshKeyframeInterval - 1).coerceIn(0, 19),
+            valueColor = "#E0E7FF",
+            hint = ParameterHints.previewMeshKeyframeInterval,
+            formatValue = { p -> "${1 + p} KFs" }
+        ) { p ->
+            repository.update { it.copy(previewMeshKeyframeInterval = 1 + p) }
+        }
+
+        addSlider(
+            label = "Preview Refresh Cooldown",
+            maxProgress = 39,
+            initialProgress = ((cfg.previewMeshMinIntervalMs - 250) / 250).coerceIn(0, 39),
+            valueColor = "#E0E7FF",
+            hint = ParameterHints.previewMeshMinIntervalMs,
+            formatValue = { p -> "${250 + p * 250} ms" }
+        ) { p ->
+            repository.update { it.copy(previewMeshMinIntervalMs = 250 + p * 250) }
         }
     }
 
@@ -412,6 +478,96 @@ class SettingsFragment : Fragment() {
             formatValue = { p -> "${5 + p}" }
         ) { p ->
             repository.update { it.copy(baSettings = it.baSettings.copy(globalIterations = 5 + p)) }
+        }
+
+        addDivider()
+
+        addSlider(
+            label = "Surface Depth Gate (Min)",
+            maxProgress = 45,
+            initialProgress = ((ba.surfaceDepthGateMinM - 0.05f) * 100f).roundToInt().coerceIn(0, 45),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.baSurfaceDepthGateMinM,
+            formatValue = { p -> String.format(Locale.US, "%.2f m", 0.05f + p * 0.01f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceDepthGateMinM = 0.05f + p * 0.01f)) }
+        }
+
+        addSlider(
+            label = "Surface Depth Gate (Rel)",
+            maxProgress = 23,
+            initialProgress = ((ba.surfaceDepthGateRel - 0.02f) * 100f).roundToInt().coerceIn(0, 23),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.baSurfaceDepthGateRel,
+            formatValue = { p -> "${2 + p}%" }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceDepthGateRel = (2 + p) / 100f)) }
+        }
+
+        addSlider(
+            label = "Surface Weight Ref Depth",
+            maxProgress = 45,
+            initialProgress = ((ba.surfaceDepthWeightRefM - 0.25f) * 20f).roundToInt().coerceIn(0, 45),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.baSurfaceDepthWeightRefM,
+            formatValue = { p -> String.format(Locale.US, "%.2f m", 0.25f + p * 0.05f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceDepthWeightRefM = 0.25f + p * 0.05f)) }
+        }
+
+        addSlider(
+            label = "Loop Surface Max Angle",
+            maxProgress = 75,
+            initialProgress = (ba.loopSurfaceMaxAngleDeg - 15f).roundToInt().coerceIn(0, 75),
+            valueColor = "#FBBF24",
+            hint = ParameterHints.baLoopSurfaceMaxAngleDeg,
+            formatValue = { p -> "${15 + p}°" }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(loopSurfaceMaxAngleDeg = (15 + p).toFloat())) }
+        }
+
+        addSlider(
+            label = "Loop Surface Min Covisibility",
+            maxProgress = 35,
+            initialProgress = ((ba.loopSurfaceMinCovisibility - 0.10f) * 50f).roundToInt().coerceIn(0, 35),
+            valueColor = "#FBBF24",
+            hint = ParameterHints.baLoopSurfaceMinCovisibility,
+            formatValue = { p -> String.format(Locale.US, "%.2f", 0.10f + p * 0.02f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(loopSurfaceMinCovisibility = 0.10f + p * 0.02f)) }
+        }
+
+        addSlider(
+            label = "Loop Surface Min Anchors",
+            maxProgress = 46,
+            initialProgress = (ba.loopSurfaceMinAnchors - 4).coerceIn(0, 46),
+            valueColor = "#FBBF24",
+            hint = ParameterHints.baLoopSurfaceMinAnchors,
+            formatValue = { p -> "${4 + p}" }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(loopSurfaceMinAnchors = 4 + p)) }
+        }
+
+        addSlider(
+            label = "Min Affine Scale",
+            maxProgress = 35,
+            initialProgress = ((ba.minAffineScale - 0.10f) * 50f).roundToInt().coerceIn(0, 35),
+            valueColor = "#34D399",
+            hint = ParameterHints.baMinAffineScale,
+            formatValue = { p -> String.format(Locale.US, "%.2f", 0.10f + p * 0.02f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(minAffineScale = 0.10f + p * 0.02f)) }
+        }
+
+        addSlider(
+            label = "Min Inverse Depth",
+            maxProgress = 45,
+            initialProgress = ((ba.minInvDepthM - 0.05f) * 100f).roundToInt().coerceIn(0, 45),
+            valueColor = "#34D399",
+            hint = ParameterHints.baMinInvDepthM,
+            formatValue = { p -> String.format(Locale.US, "%.2f m⁻¹", 0.05f + p * 0.01f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(minInvDepthM = 0.05f + p * 0.01f)) }
         }
     }
 
@@ -556,13 +712,38 @@ class SettingsFragment : Fragment() {
         ) { p ->
             repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(edgeWeight = 0.5f + p / 10f)) }
         }
+
+        addSlider(
+            label = "ICP Min Valid Depth",
+            maxProgress = 48,
+            initialProgress = ((icp.minIcpDepthM - 0.02f) * 100f).roundToInt().coerceIn(0, 48),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.seqIcpMinDepthM,
+            formatValue = { p -> String.format(Locale.US, "%.2f m", 0.02f + p * 0.01f) }
+        ) { p ->
+            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minIcpDepthM = 0.02f + p * 0.01f)) }
+        }
     }
 
     // -------------------------------------------------------------------------
-    // Category 5: Multi-View Refinement — 12 params
+    // Category 5: Multi-View Refinement — 13 params
     // -------------------------------------------------------------------------
 
-    private fun renderMultiView(mv: ExportMultiViewRefinementSettings) {
+    private fun renderMultiView(cfg: ScanConfig) {
+        val mv = cfg.exportMultiViewRefinement
+        addSlider(
+            label = "Spatial Reference Bank Size",
+            maxProgress = 30,
+            initialProgress = ((cfg.maxSpatialRefBankSize - 4) / 2).coerceIn(0, 30),
+            valueColor = "#E0E7FF",
+            hint = ParameterHints.mvMaxSpatialRefBankSize,
+            formatValue = { p -> "${4 + p * 2} KFs" }
+        ) { p ->
+            repository.update { it.copy(maxSpatialRefBankSize = 4 + p * 2) }
+        }
+
+        addDivider()
+
         addSwitch(
             label = "Enable Multi-View Refinement",
             checked = mv.enabled,
@@ -855,6 +1036,8 @@ class SettingsFragment : Fragment() {
                             depthModel = defaults.depthModel,
                             qualityPreset = defaults.qualityPreset,
                             maxDepthMeters = defaults.maxDepthMeters,
+                            minDepthMeters = defaults.minDepthMeters,
+                            maxCachedKeyframesForReintegration = defaults.maxCachedKeyframesForReintegration,
                             depthRefinementMode = defaults.depthRefinementMode
                         )
                     }
@@ -875,7 +1058,10 @@ class SettingsFragment : Fragment() {
                 repository.update {
                     it.copy(
                         showMeshPreview = defaults.showMeshPreview,
-                        showDepthPip = defaults.showDepthPip
+                        showDepthPip = defaults.showDepthPip,
+                        previewMeshMaxTriangles = defaults.previewMeshMaxTriangles,
+                        previewMeshKeyframeInterval = defaults.previewMeshKeyframeInterval,
+                        previewMeshMinIntervalMs = defaults.previewMeshMinIntervalMs
                     )
                 }
                 renderCategory(selectedCategory)
@@ -889,7 +1075,12 @@ class SettingsFragment : Fragment() {
                 renderCategory(selectedCategory)
             }
             SettingsCategory.MULTI_VIEW -> {
-                repository.update { it.copy(exportMultiViewRefinement = ExportMultiViewRefinementSettings()) }
+                repository.update {
+                    it.copy(
+                        maxSpatialRefBankSize = defaults.maxSpatialRefBankSize,
+                        exportMultiViewRefinement = ExportMultiViewRefinementSettings()
+                    )
+                }
                 renderCategory(selectedCategory)
             }
             SettingsCategory.MESH_EXPORT -> {

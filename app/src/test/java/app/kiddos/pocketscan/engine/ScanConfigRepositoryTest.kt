@@ -57,6 +57,12 @@ class ScanConfigRepositoryTest {
             qualityPreset = VoxelQualityPreset.HIGH_DETAIL,
             depthModel = DepthModelType.MOGE_2_VITS,
             maxDepthMeters = 2.4f,
+            minDepthMeters = 0.22f,
+            maxCachedKeyframesForReintegration = 180,
+            previewMeshMaxTriangles = 35000,
+            previewMeshKeyframeInterval = 5,
+            previewMeshMinIntervalMs = 3000,
+            maxSpatialRefBankSize = 36,
             showDepthPip = false,
             showMeshPreview = false,
             depthRefinementMode = DepthRefinementMode.JOINT_BILATERAL,
@@ -72,7 +78,15 @@ class ScanConfigRepositoryTest {
                 vioPriorScale = 3.2f,
                 slidingWindowInterval = 12,
                 slidingWindowSize = 14,
-                globalIterations = 24
+                globalIterations = 24,
+                surfaceDepthGateMinM = 0.22f,
+                surfaceDepthGateRel = 0.14f,
+                surfaceDepthWeightRefM = 1.25f,
+                loopSurfaceMaxAngleDeg = 60.0f,
+                loopSurfaceMinCovisibility = 0.44f,
+                loopSurfaceMinAnchors = 18,
+                minAffineScale = 0.30f,
+                minInvDepthM = 0.25f
             ),
             sequentialIcpSettings = SequentialIcpSettings(
                 enabled = false,
@@ -89,7 +103,8 @@ class ScanConfigRepositoryTest {
                 minWellConstrainedDofs = 5,
                 maxDeltaTranslationM = 0.035f,
                 maxDeltaRotationDeg = 6.5f,
-                edgeWeight = 2.3f
+                edgeWeight = 2.3f,
+                minIcpDepthM = 0.14f
             ),
             exportMultiViewRefinement = ExportMultiViewRefinementSettings(
                 enabled = false,

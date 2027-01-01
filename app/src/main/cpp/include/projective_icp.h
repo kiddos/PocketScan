@@ -85,6 +85,10 @@ struct IcpConfig {
     bool enable_relative_depth_scale = true;
     double prior_scale_reg = 0.01;
     double max_relative_scale_deviation = 0.15;
+
+    // Depth validity bounds for ICP correspondences
+    float min_icp_depth_m = 0.08f;
+    float max_icp_depth_m = 4.50f;
 };
 
 struct SequentialIcpConfig {
@@ -120,6 +124,7 @@ struct SequentialIcpConfig {
     float loop_sift_max_delta_translation_m = 0.15f;
     float loop_sift_max_delta_rotation_deg = 12.0f;
     float edge_weight = 1.5f;
+    float min_icp_depth_m = 0.08f;
 };
 
 struct IcpRefinementResult {
@@ -167,7 +172,9 @@ struct IcpPairTermDiagnostics {
 OrganizedSurfaceCloud BuildOrganizedSurfaceCloud(
     const MetricKeyframe& keyframe,
     int max_dim = 80,
-    const std::vector<SiftKeypoint>* precomputed_2d_sift = nullptr);
+    const std::vector<SiftKeypoint>* precomputed_2d_sift = nullptr,
+    float min_icp_depth_m = 0.08f,
+    float max_valid_depth_m = 4.50f);
 
 /**
  * VIO-regularized 6-DoF / 7-DoF SE(3) projective ICP (Plane-to-Plane GICP or

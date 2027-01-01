@@ -128,7 +128,8 @@ std::vector<Correspondence> MetricDepthAligner::BuildCorrespondences(
     int raw_depth_w,
     int raw_depth_h,
     float max_valid_depth_m,
-    int raw_depth_grid_stride) {
+    int raw_depth_grid_stride,
+    float min_valid_depth_m) {
     std::vector<Correspondence> corrs;
     if (pred_disparity == nullptr || width <= 2 || height <= 2) {
         return corrs;
@@ -146,7 +147,7 @@ std::vector<Correspondence> MetricDepthAligner::BuildCorrespondences(
     int rej_conf = 0, rej_depth = 0, rej_bounds = 0;
     for (const auto& pt_w : world_points) {
         const float confidence = pt_w.w();
-        if (confidence < kMinPointConfidence ||
+        if (confidence < kDefaultMinPointConfidence ||
             !std::isfinite(pt_w.x()) ||
             !std::isfinite(pt_w.y()) ||
             !std::isfinite(pt_w.z())) {
@@ -156,7 +157,7 @@ std::vector<Correspondence> MetricDepthAligner::BuildCorrespondences(
 
         const Eigen::Vector3f p_c = R_cw * pt_w.head<3>() + t_cw;
         const float z_c = p_c.z();
-        if (z_c < kMinValidDepthM || z_c > max_valid_depth_m) {
+        if (z_c < min_valid_depth_m || z_c > max_valid_depth_m) {
             ++rej_depth;
             continue;
         }
@@ -218,13 +219,13 @@ std::vector<Correspondence> MetricDepthAligner::BuildCorrespondences(
                 const size_t raw_idx =
                     static_cast<size_t>(r) * static_cast<size_t>(raw_depth_w) + static_cast<size_t>(c);
                 const uint8_t conf = raw_depth_conf[raw_idx];
-                if (conf < kMinRawDepthConfidence) {
+                if (conf < kDefaultMinRawDepthConfidence) {
                     continue;
                 }
 
                 const uint16_t depth_mm = raw_depth_mm[raw_idx];
                 const float z_raw = static_cast<float>(depth_mm) * 1e-3f;
-                if (z_raw < kMinValidDepthM || z_raw > max_valid_depth_m) {
+                if (z_raw < min_valid_depth_m || z_raw > max_valid_depth_m) {
                     continue;
                 }
 
@@ -1149,8 +1150,8 @@ void MetricDepthAligner::ApplyJointBilateralFilter(
     float* out_depth) {
     ApplyJointBilateralFilter(
         in_depth, guide_rgb, width, height, out_depth,
-        kBilateralRadius, kBilateralSigmaSpatialPx,
-        kBilateralSigmaColor, kBilateralSigmaDepthM);
+        kDefaultBilateralRadius, kDefaultBilateralSigmaSpatialPx,
+        kDefaultBilateralSigmaColor, kDefaultBilateralSigmaDepthM);
 }
 
 void MetricDepthAligner::ApplyJointBilateralFilter(
@@ -1500,7 +1501,8 @@ ScaleShiftResult MetricDepthAligner::AlignDisparityToMetricDepth(
         raw_depth_w,
         raw_depth_h,
         max_valid_depth_m_,
-        config_.raw_depth_grid_stride);
+        config_.raw_depth_grid_stride,
+        config_.min_valid_depth_m);
     const size_t arcore_corr_count = corrs.size();
 
     if (corrs.size() < config_.min_correspondences &&
@@ -1517,7 +1519,9 @@ ScaleShiftResult MetricDepthAligner::AlignDisparityToMetricDepth(
             nullptr,
             0,
             0,
-            max_valid_depth_m_);
+            max_valid_depth_m_,
+            config_.raw_depth_grid_stride,
+            config_.min_valid_depth_m);
         corrs.insert(
             corrs.end(),
             std::make_move_iterator(fb_corrs.begin()),
@@ -1739,7 +1743,7 @@ ScaleShiftResult MetricDepthAligner::AlignKeyframePacket(
         raw_conf_ptr,
         packet.raw_depth_w,
         packet.raw_depth_h,
-        kMaxValidDepthM,
+        kDefaultMaxValidDepthM,
         fallback_world_pts);
     float err = res.fit_med_rel_err;
     if (res.has_nonlinear_warp && res.num_correspondences > 20) {

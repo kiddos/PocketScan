@@ -240,7 +240,15 @@ data class BaSettings(
     val vioPriorScale: Float = 1.0f,
     val slidingWindowInterval: Int = 5,
     val slidingWindowSize: Int = 8,
-    val globalIterations: Int = 15
+    val globalIterations: Int = 15,
+    val surfaceDepthGateMinM: Float = 0.15f,
+    val surfaceDepthGateRel: Float = 0.08f,
+    val surfaceDepthWeightRefM: Float = 0.85f,
+    val loopSurfaceMaxAngleDeg: Float = 45.0f,
+    val loopSurfaceMinCovisibility: Float = 0.38f,
+    val loopSurfaceMinAnchors: Int = 12,
+    val minAffineScale: Float = 0.4f,
+    val minInvDepthM: Float = 0.18f
 )
 
 /**
@@ -280,7 +288,8 @@ data class SequentialIcpSettings(
     val minWellConstrainedDofs: Int = 3,
     val maxDeltaTranslationM: Float = 0.020f,
     val maxDeltaRotationDeg: Float = 2.5f,
-    val edgeWeight: Float = 1.5f
+    val edgeWeight: Float = 1.5f,
+    val minIcpDepthM: Float = 0.08f
 )
 
 /**
@@ -292,6 +301,12 @@ data class ScanConfig(
     val qualityPreset: VoxelQualityPreset = VoxelQualityPreset.BALANCED,
     val depthModel: DepthModelType = DepthModelType.DEPTH_ANYTHING_V2_SMALL,
     val maxDepthMeters: Float = 4.50f,
+    val minDepthMeters: Float = 0.10f,
+    val maxCachedKeyframesForReintegration: Int = 240,
+    val previewMeshMaxTriangles: Int = 50000,
+    val previewMeshKeyframeInterval: Int = 3,
+    val previewMeshMinIntervalMs: Int = 2000,
+    val maxSpatialRefBankSize: Int = 24,
     val roiBox: RoiBoundingBox = RoiBoundingBox(),
     val showDepthPip: Boolean = true,
     val showMeshPreview: Boolean = true,

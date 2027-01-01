@@ -23,8 +23,6 @@ namespace pocketscan {
 namespace {
 
 constexpr double kPiD = 3.14159265358979323846;
-constexpr float kMinIcpDepthM = 0.08f;
-constexpr float kMaxValidDepthM = 4.50f;
 constexpr float kCloudBinTolMinM = 0.04f;
 constexpr float kCloudBinTolRel = 0.025f;
 constexpr float kCloudNormalStepTolMinM = 0.05f;
@@ -35,7 +33,9 @@ constexpr float kCloudNormalStepTolRel = 0.035f;
 OrganizedSurfaceCloud BuildOrganizedSurfaceCloud(
     const MetricKeyframe& keyframe,
     int max_dim,
-    const std::vector<SiftKeypoint>* precomputed_2d_sift) {
+    const std::vector<SiftKeypoint>* precomputed_2d_sift,
+    float min_icp_depth_m,
+    float max_valid_depth_m) {
     OrganizedSurfaceCloud cloud;
     const int w = keyframe.depth_intrinsics.width;
     const int h = keyframe.depth_intrinsics.height;
@@ -69,12 +69,12 @@ OrganizedSurfaceCloud BuildOrganizedSurfaceCloud(
             const int u_center = (u_start + u_end) / 2;
 
             float z_ref = keyframe.metric_depth_m[static_cast<size_t>(v_center * w + u_center)];
-            if (z_ref < kMinIcpDepthM || z_ref > kMaxValidDepthM || !std::isfinite(z_ref)) {
+            if (z_ref < min_icp_depth_m || z_ref > max_valid_depth_m || !std::isfinite(z_ref)) {
                 z_ref = 0.0f;
                 for (int y = v_start; y < v_end && z_ref == 0.0f; ++y) {
                     for (int x = u_start; x < u_end; ++x) {
                         const float candidate = keyframe.metric_depth_m[static_cast<size_t>(y * w + x)];
-                        if (candidate >= kMinIcpDepthM && candidate <= kMaxValidDepthM && std::isfinite(candidate)) {
+                        if (candidate >= min_icp_depth_m && candidate <= max_valid_depth_m && std::isfinite(candidate)) {
                             z_ref = candidate;
                             break;
                         }
@@ -93,7 +93,7 @@ OrganizedSurfaceCloud BuildOrganizedSurfaceCloud(
             for (int y = v_start; y < v_end; ++y) {
                 for (int x = u_start; x < u_end; ++x) {
                     const float z = keyframe.metric_depth_m[static_cast<size_t>(y * w + x)];
-                    if (z >= kMinIcpDepthM && z <= kMaxValidDepthM && std::isfinite(z) && std::abs(z - z_ref) <= bin_tol) {
+                    if (z >= min_icp_depth_m && z <= max_valid_depth_m && std::isfinite(z) && std::abs(z - z_ref) <= bin_tol) {
                         z_sum += static_cast<double>(z);
                         u_sum += static_cast<double>(x);
                         v_sum += static_cast<double>(y);
@@ -233,8 +233,8 @@ void AccumulatePointToPlaneSystem(
 
             const Eigen::Vector3d p_rot = R_ij * (source_scale * pj_f.cast<double>());
             const Eigen::Vector3d p = p_rot + t_ij;
-            if (p.z() < static_cast<double>(kMinIcpDepthM) ||
-                p.z() > static_cast<double>(kMaxValidDepthM)) {
+            if (p.z() < static_cast<double>(config.min_icp_depth_m) ||
+                p.z() > static_cast<double>(config.max_icp_depth_m)) {
                 continue;
             }
             const Eigen::Vector3d n = R_ij * nj_f.cast<double>();
@@ -333,8 +333,8 @@ void AccumulatePlaneToPlaneGicpSystem(
 
             const Eigen::Vector3d p_rot = R_ij * (source_scale * pj_f.cast<double>());
             const Eigen::Vector3d p = p_rot + t_ij;
-            if (p.z() < static_cast<double>(kMinIcpDepthM) ||
-                p.z() > static_cast<double>(kMaxValidDepthM)) {
+            if (p.z() < static_cast<double>(config.min_icp_depth_m) ||
+                p.z() > static_cast<double>(config.max_icp_depth_m)) {
                 continue;
             }
             const Eigen::Vector3d n = (R_ij * nj_f.cast<double>()).normalized();
@@ -435,8 +435,8 @@ SiftRansacResult EstimateSiftRansacPose(
     const double cy_j = static_cast<double>(source_j.sift_intrinsics.cy);
     const double thresh = config.sift_ransac_inlier_px;
     const double thresh_sq = thresh * thresh;
-    const double min_z = static_cast<double>(kMinIcpDepthM);
-    const double max_z = static_cast<double>(kMaxValidDepthM);
+    const double min_z = static_cast<double>(config.min_icp_depth_m);
+    const double max_z = static_cast<double>(config.max_icp_depth_m);
 
     const double img_w = (target_i.sift_intrinsics.width > 0)
         ? static_cast<double>(target_i.sift_intrinsics.width) : 640.0;
@@ -463,7 +463,7 @@ SiftRansacResult EstimateSiftRansacPose(
             double err_ji = 0.0;
             double err_ij = 0.0;
 
-            if (kp_j.point_c.z() > kMinIcpDepthM) {
+            if (kp_j.point_c.z() > config.min_icp_depth_m) {
                 const Eigen::Vector3d p = R * kp_j.point_c.cast<double>() + t;
                 if (p.z() >= min_z && p.z() <= max_z) {
                     const double u_pred = fx_i * p.x() / p.z() + cx_i;
@@ -472,7 +472,7 @@ SiftRansacResult EstimateSiftRansacPose(
                     has_ji = true;
                 }
             }
-            if (kp_i.point_c.z() > kMinIcpDepthM) {
+            if (kp_i.point_c.z() > config.min_icp_depth_m) {
                 const Eigen::Vector3d q = Rt * (kp_i.point_c.cast<double>() - t);
                 if (q.z() >= min_z && q.z() <= max_z) {
                     const double u_pred = fx_j * q.x() / q.z() + cx_j;
@@ -543,8 +543,8 @@ SiftRansacResult EstimateSiftRansacPose(
     for (size_t k = 0; k < matches.size(); ++k) {
         const SiftKeypoint& kp_i = target_i.sift_keypoints[matches[k].first];
         const SiftKeypoint& kp_j = source_j.sift_keypoints[matches[k].second];
-        if (kp_i.point_c.z() > kMinIcpDepthM &&
-            kp_j.point_c.z() > kMinIcpDepthM) {
+        if (kp_i.point_c.z() > config.min_icp_depth_m &&
+            kp_j.point_c.z() > config.min_icp_depth_m) {
             valid_3d.push_back(k);
             match_to_pool_flag[k] = 1;
             if (std::min(kp_i.depth_weight, kp_j.depth_weight) >= 0.4f) {
@@ -727,15 +727,15 @@ void AccumulateSiftReprojectionSystem(
     const double cx_j = has_j_intr ? static_cast<double>(source_j.sift_intrinsics.cx) : 0.0;
     const double cy_j = has_j_intr ? static_cast<double>(source_j.sift_intrinsics.cy) : 0.0;
 
-    const double min_z = static_cast<double>(kMinIcpDepthM);
-    const double max_z = static_cast<double>(kMaxValidDepthM);
+    const double min_z = static_cast<double>(config.min_icp_depth_m);
+    const double max_z = static_cast<double>(config.max_icp_depth_m);
 
     for (const auto& [idx_i, idx_j] : matches) {
         const SiftKeypoint& kp_i = target_i.sift_keypoints[idx_i];
         const SiftKeypoint& kp_j = source_j.sift_keypoints[idx_j];
 
-        const bool try_fwd = (kp_j.point_c.z() > kMinIcpDepthM && kp_j.depth_weight > 0.0f);
-        const bool try_rev = (has_j_intr && kp_i.point_c.z() > kMinIcpDepthM && kp_i.depth_weight > 0.0f);
+        const bool try_fwd = (kp_j.point_c.z() > config.min_icp_depth_m && kp_j.depth_weight > 0.0f);
+        const bool try_rev = (has_j_intr && kp_i.point_c.z() > config.min_icp_depth_m && kp_i.depth_weight > 0.0f);
         const double dir_scale = (try_fwd && try_rev) ? 0.5 : 1.0;
         bool matched_any = false;
         double err_px_acc = 0.0;
@@ -1516,7 +1516,7 @@ IcpPairTermDiagnostics EvaluateIcpTermsAtPose(
                 const Eigen::Vector3f& nj_f = source_j.normals_c[s_idx];
                 if (pj_f.z() <= 0.0f || nj_f.squaredNorm() < 0.5f) continue;
                 const Eigen::Vector3d p = R_ij * pj_f.cast<double>() + t_ij;
-                if (p.z() < kMinIcpDepthM || p.z() > kMaxValidDepthM) continue;
+                if (p.z() < config.min_icp_depth_m || p.z() > config.max_icp_depth_m) continue;
                 const int iu = static_cast<int>(std::floor(p.x() * fx / p.z() + cx));
                 const int iv = static_cast<int>(std::floor(p.y() * fy / p.z() + cy));
                 if (iu < 0 || iu >= tw || iv < 0 || iv >= th) continue;

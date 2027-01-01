@@ -126,34 +126,34 @@ struct MetricDepthAlignerConfig {
  */
 class MetricDepthAligner {
 public:
-    static constexpr float kMinPointConfidence = 0.2f;
-    static constexpr uint8_t kMinRawDepthConfidence = 140;
-    static constexpr float kPrevKeyframeCorrWeight = 0.35f;
-    static constexpr int kRawDepthGridStride = 16;
-    static constexpr float kMinValidDepthM = 0.10f;
-    static constexpr float kMaxValidDepthM = 2.50f;
-    static constexpr float kMaxRecoveredDepthM = 3.00f;
-    static constexpr float kMinRecoveredInvDepthM = 1.0f / kMaxRecoveredDepthM;
+    static constexpr float kDefaultMinPointConfidence = 0.2f;
+    static constexpr uint8_t kDefaultMinRawDepthConfidence = 140;
+    static constexpr float kDefaultPrevKeyframeCorrWeight = 0.35f;
+    static constexpr int kDefaultRawDepthGridStride = 8;
+    static constexpr float kDefaultMinValidDepthM = 0.10f;
+    static constexpr float kDefaultMaxValidDepthM = 2.50f;
+    static constexpr float kDefaultMaxRecoveredDepthM = 3.00f;
+    static constexpr float kDefaultMinRecoveredInvDepthM = 1.0f / kDefaultMaxRecoveredDepthM;
 
-    static constexpr size_t kMinCorrespondences = 12;
-    static constexpr int kMaxConsecutivePriorFallbacks = 2;
-    static constexpr int kIrlsIterations = 5;
-    static constexpr float kHuberDeltaInvM = 0.15f;
-    static constexpr float kTemporalRegLambda = 0.5f;
-    static constexpr float kMinPhysicalScale = 1e-5f;
-    static constexpr float kMaxScaleJumpRatio = 2.5f;
-    static constexpr size_t kScaleHistoryWindow = 15;
-    static constexpr float kMinInlierWeightFraction = 0.40f;
-    static constexpr size_t kMinTiltCorrespondences = 24;
-    static constexpr float kMinTiltSpatialVariance = 0.015f;
-    static constexpr float kTiltRidgeLambda = 0.005f;
-    static constexpr float kMaxTiltInvDepthFraction = 0.30f;
+    static constexpr size_t kDefaultMinCorrespondences = 12;
+    static constexpr int kDefaultMaxConsecutivePriorFallbacks = 2;
+    static constexpr int kDefaultIrlsIterations = 5;
+    static constexpr float kDefaultHuberDeltaInvM = 0.15f;
+    static constexpr float kDefaultTemporalRegLambda = 0.5f;
+    static constexpr float kDefaultMinPhysicalScale = 1e-5f;
+    static constexpr float kDefaultMaxScaleJumpRatio = 2.5f;
+    static constexpr size_t kDefaultScaleHistoryWindow = 15;
+    static constexpr float kDefaultMinInlierWeightFraction = 0.40f;
+    static constexpr size_t kDefaultMinTiltCorrespondences = 24;
+    static constexpr float kDefaultMinTiltSpatialVariance = 0.015f;
+    static constexpr float kDefaultTiltRidgeLambda = 0.005f;
+    static constexpr float kDefaultMaxTiltInvDepthFraction = 0.30f;
 
-    static constexpr float kMaxSilhouetteGradientMetersPerPx = 0.04f;
-    static constexpr int kBilateralRadius = 2;  // 5x5 window
-    static constexpr float kBilateralSigmaSpatialPx = 2.0f;
-    static constexpr float kBilateralSigmaColor = 0.10f;
-    static constexpr float kBilateralSigmaDepthM = 0.03f;
+    static constexpr float kDefaultMaxSilhouetteGradientMetersPerPx = 0.04f;
+    static constexpr int kDefaultBilateralRadius = 2;  // 5x5 window
+    static constexpr float kDefaultBilateralSigmaSpatialPx = 2.0f;
+    static constexpr float kDefaultBilateralSigmaColor = 0.10f;
+    static constexpr float kDefaultBilateralSigmaDepthM = 0.03f;
 
     MetricDepthAligner() = default;
 
@@ -198,8 +198,9 @@ public:
         const uint8_t* raw_depth_conf = nullptr,
         int raw_depth_w = 0,
         int raw_depth_h = 0,
-        float max_valid_depth_m = kMaxValidDepthM,
-        int raw_depth_grid_stride = kRawDepthGridStride);
+        float max_valid_depth_m = kDefaultMaxValidDepthM,
+        int raw_depth_grid_stride = kDefaultRawDepthGridStride,
+        float min_valid_depth_m = kDefaultMinValidDepthM);
 
     /**
      * Solves for optimal scale (s) and shift (t) from a correspondence set using
@@ -219,7 +220,7 @@ public:
         float scale,
         float shift,
         float* out_metric_depth,
-        float max_recovered_depth_m = kMaxRecoveredDepthM,
+        float max_recovered_depth_m = kDefaultMaxRecoveredDepthM,
         float tilt_u = 0.0f,
         float tilt_v = 0.0f,
         const ScaleShiftResult* warp = nullptr);
@@ -233,7 +234,7 @@ public:
         float* depth_map,
         int width,
         int height,
-        float max_grad_m_per_px = kMaxSilhouetteGradientMetersPerPx);
+        float max_grad_m_per_px = kDefaultMaxSilhouetteGradientMetersPerPx);
 
     /**
      * Applies a 5x5 Joint Bilateral Filter over valid interior depths (Z > 0)
@@ -294,14 +295,14 @@ public:
         float shift,
         float* out_metric_depth,
         const uint8_t* guide_rgb = nullptr,
-        float max_recovered_depth_m = kMaxRecoveredDepthM,
+        float max_recovered_depth_m = kDefaultMaxRecoveredDepthM,
         float tilt_u = 0.0f,
         float tilt_v = 0.0f,
-        float max_silhouette_grad_m_per_px = kMaxSilhouetteGradientMetersPerPx,
-        int bilateral_radius = kBilateralRadius,
-        float bilateral_sigma_spatial_px = kBilateralSigmaSpatialPx,
-        float bilateral_sigma_color = kBilateralSigmaColor,
-        float bilateral_sigma_depth_m = kBilateralSigmaDepthM,
+        float max_silhouette_grad_m_per_px = kDefaultMaxSilhouetteGradientMetersPerPx,
+        int bilateral_radius = kDefaultBilateralRadius,
+        float bilateral_sigma_spatial_px = kDefaultBilateralSigmaSpatialPx,
+        float bilateral_sigma_color = kDefaultBilateralSigmaColor,
+        float bilateral_sigma_depth_m = kDefaultBilateralSigmaDepthM,
         const ScaleShiftResult* warp = nullptr);
 
     /**
@@ -324,7 +325,7 @@ public:
         const uint8_t* raw_depth_conf = nullptr,
         int raw_depth_w = 0,
         int raw_depth_h = 0,
-        float max_valid_depth_m = kMaxValidDepthM,
+        float max_valid_depth_m = kDefaultMaxValidDepthM,
         const std::vector<Eigen::Vector4f>* fallback_world_points = nullptr);
 
     /**
@@ -362,12 +363,12 @@ private:
         bool has_prior,
         float prior_s,
         float prior_t,
-        float huber_delta_inv_m = kHuberDeltaInvM,
-        float min_physical_scale = kMinPhysicalScale);
+        float huber_delta_inv_m = kDefaultHuberDeltaInvM,
+        float min_physical_scale = kDefaultMinPhysicalScale);
 
     MetricDepthAlignerConfig config_{};
-    float max_valid_depth_m_ = kMaxValidDepthM;
-    float max_recovered_depth_m_ = kMaxRecoveredDepthM;
+    float max_valid_depth_m_ = kDefaultMaxValidDepthM;
+    float max_recovered_depth_m_ = kDefaultMaxRecoveredDepthM;
 
     bool has_prior_ = false;
     float prev_s_ = 1.0f;

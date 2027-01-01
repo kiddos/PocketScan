@@ -48,7 +48,7 @@ public:
         int height,
         const Intrinsics& scaled_K,
         const Eigen::Matrix4f& T_wc_curr,
-        float min_depth_m = PoseGraph::kMinValidDepthM,
+        float min_depth_m = PoseGraph::kDefaultMinValidDepthM,
         float max_depth_m = 2.50f,
         size_t target_triangulated_count = 48) const;
 

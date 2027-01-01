@@ -50,8 +50,8 @@ TEST(MetricDepthAlignerTest, BuildCorrespondencesFiltersRangeConfidenceAndAppend
         width,
         height);
 
-    // 1 valid sparse point + 4x4 (=16) strided 16x16 raw depth grid samples = 17 correspondences
-    ASSERT_EQ(corrs.size(), 17u);
+    // 1 valid sparse point + 8x8 (=64) strided raw depth grid samples (stride=8) = 65 correspondences
+    ASSERT_EQ(corrs.size(), 65u);
     EXPECT_FLOAT_EQ(corrs[0].d_pred, 2.0f);
     EXPECT_FLOAT_EQ(corrs[0].d_metric, 1.0f / 0.50f);
     EXPECT_FLOAT_EQ(corrs[0].weight, 0.85f);

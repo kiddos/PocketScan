@@ -267,6 +267,14 @@ class ArScanFragment : Fragment() {
 
     private fun applyLiveConfig(config: ScanConfig) {
         engine.setMaxDepthMeters(config.maxDepthMeters)
+        engine.setMinDepthMeters(config.minDepthMeters)
+        engine.setMaxCachedKeyframesForReintegration(config.maxCachedKeyframesForReintegration)
+        engine.setPreviewMeshConfig(
+            config.previewMeshMaxTriangles,
+            config.previewMeshKeyframeInterval,
+            config.previewMeshMinIntervalMs
+        )
+        engine.setMaxSpatialRefBankSize(config.maxSpatialRefBankSize)
         engine.setBaConfig(config.baSettings)
         engine.setSequentialIcpConfig(config.sequentialIcpSettings)
         engine.setExportMultiViewRefinementConfig(config.exportMultiViewRefinement)

@@ -84,12 +84,12 @@ struct SiftNodeSnapshot {
  */
 class PoseGraph {
 public:
-    static constexpr float kMinValidDepthM = 0.10f;
-    static constexpr float kMaxValidDepthM = 4.50f;
-    static constexpr float kMaxRecoveredDepthM = 5.00f;
-    static constexpr double kMinInvDepthM = 0.18;
-    static constexpr float kMinIcpDepthM = 0.08f;
-    static constexpr float kMinAffineScale = 0.4f;
+    static constexpr float kDefaultMinValidDepthM = 0.10f;
+    static constexpr float kDefaultMaxValidDepthM = 4.50f;
+    static constexpr float kDefaultMaxRecoveredDepthM = 5.00f;
+    static constexpr double kDefaultMinInvDepthM = 0.18;
+    static constexpr float kDefaultMinIcpDepthM = 0.08f;
+    static constexpr float kDefaultMinAffineScale = 0.4f;
 
     PoseGraph() = default;
     ~PoseGraph() = default;
@@ -99,15 +99,25 @@ public:
      */
     void Reset();
 
+    void SetDepthRangeM(
+        float min_valid_depth_m,
+        float max_valid_depth_m,
+        float max_recovered_depth_m = 0.0f);
+    float GetMinValidDepthM() const;
+    float GetMaxValidDepthM() const;
+    float GetMaxRecoveredDepthM() const;
+
     /**
      * Computes the covisibility ratio in [0, 1] between two keyframe nodes:
      * fraction of node_a's 3D landmarks that project inside node_b's frustum
-     * with positive depth z_c in [0.10 m, 4.50 m] (combined with frustum ray
-     * convergence if landmarks are sparse).
+     * with positive depth z_c in [min_valid_depth_m, max_valid_depth_m]
+     * (combined with frustum ray convergence if landmarks are sparse).
      */
     static float ComputeCovisibilityRatio(
         const PoseGraphNode& node_a,
-        const PoseGraphNode& node_b);
+        const PoseGraphNode& node_b,
+        float min_valid_depth_m = kDefaultMinValidDepthM,
+        float max_valid_depth_m = kDefaultMaxValidDepthM);
 
     /**
      * Adds a keyframe node to the pose graph and registers the initial unrefined
@@ -215,6 +225,9 @@ private:
     std::vector<PoseGraphEdge> edges_;
     size_t loop_closure_count_ = 0;
     bool has_refined_edges_ = false;
+    float min_valid_depth_m_ = kDefaultMinValidDepthM;
+    float max_valid_depth_m_ = kDefaultMaxValidDepthM;
+    float max_recovered_depth_m_ = kDefaultMaxRecoveredDepthM;
 };
 
 }  // namespace pocketscan

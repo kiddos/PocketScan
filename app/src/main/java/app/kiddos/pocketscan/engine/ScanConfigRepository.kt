@@ -68,6 +68,12 @@ object ScanConfigPrefsCodec {
     private const val KEY_QUALITY_PRESET = "scan.quality_preset"
     private const val KEY_DEPTH_MODEL = "scan.depth_model"
     private const val KEY_MAX_DEPTH_M = "scan.max_depth_m"
+    private const val KEY_MIN_DEPTH_M = "scan.min_depth_m"
+    private const val KEY_MAX_CACHED_KEYFRAMES = "scan.max_cached_keyframes"
+    private const val KEY_PREVIEW_MAX_TRIANGLES = "display.preview_max_triangles"
+    private const val KEY_PREVIEW_KF_INTERVAL = "display.preview_kf_interval"
+    private const val KEY_PREVIEW_MIN_INTERVAL_MS = "display.preview_min_interval_ms"
+    private const val KEY_MAX_SPATIAL_REF_BANK_SIZE = "mv.max_spatial_ref_bank_size"
     private const val KEY_SHOW_DEPTH_PIP = "display.show_depth_pip"
     private const val KEY_SHOW_MESH_PREVIEW = "display.show_mesh_preview"
     private const val KEY_DEPTH_REFINEMENT_MODE = "scan.depth_refinement_mode"
@@ -85,6 +91,14 @@ object ScanConfigPrefsCodec {
     private const val KEY_BA_SLIDING_INTERVAL = "ba.sliding_interval"
     private const val KEY_BA_SLIDING_SIZE = "ba.sliding_size"
     private const val KEY_BA_GLOBAL_ITERS = "ba.global_iters"
+    private const val KEY_BA_SURFACE_DEPTH_GATE_MIN_M = "ba.surface_depth_gate_min_m"
+    private const val KEY_BA_SURFACE_DEPTH_GATE_REL = "ba.surface_depth_gate_rel"
+    private const val KEY_BA_SURFACE_DEPTH_WEIGHT_REF_M = "ba.surface_depth_weight_ref_m"
+    private const val KEY_BA_LOOP_SURFACE_MAX_ANGLE_DEG = "ba.loop_surface_max_angle_deg"
+    private const val KEY_BA_LOOP_SURFACE_MIN_COVIS = "ba.loop_surface_min_covis"
+    private const val KEY_BA_LOOP_SURFACE_MIN_ANCHORS = "ba.loop_surface_min_anchors"
+    private const val KEY_BA_MIN_AFFINE_SCALE = "ba.min_affine_scale"
+    private const val KEY_BA_MIN_INV_DEPTH_M = "ba.min_inv_depth_m"
 
     // SequentialIcpSettings (15 fields)
     private const val KEY_ICP_ENABLED = "icp.enabled"
@@ -102,6 +116,7 @@ object ScanConfigPrefsCodec {
     private const val KEY_ICP_MAX_DELTA_T_M = "icp.max_delta_t_m"
     private const val KEY_ICP_MAX_DELTA_R_DEG = "icp.max_delta_r_deg"
     private const val KEY_ICP_EDGE_WEIGHT = "icp.edge_weight"
+    private const val KEY_ICP_MIN_DEPTH_M = "icp.min_depth_m"
 
     // ExportMultiViewRefinementSettings (12 fields)
     private const val KEY_MV_ENABLED = "mv.enabled"
@@ -152,7 +167,15 @@ object ScanConfigPrefsCodec {
             vioPriorScale = storage.getFloat(KEY_BA_VIO_PRIOR, dBa.vioPriorScale),
             slidingWindowInterval = storage.getInt(KEY_BA_SLIDING_INTERVAL, dBa.slidingWindowInterval),
             slidingWindowSize = storage.getInt(KEY_BA_SLIDING_SIZE, dBa.slidingWindowSize),
-            globalIterations = storage.getInt(KEY_BA_GLOBAL_ITERS, dBa.globalIterations)
+            globalIterations = storage.getInt(KEY_BA_GLOBAL_ITERS, dBa.globalIterations),
+            surfaceDepthGateMinM = storage.getFloat(KEY_BA_SURFACE_DEPTH_GATE_MIN_M, dBa.surfaceDepthGateMinM).coerceIn(0.05f, 0.50f),
+            surfaceDepthGateRel = storage.getFloat(KEY_BA_SURFACE_DEPTH_GATE_REL, dBa.surfaceDepthGateRel).coerceIn(0.02f, 0.25f),
+            surfaceDepthWeightRefM = storage.getFloat(KEY_BA_SURFACE_DEPTH_WEIGHT_REF_M, dBa.surfaceDepthWeightRefM).coerceIn(0.25f, 2.50f),
+            loopSurfaceMaxAngleDeg = storage.getFloat(KEY_BA_LOOP_SURFACE_MAX_ANGLE_DEG, dBa.loopSurfaceMaxAngleDeg).coerceIn(15.0f, 90.0f),
+            loopSurfaceMinCovisibility = storage.getFloat(KEY_BA_LOOP_SURFACE_MIN_COVIS, dBa.loopSurfaceMinCovisibility).coerceIn(0.10f, 0.80f),
+            loopSurfaceMinAnchors = storage.getInt(KEY_BA_LOOP_SURFACE_MIN_ANCHORS, dBa.loopSurfaceMinAnchors).coerceIn(4, 50),
+            minAffineScale = storage.getFloat(KEY_BA_MIN_AFFINE_SCALE, dBa.minAffineScale).coerceIn(0.10f, 0.80f),
+            minInvDepthM = storage.getFloat(KEY_BA_MIN_INV_DEPTH_M, dBa.minInvDepthM).coerceIn(0.05f, 0.50f)
         )
 
         val icp = SequentialIcpSettings(
@@ -170,7 +193,8 @@ object ScanConfigPrefsCodec {
             minWellConstrainedDofs = storage.getInt(KEY_ICP_MIN_DOFS, dIcp.minWellConstrainedDofs),
             maxDeltaTranslationM = storage.getFloat(KEY_ICP_MAX_DELTA_T_M, dIcp.maxDeltaTranslationM),
             maxDeltaRotationDeg = storage.getFloat(KEY_ICP_MAX_DELTA_R_DEG, dIcp.maxDeltaRotationDeg),
-            edgeWeight = storage.getFloat(KEY_ICP_EDGE_WEIGHT, dIcp.edgeWeight)
+            edgeWeight = storage.getFloat(KEY_ICP_EDGE_WEIGHT, dIcp.edgeWeight),
+            minIcpDepthM = storage.getFloat(KEY_ICP_MIN_DEPTH_M, dIcp.minIcpDepthM).coerceIn(0.02f, 0.50f)
         )
 
         val mv = ExportMultiViewRefinementSettings(
@@ -207,6 +231,9 @@ object ScanConfigPrefsCodec {
             cutawaySealPinholes = storage.getBoolean(KEY_EXPORT_CUTAWAY_SEAL_PINHOLES, dExp.cutawaySealPinholes)
         )
 
+        val maxDepthM = storage.getFloat(KEY_MAX_DEPTH_M, d.maxDepthMeters).coerceIn(1.0f, 6.0f)
+        val minDepthM = storage.getFloat(KEY_MIN_DEPTH_M, d.minDepthMeters).coerceIn(0.05f, (maxDepthM - 0.10f).coerceAtLeast(0.05f))
+
         return ScanConfig(
             qualityPreset = VoxelQualityPreset.fromOrdinal(
                 storage.getInt(KEY_QUALITY_PRESET, d.qualityPreset.ordinal)
@@ -214,7 +241,13 @@ object ScanConfigPrefsCodec {
             depthModel = DepthModelType.fromOrdinal(
                 storage.getInt(KEY_DEPTH_MODEL, d.depthModel.ordinal)
             ),
-            maxDepthMeters = storage.getFloat(KEY_MAX_DEPTH_M, d.maxDepthMeters),
+            maxDepthMeters = maxDepthM,
+            minDepthMeters = minDepthM,
+            maxCachedKeyframesForReintegration = storage.getInt(KEY_MAX_CACHED_KEYFRAMES, d.maxCachedKeyframesForReintegration).coerceIn(30, 600),
+            previewMeshMaxTriangles = storage.getInt(KEY_PREVIEW_MAX_TRIANGLES, d.previewMeshMaxTriangles).coerceIn(5000, 150000),
+            previewMeshKeyframeInterval = storage.getInt(KEY_PREVIEW_KF_INTERVAL, d.previewMeshKeyframeInterval).coerceIn(1, 20),
+            previewMeshMinIntervalMs = storage.getInt(KEY_PREVIEW_MIN_INTERVAL_MS, d.previewMeshMinIntervalMs).coerceIn(250, 10000),
+            maxSpatialRefBankSize = storage.getInt(KEY_MAX_SPATIAL_REF_BANK_SIZE, d.maxSpatialRefBankSize).coerceIn(4, 64),
             roiBox = d.roiBox,
             showDepthPip = storage.getBoolean(KEY_SHOW_DEPTH_PIP, d.showDepthPip),
             showMeshPreview = storage.getBoolean(KEY_SHOW_MESH_PREVIEW, d.showMeshPreview),
@@ -241,6 +274,12 @@ object ScanConfigPrefsCodec {
             putInt(KEY_QUALITY_PRESET, config.qualityPreset.ordinal)
             putInt(KEY_DEPTH_MODEL, config.depthModel.ordinal)
             putFloat(KEY_MAX_DEPTH_M, config.maxDepthMeters)
+            putFloat(KEY_MIN_DEPTH_M, config.minDepthMeters)
+            putInt(KEY_MAX_CACHED_KEYFRAMES, config.maxCachedKeyframesForReintegration)
+            putInt(KEY_PREVIEW_MAX_TRIANGLES, config.previewMeshMaxTriangles)
+            putInt(KEY_PREVIEW_KF_INTERVAL, config.previewMeshKeyframeInterval)
+            putInt(KEY_PREVIEW_MIN_INTERVAL_MS, config.previewMeshMinIntervalMs)
+            putInt(KEY_MAX_SPATIAL_REF_BANK_SIZE, config.maxSpatialRefBankSize)
             putBoolean(KEY_SHOW_DEPTH_PIP, config.showDepthPip)
             putBoolean(KEY_SHOW_MESH_PREVIEW, config.showMeshPreview)
             putInt(KEY_DEPTH_REFINEMENT_MODE, config.depthRefinementMode.ordinal)
@@ -257,6 +296,14 @@ object ScanConfigPrefsCodec {
             putInt(KEY_BA_SLIDING_INTERVAL, ba.slidingWindowInterval)
             putInt(KEY_BA_SLIDING_SIZE, ba.slidingWindowSize)
             putInt(KEY_BA_GLOBAL_ITERS, ba.globalIterations)
+            putFloat(KEY_BA_SURFACE_DEPTH_GATE_MIN_M, ba.surfaceDepthGateMinM)
+            putFloat(KEY_BA_SURFACE_DEPTH_GATE_REL, ba.surfaceDepthGateRel)
+            putFloat(KEY_BA_SURFACE_DEPTH_WEIGHT_REF_M, ba.surfaceDepthWeightRefM)
+            putFloat(KEY_BA_LOOP_SURFACE_MAX_ANGLE_DEG, ba.loopSurfaceMaxAngleDeg)
+            putFloat(KEY_BA_LOOP_SURFACE_MIN_COVIS, ba.loopSurfaceMinCovisibility)
+            putInt(KEY_BA_LOOP_SURFACE_MIN_ANCHORS, ba.loopSurfaceMinAnchors)
+            putFloat(KEY_BA_MIN_AFFINE_SCALE, ba.minAffineScale)
+            putFloat(KEY_BA_MIN_INV_DEPTH_M, ba.minInvDepthM)
 
             putBoolean(KEY_ICP_ENABLED, icp.enabled)
             putBoolean(KEY_ICP_USE_GICP, icp.usePlaneToPlaneGicp)
@@ -273,6 +320,7 @@ object ScanConfigPrefsCodec {
             putFloat(KEY_ICP_MAX_DELTA_T_M, icp.maxDeltaTranslationM)
             putFloat(KEY_ICP_MAX_DELTA_R_DEG, icp.maxDeltaRotationDeg)
             putFloat(KEY_ICP_EDGE_WEIGHT, icp.edgeWeight)
+            putFloat(KEY_ICP_MIN_DEPTH_M, icp.minIcpDepthM)
 
             putBoolean(KEY_MV_ENABLED, mv.enabled)
             putInt(KEY_MV_MAX_NEIGHBORS, mv.maxNeighbors)

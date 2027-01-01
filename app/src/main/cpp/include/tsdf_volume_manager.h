@@ -78,10 +78,10 @@ public:
     static constexpr int kDefaultVolumeUnitResolution = 8;
     static constexpr int kDefaultDepthSamplingStride = 4;
 
-    static constexpr float kMinIntegrationDepthM = 0.10f;
-    static constexpr float kMaxIntegrationDepthM = 2.50f;
+    static constexpr float kDefaultMinIntegrationDepthM = 0.10f;
+    static constexpr float kDefaultMaxIntegrationDepthM = 2.50f;
     static constexpr size_t kDefaultConsistencyWindowSize = 2;
-    static constexpr size_t kMaxSpatialRefBankSize = 24;
+    static constexpr size_t kDefaultMaxSpatialRefBankSize = 24;
     // 8%: monocular depth after per-frame scale/shift alignment routinely disagrees by
     // 5-7% across views; a 5% gate discarded large fractions of valid surface.
     static constexpr float kDefaultMaxRelativeDepthDiff = 0.08f;
@@ -136,6 +136,8 @@ public:
     size_t GetConsistencyWindowSize() const;
     void SetMaxRelativeDepthDiff(float max_rel_diff);
     float GetMaxRelativeDepthDiff() const;
+    void SetMaxSpatialRefBankSize(size_t max_size);
+    size_t GetMaxSpatialRefBankSize() const;
     void SetMaxIntegrationDepthM(float max_depth_m);
     float GetMaxIntegrationDepthM() const;
     void SetMinIntegrationDepthM(float min_depth_m);
@@ -359,11 +361,12 @@ private:
     bool roi_clipping_enabled_ = true;
     std::deque<MetricKeyframe> keyframe_window_;
     std::vector<MetricKeyframe> spatial_ref_bank_;
+    size_t max_spatial_ref_bank_size_ = kDefaultMaxSpatialRefBankSize;
     bool multi_view_consistency_enabled_ = true;
     size_t consistency_window_size_ = kDefaultConsistencyWindowSize;
     float max_rel_depth_diff_ = kDefaultMaxRelativeDepthDiff;
-    float min_integration_depth_m_ = kMinIntegrationDepthM;
-    float max_integration_depth_m_ = kMaxIntegrationDepthM;
+    float min_integration_depth_m_ = kDefaultMinIntegrationDepthM;
+    float max_integration_depth_m_ = kDefaultMaxIntegrationDepthM;
     TsdfPostProcessConfig post_process_config_{};
     open3d::pipelines::integration::MeshExtractionMethod extraction_method_ =
         open3d::pipelines::integration::MeshExtractionMethod::MarchingCubes;

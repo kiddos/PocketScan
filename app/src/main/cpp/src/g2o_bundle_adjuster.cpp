@@ -151,8 +151,10 @@ public:
         double d_i,
         const Eigen::Vector3d& ray_j,
         double d_j,
-        const Eigen::Vector3d& normal_j)
-        : ray_i_(ray_i), d_i_(d_i), ray_j_(ray_j), d_j_(d_j), normal_j_(normal_j) {
+        const Eigen::Vector3d& normal_j,
+        double min_inv_depth_m = PoseGraph::kDefaultMinInvDepthM)
+        : ray_i_(ray_i), d_i_(d_i), ray_j_(ray_j), d_j_(d_j), normal_j_(normal_j),
+          min_inv_depth_m_(min_inv_depth_m) {
         setMeasurement(Eigen::Vector2d::Zero());
     }
 
@@ -167,10 +169,10 @@ public:
 
         const double d_i_corr = std::max(
             v_aff_i->estimate()[0] * d_i_ + v_aff_i->estimate()[1],
-            PoseGraph::kMinInvDepthM);
+            min_inv_depth_m_);
         const double d_j_corr = std::max(
             v_aff_j->estimate()[0] * d_j_ + v_aff_j->estimate()[1],
-            PoseGraph::kMinInvDepthM);
+            min_inv_depth_m_);
 
         const Eigen::Vector3d p_i_c = ray_i_ / d_i_corr;
         const Eigen::Vector3d p_j_c = ray_j_ / d_j_corr;
@@ -192,6 +194,7 @@ private:
     Eigen::Vector3d ray_j_;
     double d_j_;
     Eigen::Vector3d normal_j_;
+    double min_inv_depth_m_;
 };
 
 bool PairTouchesRefinedAndActive(
@@ -301,6 +304,9 @@ void AddSurfaceFactors(
     bool is_loop,
     size_t& surface_edges_added,
     size_t& loop_surface_pairs,
+    const BaConfig& cfg,
+    float min_valid_depth_m,
+    float max_valid_depth_m,
     const Eigen::Matrix4f* refined_T_ij = nullptr) {
     if (!PairTouchesRefinedAndActive(idx_i, idx_j, nodes.size(), node_to_local, node_states)) {
         return;
@@ -350,9 +356,9 @@ void AddSurfaceFactors(
                 continue;
             }
 
-            const Eigen::Vector3f p_i_scaled = p_i / std::max(PoseGraph::kMinAffineScale, ni.affine_a);
+            const Eigen::Vector3f p_i_scaled = p_i / std::max(cfg.min_affine_scale, ni.affine_a);
             const Eigen::Vector3f p_proj = R_ji * p_i_scaled + t_ji;
-            if (p_proj.z() < PoseGraph::kMinValidDepthM || p_proj.z() > PoseGraph::kMaxValidDepthM) {
+            if (p_proj.z() < min_valid_depth_m || p_proj.z() > max_valid_depth_m) {
                 continue;
             }
 
@@ -370,9 +376,9 @@ void AddSurfaceFactors(
             }
 
             const float depth_gate = std::max(
-                G2oBundleAdjuster::kSurfaceDepthGateMinM,
-                G2oBundleAdjuster::kSurfaceDepthGateRel * p_proj.z());
-            if (std::abs(p_proj.z() - p_j.z() / std::max(PoseGraph::kMinAffineScale, nj.affine_a)) > depth_gate) {
+                cfg.surface_depth_gate_min_m,
+                cfg.surface_depth_gate_rel * p_proj.z());
+            if (std::abs(p_proj.z() - p_j.z() / std::max(cfg.min_affine_scale, nj.affine_a)) > depth_gate) {
                 continue;
             }
             const Eigen::Vector3f n_i_in_j = R_ji * n_i;
@@ -399,12 +405,13 @@ void AddSurfaceFactors(
         info(1, 1) = pair_norm * (1.0 / (0.06 * 0.06));
 
         for (const auto& c : pair_corrs) {
-            const double z_mean = 0.5 * ((1.0 / std::max(PoseGraph::kMinInvDepthM, c.d_i)) +
-                                         (1.0 / std::max(PoseGraph::kMinInvDepthM, c.d_j)));
-            const double z_factor = G2oBundleAdjuster::kSurfaceDepthWeightRefM /
-                                    std::max(G2oBundleAdjuster::kSurfaceDepthWeightRefM, z_mean);
+            const double z_mean = 0.5 * ((1.0 / std::max(cfg.min_inv_depth_m, c.d_i)) +
+                                         (1.0 / std::max(cfg.min_inv_depth_m, c.d_j)));
+            const double z_factor = cfg.surface_depth_weight_ref_m /
+                                    std::max(cfg.surface_depth_weight_ref_m, z_mean);
             const Eigen::Matrix2d c_info = info * (z_factor * z_factor);
-            auto* surf_edge = new EdgeMultiViewSurface(c.ray_i, c.d_i, c.ray_j, c.d_j, c.normal_j);
+            auto* surf_edge = new EdgeMultiViewSurface(
+                c.ray_i, c.d_i, c.ray_j, c.d_j, c.normal_j, cfg.min_inv_depth_m);
             surf_edge->setVertex(0, pose_vertices[li]);
             surf_edge->setVertex(1, affine_vertices[li]);
             surf_edge->setVertex(2, pose_vertices[lj]);
@@ -438,7 +445,10 @@ void AddNonAdjacentCovisibleSurfacePairs(
     const std::vector<VertexAffineInvDepth*>& affine_vertices,
     double surface_scale,
     size_t& surface_edges_added,
-    size_t& loop_surface_pairs) {
+    size_t& loop_surface_pairs,
+    const BaConfig& cfg,
+    float min_valid_depth_m,
+    float max_valid_depth_m) {
     const size_t total_n = nodes.size();
     for (size_t i = 0; i < total_n; ++i) {
         if (node_to_local[i] < 0 || nodes[i].icp_cloud.valid_count < 60) {
@@ -458,8 +468,8 @@ void AddNonAdjacentCovisibleSurfacePairs(
                 continue;
             }
             const float covis = 0.5f * (
-                PoseGraph::ComputeCovisibilityRatio(nodes[j], nodes[i]) +
-                PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j]));
+                PoseGraph::ComputeCovisibilityRatio(nodes[j], nodes[i], min_valid_depth_m, max_valid_depth_m) +
+                PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j], min_valid_depth_m, max_valid_depth_m));
             if (covis >= 0.35f) {
                 partners.emplace_back(covis, j);
             }
@@ -472,7 +482,8 @@ void AddNonAdjacentCovisibleSurfacePairs(
                 optimizer, nodes, node_to_local, node_states,
                 pose_vertices, affine_vertices, surface_scale,
                 partners[p].second, i, /*is_loop=*/false,
-                surface_edges_added, loop_surface_pairs);
+                surface_edges_added, loop_surface_pairs,
+                cfg, min_valid_depth_m, max_valid_depth_m);
         }
     }
 }
@@ -848,6 +859,8 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
         size_t loop_surface_pairs = 0;
 
         // Local covisible surface pairs (i -> i+1..i+3)
+        const float min_valid_depth_m = graph.GetMinValidDepthM();
+        const float max_valid_depth_m = graph.GetMaxValidDepthM();
         for (size_t i = 0; i < total_n; ++i) {
             if (node_to_local[i] < 0) {
                 continue;
@@ -855,11 +868,12 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
             const size_t max_j = std::min(total_n, i + 4);
             for (size_t j = i + 1; j < max_j; ++j) {
                 if (PairTouchesRefinedAndActive(i, j, total_n, node_to_local, node_states) &&
-                    PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j]) >= 0.25f) {
+                    PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j], min_valid_depth_m, max_valid_depth_m) >= 0.25f) {
                     AddSurfaceFactors(
                         p2_opt, nodes, node_to_local, node_states,
                         p2_poses, p2_affines, surface_scale,
-                        i, j, /*is_loop=*/false, surface_edges_added, loop_surface_pairs);
+                        i, j, /*is_loop=*/false, surface_edges_added, loop_surface_pairs,
+                        cfg, min_valid_depth_m, max_valid_depth_m);
                 }
             }
         }
@@ -872,7 +886,8 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
                     p2_opt, nodes, node_to_local, node_states,
                     p2_poses, p2_affines, surface_scale,
                     e.source_idx, e.target_idx, /*is_loop=*/true,
-                    surface_edges_added, loop_surface_pairs, &e.T_ij);
+                    surface_edges_added, loop_surface_pairs,
+                    cfg, min_valid_depth_m, max_valid_depth_m, &e.T_ij);
             }
         }
 
@@ -880,7 +895,8 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
         AddNonAdjacentCovisibleSurfacePairs(
             p2_opt, nodes, node_to_local, node_states,
             p2_poses, p2_affines, surface_scale,
-            surface_edges_added, loop_surface_pairs);
+            surface_edges_added, loop_surface_pairs,
+            cfg, min_valid_depth_m, max_valid_depth_m);
 
         double p2_initial_cost = 0.0;
         double p2_final_cost = 0.0;
@@ -1010,6 +1026,8 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
     size_t loop_surface_pairs = 0;
 
     // 3. Local covisible surface pairs (i -> i+1..i+3) touching REFINED nodes
+    const float min_valid_depth_m = graph.GetMinValidDepthM();
+    const float max_valid_depth_m = graph.GetMaxValidDepthM();
     for (size_t i = 0; i < total_n; ++i) {
         if (node_to_local[i] < 0) {
             continue;
@@ -1017,11 +1035,12 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
         const size_t max_j = std::min(total_n, i + 4);
         for (size_t j = i + 1; j < max_j; ++j) {
             if (PairTouchesRefinedAndActive(i, j, total_n, node_to_local, node_states) &&
-                PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j]) >= 0.25f) {
+                PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j], min_valid_depth_m, max_valid_depth_m) >= 0.25f) {
                 AddSurfaceFactors(
                     optimizer, nodes, node_to_local, node_states,
                     pose_vertices, affine_vertices, surface_scale,
-                    i, j, /*is_loop=*/false, surface_edges_added, loop_surface_pairs);
+                    i, j, /*is_loop=*/false, surface_edges_added, loop_surface_pairs,
+                    cfg, min_valid_depth_m, max_valid_depth_m);
             }
         }
     }
@@ -1035,7 +1054,8 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
                 optimizer, nodes, node_to_local, node_states,
                 pose_vertices, affine_vertices, surface_scale,
                 e.source_idx, e.target_idx, /*is_loop=*/true,
-                surface_edges_added, loop_surface_pairs, &e.T_ij);
+                surface_edges_added, loop_surface_pairs,
+                cfg, min_valid_depth_m, max_valid_depth_m, &e.T_ij);
             has_explicit_loop_target[e.target_idx] = true;
         }
     }
@@ -1045,13 +1065,14 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
         AddNonAdjacentCovisibleSurfacePairs(
             optimizer, nodes, node_to_local, node_states,
             pose_vertices, affine_vertices, surface_scale,
-            surface_edges_added, loop_surface_pairs);
+            surface_edges_added, loop_surface_pairs,
+            cfg, min_valid_depth_m, max_valid_depth_m);
     } else if (!has_refined_edges) {
         const float cos_max_loop_angle =
-            std::cos(kLoopSurfaceMaxAngleDeg * static_cast<float>(kPiD) / 180.0f);
+            std::cos(cfg.loop_surface_max_angle_deg * static_cast<float>(kPiD) / 180.0f);
         for (size_t i = min_loop_separation; i < total_n; ++i) {
             if (node_to_local[i] < 0 || has_explicit_loop_target[i] ||
-                nodes[i].arcore_anchor_count < kLoopSurfaceMinAnchors) {
+                nodes[i].arcore_anchor_count < cfg.loop_surface_min_anchors) {
                 continue;
             }
             const Eigen::Vector3f fwd_i = nodes[i].T_wc.block<3, 1>(0, 2).normalized();
@@ -1059,7 +1080,7 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
             float best_covis = 0.0f;
             for (size_t j = 0; j + min_loop_separation <= i; ++j) {
                 if (!PairTouchesRefinedAndActive(j, i, total_n, node_to_local, node_states) ||
-                    nodes[j].arcore_anchor_count < kLoopSurfaceMinAnchors) {
+                    nodes[j].arcore_anchor_count < cfg.loop_surface_min_anchors) {
                     continue;
                 }
                 const float trans_dist =
@@ -1071,10 +1092,10 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
                 if (fwd_i.dot(fwd_j) < cos_max_loop_angle) {
                     continue;
                 }
-                const float covis_ab = PoseGraph::ComputeCovisibilityRatio(nodes[j], nodes[i]);
-                const float covis_ba = PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j]);
+                const float covis_ab = PoseGraph::ComputeCovisibilityRatio(nodes[j], nodes[i], min_valid_depth_m, max_valid_depth_m);
+                const float covis_ba = PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j], min_valid_depth_m, max_valid_depth_m);
                 const float covis = 0.5f * (covis_ab + covis_ba);
-                if (covis >= kLoopSurfaceMinCovisibility && covis > best_covis) {
+                if (covis >= cfg.loop_surface_min_covisibility && covis > best_covis) {
                     best_covis = covis;
                     best_j = j;
                 }
@@ -1083,7 +1104,8 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
                 AddSurfaceFactors(
                     optimizer, nodes, node_to_local, node_states,
                     pose_vertices, affine_vertices, surface_scale,
-                    best_j, i, /*is_loop=*/true, surface_edges_added, loop_surface_pairs);
+                    best_j, i, /*is_loop=*/true, surface_edges_added, loop_surface_pairs,
+                    cfg, min_valid_depth_m, max_valid_depth_m);
             }
         }
     }

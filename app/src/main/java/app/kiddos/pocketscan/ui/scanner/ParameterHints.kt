@@ -489,4 +489,111 @@ object ParameterHints {
 
         dialog.show()
     }
+
+    // --- Group B Runtime Configuration Parameters (15 parameters) ---
+
+    val minIntegrationDepth = ParameterHint(
+        title = "Min Integration Depth",
+        defaultAndRange = "Default: 0.10 m • Range: 0.05 m – 1.00 m (0.01 m step)",
+        significance = "Near depth clipping distance for metric alignment, pose graph covisibility, and TSDF fusion. Pixels closer than this range are ignored to reject hand/lens near-field noise.",
+        howToChange = "Drag the slider in Settings → Depth & Scan. Keep low (0.05–0.10 m) for close-up scans; raise slightly (0.15–0.30 m) if near-field artifacts appear."
+    )
+
+    val maxCachedKeyframesForReintegration = ParameterHint(
+        title = "Reintegration Keyframe Cache Cap",
+        defaultAndRange = "Default: 240 KFs • Range: 30 – 600 KFs (10 KF step)",
+        significance = "Maximum number of aligned keyframes kept in RAM for post-BA TSDF re-integration at export. If a scan exceeds this cap, export skips re-integration to avoid dropping uncached surfaces.",
+        howToChange = "Drag the slider in Settings → Depth & Scan. Lower on low-RAM devices; raise for very large walkaround scans."
+    )
+
+    val previewMeshMaxTriangles = ParameterHint(
+        title = "Preview Mesh Max Triangles",
+        defaultAndRange = "Default: 50,000 • Range: 5,000 – 150,000 (5,000 step)",
+        significance = "Triangle budget for the live decimated AR preview mesh overlay. Exceeding this budget triggers fast spatial vertex clustering.",
+        howToChange = "Drag the slider in Settings → Display. Lower for smoother frame rates on slower GPUs; raise for sharper live previews."
+    )
+
+    val previewMeshKeyframeInterval = ParameterHint(
+        title = "Preview Refresh Interval (Keyframes)",
+        defaultAndRange = "Default: 3 KFs • Range: 1 – 20 KFs (1 KF step)",
+        significance = "Minimum number of newly integrated keyframes required before re-extracting the live preview mesh.",
+        howToChange = "Drag the slider in Settings → Display. Lower for more frequent updates; raise to reduce background CPU usage."
+    )
+
+    val previewMeshMinIntervalMs = ParameterHint(
+        title = "Preview Refresh Cooldown (ms)",
+        defaultAndRange = "Default: 2,000 ms • Range: 250 – 10,000 ms (250 ms step)",
+        significance = "Minimum elapsed time between consecutive live preview mesh extractions to prevent stalling TSDF integration.",
+        howToChange = "Drag the slider in Settings → Display. Increase if scanning feels sluggish during rapid movement."
+    )
+
+    val baSurfaceDepthGateMinM = ParameterHint(
+        title = "BA Surface Depth Gate (Min)",
+        defaultAndRange = "Default: 0.15 m • Range: 0.05 m – 0.50 m (0.01 m step)",
+        significance = "Absolute minimum depth-agreement tolerance when forming multi-view surface consistency factors inside g2o Bundle Adjustment.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Decrease for tighter close-range alignment; increase if noisy frames fail to link."
+    )
+
+    val baSurfaceDepthGateRel = ParameterHint(
+        title = "BA Surface Depth Gate (Relative)",
+        defaultAndRange = "Default: 8% • Range: 2% – 25% (1% step)",
+        significance = "Relative depth-agreement tolerance (fraction of range) when matching projected surface points during Bundle Adjustment.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Lower to reject outlier depth matches; raise if monocular scale jitter prevents matching."
+    )
+
+    val baSurfaceDepthWeightRefM = ParameterHint(
+        title = "BA Surface Weight Ref Depth",
+        defaultAndRange = "Default: 0.85 m • Range: 0.25 m – 2.50 m (0.05 m step)",
+        significance = "Reference distance at which BA surface factors keep full weight; farther observations are down-weighted quadratically to reflect increasing depth noise.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Raise for larger room/object scans; keep lower for close tabletop objects."
+    )
+
+    val baLoopSurfaceMaxAngleDeg = ParameterHint(
+        title = "BA Loop Surface Max Angle",
+        defaultAndRange = "Default: 45° • Range: 15° – 90° (1° step)",
+        significance = "Maximum viewing-angle difference allowed between two keyframes when adding implicit loop-closure surface consistency factors in BA.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Narrow for stricter loop matches; widen for sparse walkaround trajectories."
+    )
+
+    val baLoopSurfaceMinCovisibility = ParameterHint(
+        title = "BA Loop Surface Min Covisibility",
+        defaultAndRange = "Default: 0.38 • Range: 0.10 – 0.80 (0.02 step)",
+        significance = "Minimum bidirectional landmark covisibility ratio required for implicit loop-closure surface factors in Bundle Adjustment.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Raise to avoid false loops; lower if loops are missed."
+    )
+
+    val baLoopSurfaceMinAnchors = ParameterHint(
+        title = "BA Loop Surface Min Anchors",
+        defaultAndRange = "Default: 12 • Range: 4 – 50 (1 step)",
+        significance = "Minimum number of ARCore sparse anchors required on both keyframes before creating an implicit BA loop-closure surface pair.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Raise in well-textured scenes for higher reliability."
+    )
+
+    val baMinAffineScale = ParameterHint(
+        title = "BA Min Affine Scale",
+        defaultAndRange = "Default: 0.40 • Range: 0.10 – 0.80 (0.02 step)",
+        significance = "Lower clamp on each keyframe's affine inverse-depth scale factor when projecting surface points in Bundle Adjustment.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Keep around 0.40 to prevent division by near-zero scale estimates."
+    )
+
+    val baMinInvDepthM = ParameterHint(
+        title = "BA Min Inverse Depth",
+        defaultAndRange = "Default: 0.18 m⁻¹ • Range: 0.05 – 0.50 m⁻¹ (0.01 step)",
+        significance = "Lower bound on corrected inverse depth (1/z) inside BA surface residuals, limiting maximum effective projection depth (default ~5.56 m).",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Lower slightly for very distant scenes; raise to suppress far-field leverage."
+    )
+
+    val seqIcpMinDepthM = ParameterHint(
+        title = "ICP Min Valid Depth",
+        defaultAndRange = "Default: 0.08 m • Range: 0.02 m – 0.50 m (0.01 m step)",
+        significance = "Minimum camera-space depth accepted when building organized surface clouds and matching correspondences in sequential/loop projective ICP.",
+        howToChange = "Drag the slider in Settings → Seq. ICP. Raise if close near-field noise contaminates ICP alignment."
+    )
+
+    val mvMaxSpatialRefBankSize = ParameterHint(
+        title = "Spatial Reference Bank Size",
+        defaultAndRange = "Default: 24 KFs • Range: 4 – 64 KFs (2 KF step)",
+        significance = "Maximum number of well-aligned keyframes retained in the online TSDF spatial reference bank for multi-view geometric consistency checks.",
+        howToChange = "Drag the slider in Settings → Multi-View. Lower to save memory during long scans; raise for broader multi-view coverage."
+    )
 }
