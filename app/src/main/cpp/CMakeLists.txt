@@ -176,6 +176,11 @@ set(POCKETSCAN_POSE_GRAPH_SOURCES
     src/se3_math.cpp
     src/sift_features.cpp
     src/ac_ransac.cpp
+    src/icp_surface_cloud.cpp
+    src/icp_depth_system.cpp
+    src/icp_sift_alignment.cpp
+    src/icp_ceres_solver.cpp
+    src/icp_verification.cpp
     src/projective_icp.cpp
     src/pose_graph.cpp
     src/loop_closure_icp_refiner.cpp
