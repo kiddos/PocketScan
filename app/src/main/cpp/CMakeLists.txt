@@ -45,6 +45,8 @@ file(WRITE "${POCKETSCAN_EIGEN3_CMAKE_DIR}/Eigen3Config.cmake"
     "  set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES \"${eigen3_SOURCE_DIR}\")\n"
     "endif()\n"
     "set(Eigen3_FOUND TRUE)\n"
+    "set(Eigen3_VERSION \"3.4.0\")\n"
+    "set(EIGEN3_VERSION_STRING \"3.4.0\")\n"
     "set(EIGEN3_INCLUDE_DIR \"${eigen3_SOURCE_DIR}\")\n"
     "set(EIGEN3_INCLUDE_DIRS \"${eigen3_SOURCE_DIR}\")\n"
 )
@@ -98,6 +100,42 @@ foreach(_g2o_tgt core stuff solver_eigen types_slam3d types_sba types_icp types_
         add_library(g2o::${_g2o_tgt} ALIAS ${_g2o_tgt})
     endif()
 endforeach()
+
+# Configure minimal BSD-3-Clause static Ceres Solver 2.2.0 (Eigen-only dense solver, miniglog)
+set(MINIGLOG ON CACHE BOOL "" FORCE)
+set(GFLAGS OFF CACHE BOOL "" FORCE)
+set(LAPACK OFF CACHE BOOL "" FORCE)
+set(SUITESPARSE OFF CACHE BOOL "" FORCE)
+set(ACCELERATESPARSE OFF CACHE BOOL "" FORCE)
+set(EIGENSPARSE OFF CACHE BOOL "" FORCE)
+set(EIGENMETIS OFF CACHE BOOL "" FORCE)
+set(USE_CUDA OFF CACHE BOOL "" FORCE)
+set(PROVIDE_DOCS OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(SCHUR_SPECIALIZATIONS OFF CACHE BOOL "" FORCE)
+set(CUSTOM_BLAS ON CACHE BOOL "" FORCE)
+set(CERES_THREADING_MODEL "NO_THREADS" CACHE STRING "" FORCE)
+set(EXPORT_BUILD_DIR OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    ceres_solver
+    URL https://github.com/ceres-solver/ceres-solver/archive/refs/tags/2.2.0.tar.gz
+    URL_HASH SHA256=12efacfadbfdc1bbfa203c236e96f4d3c210bed96994288b3ff0c8e7c6f350d4
+    ${POCKETSCAN_FETCH_TIMESTAMP_ARGS}
+)
+FetchContent_GetProperties(ceres_solver)
+if(NOT ceres_solver_POPULATED)
+    FetchContent_Populate(ceres_solver)
+    add_subdirectory("${ceres_solver_SOURCE_DIR}" "${ceres_solver_BINARY_DIR}" EXCLUDE_FROM_ALL)
+endif()
+if(TARGET ceres_internal)
+    target_compile_options(ceres_internal PRIVATE -fno-fast-math)
+endif()
+if(TARGET ceres)
+    target_compile_options(ceres PRIVATE -fno-fast-math)
+endif()
 
 # Minimal BSD-2-Clause VLFeat SIFT static library (pure C, portable across host & Android NDK)
 FetchContent_Declare(
@@ -168,6 +206,7 @@ set(POCKETSCAN_G2O_LIBS
     g2o::types_sba
     g2o::types_icp
     g2o::types_sim3
+    Ceres::ceres
     vlfeat_sift
 )
 

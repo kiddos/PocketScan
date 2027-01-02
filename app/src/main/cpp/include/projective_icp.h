@@ -41,7 +41,7 @@ struct IcpConfig {
 
     // Degeneracy-aware eigen-regularization
     double lambda_degenerate = 0.04;
-    double degenerate_prior_weight = 6.0;
+    double degenerate_prior_weight = 1.0;
     double min_range_scale_m = 0.2;
     double max_range_scale_m = 2.0;
     double damping_eps = 1e-4;
@@ -59,7 +59,7 @@ struct IcpConfig {
     bool enable_sift_visual_term = true;
     double sift_reproj_weight = 6.0;
     double sift_huber_px = 3.0;
-    double sift_coarse_gate_px = 30.0;
+    double sift_coarse_gate_px = 90.0;
     double sift_fine_gate_px = 10.0;
     double max_final_sift_rmse_px = 6.0;
     double min_sift_inlier_retention = 0.70;
@@ -86,6 +86,11 @@ struct IcpConfig {
     double prior_scale_reg = 0.01;
     double max_relative_scale_deviation = 0.15;
 
+    // Nonlinear solver backend (Ceres Trust-Region LM vs legacy hand-rolled Gauss-Newton)
+    bool use_ceres_solver = true;
+    bool ceres_use_cauchy_loss = true;
+    int ceres_inner_iterations = 6;
+
     // Depth validity bounds for ICP correspondences
     float min_icp_depth_m = 0.08f;
     float max_icp_depth_m = 4.50f;
@@ -98,6 +103,8 @@ struct SequentialIcpConfig {
     bool enable_sift_verified_acceptance = true;
     bool use_plane_to_plane_gicp = true;
     bool enable_relative_depth_scale = true;
+    bool use_ceres_solver = true;
+    bool ceres_use_cauchy_loss = true;
     bool enable_sift_ransac = false;
     bool enable_loop_sift_ransac = true;
     bool use_ac_ransac = true;
@@ -117,8 +124,8 @@ struct SequentialIcpConfig {
     float min_sift_rmse_drop_px = 1.0f;
     float max_same_gate_rmse_ratio = 0.70f;
     float sift_verified_max_depth_ratio = 1.02f;
-    float max_delta_translation_m = 0.020f;
-    float max_delta_rotation_deg = 2.5f;
+    float max_delta_translation_m = 0.050f;
+    float max_delta_rotation_deg = 5.0f;
     int loop_min_sift_inliers = 12;
     float loop_max_sift_rmse_px = 4.0f;
     float loop_sift_max_delta_translation_m = 0.15f;

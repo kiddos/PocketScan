@@ -44,8 +44,12 @@ IcpEdgeLogEntry EvaluateIcpAcceptanceAndLog(
     const bool depth_rmse_ok = th.depth_rmse_strict_lt
         ? (icp.rmse_m < th.max_depth_rmse_m)
         : (icp.rmse_m <= th.max_depth_rmse_m);
+    const bool loop_visual_veto =
+        is_loop && icp_cfg.enable_sift_visual_term &&
+        icp.sift_raw_matches >= 8 && icp.sift_inlier_count < 4;
     const bool depth_ok =
         icp_cfg.enable_depth_term &&
+        !loop_visual_veto &&
         icp.inlier_count >= th.min_depth_inliers &&
         icp.well_constrained_dofs >= th.min_well_constrained_dofs &&
         depth_rmse_ok &&
@@ -201,6 +205,8 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
             seq_icp_cfg.max_iterations = seq_cfg.max_iterations;
             seq_icp_cfg.use_plane_to_plane_gicp = seq_cfg.use_plane_to_plane_gicp;
             seq_icp_cfg.enable_relative_depth_scale = seq_cfg.enable_relative_depth_scale;
+            seq_icp_cfg.use_ceres_solver = seq_cfg.use_ceres_solver;
+            seq_icp_cfg.ceres_use_cauchy_loss = seq_cfg.ceres_use_cauchy_loss;
             seq_icp_cfg.enable_sift_visual_term =
                 (!seq_cfg.enable_depth_term || seq_cfg.sift_reproj_weight > 0.0f);
             seq_icp_cfg.sift_reproj_weight = static_cast<double>(seq_cfg.sift_reproj_weight);
@@ -309,6 +315,8 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
                 loop_icp_cfg.max_iterations = 10;
                 loop_icp_cfg.use_plane_to_plane_gicp = seq_cfg.use_plane_to_plane_gicp;
                 loop_icp_cfg.enable_relative_depth_scale = seq_cfg.enable_relative_depth_scale;
+                loop_icp_cfg.use_ceres_solver = seq_cfg.use_ceres_solver;
+                loop_icp_cfg.ceres_use_cauchy_loss = seq_cfg.ceres_use_cauchy_loss;
                 loop_icp_cfg.enable_sift_visual_term =
                     (!seq_cfg.enable_depth_term || seq_cfg.sift_reproj_weight > 0.0f);
                 loop_icp_cfg.sift_reproj_weight = static_cast<double>(seq_cfg.sift_reproj_weight);
@@ -325,7 +333,7 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
 
                 IcpAcceptanceThresholds th;
                 th.min_depth_inliers = 60;
-                th.min_well_constrained_dofs = 2;
+                th.min_well_constrained_dofs = 3;
                 th.max_depth_rmse_m = 0.015f;
                 th.depth_rmse_strict_lt = false;
                 th.max_same_gate_rmse_ratio = 0.75f;
@@ -410,6 +418,8 @@ void LoopClosureIcpRefiner::SetSequentialIcpConfig(const SequentialIcpConfig& co
     seq_icp_config_.enable_sift_ransac = config.enable_sift_ransac;
     seq_icp_config_.enable_loop_sift_ransac = config.enable_loop_sift_ransac;
     seq_icp_config_.use_ac_ransac = config.use_ac_ransac;
+    seq_icp_config_.use_ceres_solver = config.use_ceres_solver;
+    seq_icp_config_.ceres_use_cauchy_loss = config.ceres_use_cauchy_loss;
     seq_icp_config_.sift_reproj_weight = std::clamp(seq_icp_config_.sift_reproj_weight, 0.0f, 10.0f);
 }
 
