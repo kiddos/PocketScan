@@ -254,6 +254,8 @@ DepthEvalMetrics EvaluateDepthAgainstPoints(
 
 int main(int argc, char** argv) {
     std::string mode = "dump";
+    int probe_src_kf = -1;
+    int probe_dst_kf = -1;
     std::string data_dir = "data/table2";
     std::string cache_dir = "build-host/pipeline_cache/table2_da2_518";
     std::string out_dir = "test-result/pipeline_eval/table2/da2_518";
@@ -306,6 +308,8 @@ int main(int argc, char** argv) {
     int icp_depth_term = 1;
     int icp_sift_verified_gate = 1;
     int icp_gicp = 1;
+    std::string icp_solver = "ceres";
+    int icp_cauchy = 1;
     int sift_ransac = 0;
     int loop_sift_ransac = 1;
     int ac_ransac = 1;
@@ -331,6 +335,8 @@ int main(int argc, char** argv) {
             return (i + 1 < argc) ? std::string(argv[++i]) : "";
         };
         if (arg == "--mode") mode = next_val();
+        else if (arg == "--probe-src") probe_src_kf = std::stoi(next_val());
+        else if (arg == "--probe-dst") probe_dst_kf = std::stoi(next_val());
         else if (arg == "--verbose" || arg == "-v") pocketscan::log::SetHostLoggingEnabled(true);
         else if (arg == "--data-dir") data_dir = next_val();
         else if (arg == "--cache-dir") cache_dir = next_val();
@@ -384,6 +390,8 @@ int main(int argc, char** argv) {
         else if (arg == "--icp-depth-term") icp_depth_term = std::stoi(next_val());
         else if (arg == "--icp-sift-verified-gate") icp_sift_verified_gate = std::stoi(next_val());
         else if (arg == "--icp-gicp") icp_gicp = std::stoi(next_val());
+        else if (arg == "--icp-solver") icp_solver = next_val();
+        else if (arg == "--icp-cauchy") icp_cauchy = std::stoi(next_val());
         else if (arg == "--sift-ransac") sift_ransac = std::stoi(next_val());
         else if (arg == "--loop-sift-ransac") loop_sift_ransac = std::stoi(next_val());
         else if (arg == "--ac-ransac") ac_ransac = std::stoi(next_val());
@@ -747,6 +755,8 @@ int main(int argc, char** argv) {
     seq_icp_cfg.enable_sift_verified_acceptance = (icp_sift_verified_gate != 0);
     seq_icp_cfg.use_plane_to_plane_gicp = (icp_gicp != 0);
     seq_icp_cfg.enable_relative_depth_scale = (icp_rel_scale != 0);
+    seq_icp_cfg.use_ceres_solver = (icp_solver != "legacy");
+    seq_icp_cfg.ceres_use_cauchy_loss = (icp_cauchy != 0);
     seq_icp_cfg.enable_sift_ransac = (sift_ransac != 0);
     seq_icp_cfg.enable_loop_sift_ransac = (loop_sift_ransac != 0);
     seq_icp_cfg.use_ac_ransac = (ac_ransac != 0);
@@ -764,7 +774,7 @@ int main(int argc, char** argv) {
     // drifted VIO frame so local depth alignment stays physically consistent while trajectory drifts).
     std::vector<Eigen::Matrix4f> initial_input_poses_cv;
     initial_input_poses_cv.reserve(accepted_packets.size());
-    if ((pose_drift_t_mm > 0.0f || pose_drift_r_deg > 0.0f) && mode != "eval_icp") {
+    if ((pose_drift_t_mm > 0.0f || pose_drift_r_deg > 0.0f) && mode != "eval_icp" && mode != "probe_pair" && mode != "verify_hypotheses") {
         std::mt19937 drift_rng(static_cast<uint32_t>(pose_drift_seed));
         std::normal_distribution<float> n01(0.0f, 1.0f);
         const float sigma_t_axis = (pose_drift_t_mm * 0.001f) / std::sqrt(3.0f);
@@ -910,7 +920,7 @@ int main(int argc, char** argv) {
             resized_rgb.data(),
             target_w,
             target_h,
-            /*integrate=*/(mode != "eval_icp"),
+            /*integrate=*/(mode != "eval_icp" && mode != "probe_pair" && mode != "verify_hypotheses"),
             /*respect_cache_cap=*/respect_cache_cap);
         const ScaleShiftResult& align_res = kf_res.align_result;
         const MetricKeyframe& mkf = kf_res.metric_keyframe;
@@ -965,6 +975,306 @@ int main(int argc, char** argv) {
               << " loops=" << pose_graph.GetLoopClosureCount()
               << " refined_edges=" << (pose_graph.HasRefinedEdges() ? 1 : 0)
               << " cached=" << cached_kfs.size() << " uncached=" << uncached_kfs << "\n";
+
+    if (mode == "verify_hypotheses") {
+        // Builds clouds for all cached keyframes, automatically selects 3 diverse pairs:
+        //   (1) high_sift_seq (median/rich texture sequential pair)
+        //   (2) low_sift_seq  (lowest SIFT match sequential pair, stressing planar walls)
+        //   (3) loop_pair     (non-adjacent loop-closure candidate with highest covisibility)
+        // and runs isolated sweeps for H1 (sift_coarse_gate_px), H2 (max_coarse_rmse_ratio),
+        // H3 (degenerate_prior_weight), and H5 (asymmetric prior_t vs prior_r).
+        if (cached_kfs.size() < 4) {
+            std::cerr << "Need >= 4 keyframes for verify_hypotheses\n";
+            return 1;
+        }
+        std::vector<OrganizedSurfaceCloud> clouds;
+        clouds.reserve(cached_kfs.size());
+        std::vector<PoseGraphNode> eval_nodes;
+        eval_nodes.reserve(cached_kfs.size());
+        for (size_t k = 0; k < cached_kfs.size(); ++k) {
+            clouds.push_back(BuildOrganizedSurfaceCloud(cached_kfs[k]));
+            PoseGraphNode nd;
+            nd.frame_id = cached_kfs[k].frame_id;
+            nd.T_wc = cached_kfs[k].T_wc;
+            nd.intrinsics = cached_kfs[k].depth_intrinsics;
+            const Eigen::Matrix3f R_wc = nd.T_wc.block<3, 3>(0, 0);
+            const Eigen::Vector3f t_wc = nd.T_wc.block<3, 1>(0, 3);
+            const auto& cl = clouds[k];
+            const int stride = std::max(1, std::min(cl.intrinsics.width, cl.intrinsics.height) / 12);
+            for (int v = 0; v < cl.intrinsics.height; v += stride) {
+                for (int u = 0; u < cl.intrinsics.width; u += stride) {
+                    const Eigen::Vector3f& p_c = cl.points_c[static_cast<size_t>(v * cl.intrinsics.width + u)];
+                    if (p_c.z() > 0.08f) nd.world_landmarks.push_back(R_wc * p_c + t_wc);
+                }
+            }
+            eval_nodes.push_back(std::move(nd));
+        }
+
+        // Rank sequential pairs by raw SIFT match count
+        struct SeqCand { size_t i; size_t j; int sift_raw; };
+        std::vector<SeqCand> seq_cands;
+        for (size_t k = 1; k < cached_kfs.size(); ++k) {
+            const auto m = MatchSiftFeatures(clouds[k - 1].sift_keypoints, clouds[k].sift_keypoints, 0.75f);
+            if (clouds[k - 1].valid_count >= 100 && clouds[k].valid_count >= 100) {
+                seq_cands.push_back({k - 1, k, static_cast<int>(m.size())});
+            }
+        }
+        std::sort(seq_cands.begin(), seq_cands.end(),
+                  [](const SeqCand& a, const SeqCand& b) { return a.sift_raw < b.sift_raw; });
+
+        struct TestPair { std::string tag; size_t i; size_t j; int sift_raw; };
+        std::vector<TestPair> selected;
+        if (!seq_cands.empty()) {
+            const auto& hi = seq_cands[seq_cands.size() * 3 / 4];
+            selected.push_back({"hi_sift_seq", hi.i, hi.j, hi.sift_raw});
+            const auto& lo = seq_cands[std::min<size_t>(seq_cands.size() / 8, seq_cands.size() - 1)];
+            if (lo.i != hi.i) {
+                selected.push_back({"lo_sift_seq", lo.i, lo.j, lo.sift_raw});
+            }
+        }
+        // Best loop pair (sep >= 10, or >= 4 fallback)
+        const size_t min_sep = (cached_kfs.size() >= 20) ? 10 : 4;
+        size_t best_li = 0, best_lj = 0;
+        float best_lcov = -1.0f;
+        for (size_t k = min_sep; k < cached_kfs.size(); ++k) {
+            for (size_t j = 0; j + min_sep <= k; ++j) {
+                const float d = (cached_kfs[k].T_wc.block<3, 1>(0, 3) - cached_kfs[j].T_wc.block<3, 1>(0, 3)).norm();
+                if (d > 0.65f) continue;
+                const Eigen::Matrix3f Rr = cached_kfs[j].T_wc.block<3, 3>(0, 0).transpose() * cached_kfs[k].T_wc.block<3, 3>(0, 0);
+                const float ang = std::acos(std::clamp((Rr.trace() - 1.0f) * 0.5f, -1.0f, 1.0f)) * 180.0f / kPiF;
+                if (ang > 35.0f) continue;
+                const float cov = 0.5f * (PoseGraph::ComputeCovisibilityRatio(eval_nodes[j], eval_nodes[k]) +
+                                          PoseGraph::ComputeCovisibilityRatio(eval_nodes[k], eval_nodes[j]));
+                if (cov > best_lcov) {
+                    best_lcov = cov;
+                    best_li = j;
+                    best_lj = k;
+                }
+            }
+        }
+        if (best_lcov >= 0.25f) {
+            const int sm = static_cast<int>(MatchSiftFeatures(clouds[best_li].sift_keypoints, clouds[best_lj].sift_keypoints, 0.75f).size());
+            selected.push_back({"loop_pair", best_li, best_lj, sm});
+        }
+
+        auto pose_err = [](const Eigen::Matrix4f& T_est, const Eigen::Matrix4f& T_ref,
+                           float& out_t_mm, float& out_r_deg) {
+            const Eigen::Matrix4f E = T_est * T_ref.inverse();
+            out_t_mm = E.block<3, 1>(0, 3).norm() * 1000.0f;
+            out_r_deg = std::acos(std::clamp((E.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f)) * 180.0f / kPiF;
+        };
+        auto make_pert = [](Eigen::Vector3f dt, float dr_deg, Eigen::Vector3f ax) {
+            Eigen::Matrix4f P = Eigen::Matrix4f::Identity();
+            if (dr_deg > 0.0f) P.block<3, 3>(0, 0) = Eigen::AngleAxisf(dr_deg * kPiF / 180.0f, ax.normalized()).toRotationMatrix();
+            P.block<3, 1>(0, 3) = dt;
+            return P;
+        };
+
+        std::ofstream out_csv(fs::path(out_dir) / "hypotheses_sweep.csv");
+        out_csv << "dataset,pair_tag,src,dst,sift_raw,pert,hyp,cfg_name,conv,t0_mm,t1_mm,r0_deg,r1_deg,inl,sift_inl,d_rmse0,d_rmse1,spx0,spx1,dofs\n";
+
+        struct PertSpec { const char* name; Eigen::Vector3f dt; float dr; Eigen::Vector3f ax; };
+        const std::vector<PertSpec> perts = {
+            {"clean",     Eigen::Vector3f::Zero(), 0.0f, Eigen::Vector3f(0, 1, 0)},
+            {"tx_20",     Eigen::Vector3f(0.020f, 0, 0), 0.0f, Eigen::Vector3f(0, 1, 0)},
+            {"yaw_2",     Eigen::Vector3f::Zero(), 2.0f, Eigen::Vector3f(0, 1, 0)},
+            {"c20_2",     Eigen::Vector3f(0.012f, -0.010f, 0.012f), 2.0f, Eigen::Vector3f(0.3f, 0.9f, 0.2f)},
+            {"c50_4",     Eigen::Vector3f(0.030f, -0.025f, 0.030f), 4.0f, Eigen::Vector3f(0.3f, 0.9f, 0.2f)},
+        };
+
+        auto run_case = [&](const TestPair& tp, const PertSpec& pt, const char* hyp, const char* cname, IcpConfig cfg) {
+            const Eigen::Matrix4f T_gt = cached_kfs[tp.i].T_wc.inverse() * cached_kfs[tp.j].T_wc;
+            const Eigen::Matrix4f T_prior = make_pert(pt.dt, pt.dr, pt.ax) * T_gt;
+            float t0 = 0, r0 = 0, t1 = 0, r1 = 0;
+            pose_err(T_prior, T_gt, t0, r0);
+            cfg.max_correspondence_dist_m = std::max(0.08f, t0 * 0.003f);
+            cfg.max_iterations = 10;
+            const IcpRefinementResult res = RefineRelativePoseProjectiveIcp(clouds[tp.i], clouds[tp.j], T_prior, cfg);
+            pose_err(res.T_ij, T_gt, t1, r1);
+            out_csv << fs::path(data_dir).filename().string() << "," << tp.tag << "," << tp.i << "," << tp.j << "," << tp.sift_raw << ","
+                    << pt.name << "," << hyp << "," << cname << "," << (res.converged ? 1 : 0) << ","
+                    << std::fixed << std::setprecision(2) << t0 << "," << t1 << "," << r0 << "," << r1 << ","
+                    << res.inlier_count << "," << res.sift_inlier_count << ","
+                    << (res.initial_rmse_m * 1000.0f) << "," << (res.rmse_m * 1000.0f) << ","
+                    << res.initial_sift_reproj_rmse_px << "," << res.sift_reproj_rmse_px << ","
+                    << res.well_constrained_dofs << "\n";
+        };
+
+        IcpConfig base;
+        base.use_ceres_solver = true;
+        base.ceres_use_cauchy_loss = true;
+        base.use_plane_to_plane_gicp = true;
+        base.enable_sift_visual_term = true;
+        base.sift_reproj_weight = 6.0;
+        base.prior_translation_reg = 0.05f;
+        base.prior_rotation_reg = 0.05f;
+        base.degenerate_prior_weight = 6.0;
+
+        for (const auto& tp : selected) {
+            std::cout << "[VERIFY_HYP] " << fs::path(data_dir).filename().string()
+                      << " " << tp.tag << " [" << tp.i << "->" << tp.j << "] sift_raw=" << tp.sift_raw << "\n";
+            for (const auto& pt : perts) {
+                // H1: sift_coarse_gate_px sweep vs RANSAC (on clean, c20_2, c50_4)
+                if (std::string(pt.name) == "clean" || std::string(pt.name) == "c20_2" || std::string(pt.name) == "c50_4") {
+                    for (double g : {30.0, 80.0, 160.0}) {
+                        IcpConfig c = base;
+                        c.sift_coarse_gate_px = g;
+                        std::string lbl = "gate_" + std::to_string(static_cast<int>(g));
+                        run_case(tp, pt, "H1_gate", lbl.c_str(), c);
+                    }
+                    IcpConfig cr = base;
+                    cr.enable_sift_ransac = true;
+                    run_case(tp, pt, "H1_gate", "ransac_30", cr);
+                }
+                // H2: max_coarse_rmse_ratio sweep (on clean, tx_20, yaw_2, c20_2)
+                if (std::string(pt.name) != "c50_4") {
+                    for (double rr : {1.02, 1.15, 1.50}) {
+                        IcpConfig c = base;
+                        c.max_coarse_rmse_ratio = rr;
+                        char lbl[32];
+                        std::snprintf(lbl, sizeof(lbl), "ratio_%.2f", rr);
+                        run_case(tp, pt, "H2_rmse_veto", lbl, c);
+                    }
+                }
+                // H3: degenerate_prior_weight sweep (on all perts)
+                for (double dw : {6.0, 2.0, 0.5, 0.0}) {
+                    IcpConfig c = base;
+                    c.degenerate_prior_weight = dw;
+                    char lbl[32];
+                    std::snprintf(lbl, sizeof(lbl), "degen_%.1f", dw);
+                    run_case(tp, pt, "H3_degen", lbl, c);
+                }
+                // H5: symmetric vs asymmetric (prior_t, prior_r) sweep with degen=0.5 (on clean, tx_20, yaw_2, c20_2)
+                if (std::string(pt.name) != "c50_4") {
+                    for (const auto& [pname, pt_reg, pr_reg] : std::vector<std::tuple<const char*, float, float>>{
+                             {"sym_0.05_0.05", 0.05f, 0.05f},
+                             {"sym_0.01_0.01", 0.01f, 0.01f},
+                             {"asym_0.05_0.005", 0.05f, 0.005f},
+                             {"asym_0.10_0.005", 0.10f, 0.005f},
+                             {"asym_0.02_0.002", 0.02f, 0.002f}}) {
+                        IcpConfig c = base;
+                        c.degenerate_prior_weight = 0.5;
+                        c.prior_translation_reg = pt_reg;
+                        c.prior_rotation_reg = pr_reg;
+                        run_case(tp, pt, "H5_prior", pname, c);
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
+    if (mode == "probe_pair") {
+        if (cached_kfs.size() < 2) {
+            std::cerr << "Need at least 2 cached keyframes for probe_pair\n";
+            return 1;
+        }
+        const size_t si = (probe_src_kf >= 0 && static_cast<size_t>(probe_src_kf) < cached_kfs.size())
+            ? static_cast<size_t>(probe_src_kf) : 0;
+        const size_t di = (probe_dst_kf >= 0 && static_cast<size_t>(probe_dst_kf) < cached_kfs.size())
+            ? static_cast<size_t>(probe_dst_kf) : std::min<size_t>(si + 1, cached_kfs.size() - 1);
+
+        const OrganizedSurfaceCloud cl_i = BuildOrganizedSurfaceCloud(cached_kfs[si]);
+        const OrganizedSurfaceCloud cl_j = BuildOrganizedSurfaceCloud(cached_kfs[di]);
+        const Eigen::Matrix4f T_gt = cached_kfs[si].T_wc.inverse() * cached_kfs[di].T_wc;
+        const float base_mm = T_gt.block<3, 1>(0, 3).norm() * 1000.0f;
+        const float base_deg = std::acos(std::clamp((T_gt.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f)) *
+            180.0f / kPiF;
+
+        auto pose_err = [](const Eigen::Matrix4f& T_est, const Eigen::Matrix4f& T_ref,
+                           float& out_t_mm, float& out_r_deg) {
+            const Eigen::Matrix4f E = T_est * T_ref.inverse();
+            out_t_mm = E.block<3, 1>(0, 3).norm() * 1000.0f;
+            out_r_deg = std::acos(std::clamp((E.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f)) *
+                180.0f / kPiF;
+        };
+
+        IcpConfig gt_cfg;
+        gt_cfg.max_correspondence_dist_m = 0.12f;
+        const IcpPairTermDiagnostics gt_d = EvaluateIcpTermsAtPose(cl_i, cl_j, T_gt, gt_cfg);
+        std::printf("\n=== PROBE PAIR %s [%zu -> %zu] base=%.1fmm/%.1fdeg | GT: d_inl=%d d_rmse=%.1fmm(bias=%+.1fmm) d_dof=%d | sift=%d/%d(%.2fpx,dof=%d) ===\n",
+                    data_dir.c_str(), si, di, base_mm, base_deg,
+                    gt_d.depth_inliers, gt_d.depth_rmse_mm, gt_d.depth_signed_mean_mm, gt_d.depth_dofs,
+                    gt_d.sift_inliers, gt_d.sift_raw_matches, gt_d.sift_rmse_px, gt_d.sift_dofs);
+
+        struct Pert {
+            const char* name;
+            Eigen::Vector3f dt;
+            float dr_deg;
+            Eigen::Vector3f axis;
+        };
+        const std::vector<Pert> perts = {
+            {"clean_0mm",      Eigen::Vector3f::Zero(), 0.0f, Eigen::Vector3f(0, 1, 0)},
+            {"tx_+20mm",       Eigen::Vector3f(0.020f, 0.0f, 0.0f), 0.0f, Eigen::Vector3f(0, 1, 0)},
+            {"tz_+20mm",       Eigen::Vector3f(0.0f, 0.0f, 0.020f), 0.0f, Eigen::Vector3f(0, 1, 0)},
+            {"ry_yaw_2.0deg",  Eigen::Vector3f::Zero(), 2.0f, Eigen::Vector3f(0, 1, 0)},
+            {"comb_20mm_2deg", Eigen::Vector3f(0.012f, -0.010f, 0.012f), 2.0f, Eigen::Vector3f(0.3f, 0.9f, 0.2f).normalized()},
+            {"comb_50mm_4deg", Eigen::Vector3f(0.030f, -0.025f, 0.030f), 4.0f, Eigen::Vector3f(0.3f, 0.9f, 0.2f).normalized()},
+        };
+        struct ModeSpec {
+            const char* name;
+            bool depth;
+            bool sift;
+            bool cauchy;
+            bool rel_scale;
+            float prior_reg;
+            double degen_w;
+            bool ransac;
+        };
+        const std::vector<ModeSpec> modes = {
+            {"def_huber",  true,  true,  false, true,  0.05f, 6.0, false},
+            {"def_cauchy", true,  true,  true,  true,  0.05f, 6.0, false},
+            {"depth_only", true,  false, true,  true,  0.05f, 6.0, false},
+            {"sift_only",  false, true,  true,  true,  0.05f, 6.0, false},
+            {"no_degen",   true,  true,  true,  true,  0.05f, 0.0, false},
+            {"no_prior",   true,  true,  true,  true,  0.00f, 0.0, false},
+            {"6dof_ndeg",  true,  true,  true,  false, 0.005f,0.0, false},
+            {"ransac_hyb", true,  true,  true,  true,  0.05f, 6.0, true},
+        };
+
+        std::printf("%-14s | %-10s | c | t_err (mm)     | r_err (deg)   | inl  sift | d_rmse(mm)  spx(px)    | dofs(d,s) | sc\n",
+                    "Pert", "Mode");
+        std::printf("---------------+------------+---+----------------+---------------+-----------+------------------------+-----------+-------\n");
+        for (const auto& pt : perts) {
+            Eigen::Matrix4f P = Eigen::Matrix4f::Identity();
+            if (pt.dr_deg > 0.0f) {
+                P.block<3, 3>(0, 0) = Eigen::AngleAxisf(pt.dr_deg * kPiF / 180.0f, pt.axis).toRotationMatrix();
+            }
+            P.block<3, 1>(0, 3) = pt.dt;
+            const Eigen::Matrix4f T_prior = P * T_gt;
+            float t0 = 0.0f, r0 = 0.0f;
+            pose_err(T_prior, T_gt, t0, r0);
+
+            for (const auto& m : modes) {
+                IcpConfig cfg;
+                cfg.use_ceres_solver = (icp_solver != "legacy");
+                cfg.ceres_use_cauchy_loss = m.cauchy;
+                cfg.enable_depth_term = m.depth;
+                cfg.use_plane_to_plane_gicp = (icp_gicp != 0);
+                cfg.enable_sift_visual_term = m.sift;
+                cfg.sift_reproj_weight = 6.0;
+                cfg.enable_relative_depth_scale = m.rel_scale;
+                cfg.prior_translation_reg = m.prior_reg;
+                cfg.prior_rotation_reg = m.prior_reg;
+                cfg.degenerate_prior_weight = m.degen_w;
+                cfg.enable_sift_ransac = m.ransac;
+                cfg.max_correspondence_dist_m = std::max(0.08f, t0 * 0.003f);
+                cfg.max_iterations = 10;
+
+                const IcpRefinementResult res = RefineRelativePoseProjectiveIcp(cl_i, cl_j, T_prior, cfg);
+                float t1 = t0, r1 = r0;
+                pose_err(res.T_ij, T_gt, t1, r1);
+                std::printf("%-14s | %-10s | %d | %5.1f -> %5.1f | %4.2f -> %5.2f | %4d %4d | %5.1f->%5.1f %4.1f->%4.1f | %d(%d,%d)   | %.4f\n",
+                            pt.name, m.name, res.converged ? 1 : 0,
+                            t0, t1, r0, r1, res.inlier_count, res.sift_inlier_count,
+                            res.initial_rmse_m * 1000.0f, res.rmse_m * 1000.0f,
+                            res.initial_sift_reproj_rmse_px, res.sift_reproj_rmse_px,
+                            res.well_constrained_dofs, res.depth_well_constrained_dofs, res.sift_well_constrained_dofs,
+                            res.estimated_source_scale);
+            }
+        }
+        return 0;
+    }
 
     if (mode == "eval_icp") {
         std::vector<OrganizedSurfaceCloud> clouds;
@@ -1242,6 +1552,8 @@ int main(int argc, char** argv) {
                 cfg.sift_reproj_weight = reg.sift_weight;
                 cfg.max_iterations = reg.max_iters;
                 cfg.use_plane_to_plane_gicp = reg.use_gicp;
+                cfg.use_ceres_solver = (icp_solver != "legacy");
+                cfg.ceres_use_cauchy_loss = (icp_cauchy != 0);
                 cfg.enable_sift_visual_term = reg.enable_sift;
                 cfg.enable_sift_ransac = reg.enable_ransac;
                 cfg.use_ac_ransac = (ac_ransac != 0);

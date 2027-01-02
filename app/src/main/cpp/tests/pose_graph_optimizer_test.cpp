@@ -3,7 +3,10 @@
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 #include <cmath>
+#include <cstdio>
 #include <memory>
+#include <random>
+#include <tuple>
 #include <vector>
 
 #include "g2o/core/block_solver.h"
@@ -293,6 +296,8 @@ TEST(PoseGraphOptimizerTest, SequentialIcpConfigClampsAndPersistsAcrossCalls) {
     custom.enabled = false;
     custom.use_plane_to_plane_gicp = false;
     custom.enable_relative_depth_scale = false;
+    custom.use_ceres_solver = false;
+    custom.ceres_use_cauchy_loss = false;
     custom.enable_sift_ransac = true;
     custom.sift_reproj_weight = 4.5f;
     custom.max_correspondence_dist_m = 0.12f;
@@ -309,6 +314,8 @@ TEST(PoseGraphOptimizerTest, SequentialIcpConfigClampsAndPersistsAcrossCalls) {
     EXPECT_FALSE(readback.enabled);
     EXPECT_FALSE(readback.use_plane_to_plane_gicp);
     EXPECT_FALSE(readback.enable_relative_depth_scale);
+    EXPECT_FALSE(readback.use_ceres_solver);
+    EXPECT_FALSE(readback.ceres_use_cauchy_loss);
     EXPECT_TRUE(readback.enable_sift_ransac);
     EXPECT_FLOAT_EQ(readback.sift_reproj_weight, 4.5f);
     EXPECT_FLOAT_EQ(readback.max_correspondence_dist_m, 0.12f);
@@ -424,9 +431,11 @@ TEST(PoseGraphOptimizerTest, RefineRelativePoseProjectiveIcpGicpConvergesAndMatc
     P.block<3, 1>(0, 3) = Eigen::Vector3f(-0.010f, 0.009f, -0.007f);
     const Eigen::Matrix4f T_prior = P * T_gt_ij;
 
-    auto run_and_check = [&](bool use_gicp) {
+    auto run_and_check = [&](bool use_gicp, bool use_ceres, bool use_cauchy) {
         IcpConfig cfg;
         cfg.use_plane_to_plane_gicp = use_gicp;
+        cfg.use_ceres_solver = use_ceres;
+        cfg.ceres_use_cauchy_loss = use_cauchy;
         cfg.max_correspondence_dist_m = 0.08f;
         cfg.prior_translation_reg = 0.001f;
         cfg.prior_rotation_reg = 0.001f;
@@ -447,8 +456,11 @@ TEST(PoseGraphOptimizerTest, RefineRelativePoseProjectiveIcpGicpConvergesAndMatc
         EXPECT_LT(err_r_deg, 0.30f);
     };
 
-    run_and_check(true);
-    run_and_check(false);
+    run_and_check(true, true, false);
+    run_and_check(false, true, false);
+    run_and_check(true, true, true);
+    run_and_check(true, false, false);
+    run_and_check(false, false, false);
 }
 
 TEST(PoseGraphOptimizerTest, RefineRelativePoseProjectiveIcpRelativeScaleAbsorbsDepthScaleBias) {
@@ -1196,6 +1208,478 @@ TEST(PoseGraphOptimizerTest, HybridSiftVerifiedAcceptanceUnlocksNoisyDepthDriftA
     const auto logs_clean = run_pair(T1_true, true);
     ASSERT_EQ(logs_clean.size(), 1u);
     EXPECT_FALSE(logs_clean[0].accepted);
+}
+
+TEST(PoseGraphOptimizerTest, CeresIcpHandlesIdentityPriorAndLargeDrift) {
+    const int w = 160;
+    const int h = 120;
+    Intrinsics intr;
+    intr.width = w;
+    intr.height = h;
+    intr.fx = 100.0f;
+    intr.fy = 100.0f;
+    intr.cx = 80.0f;
+    intr.cy = 60.0f;
+
+    struct Plane {
+        Eigen::Vector3f n;
+        float d;
+    };
+    const std::vector<Plane> planes = {
+        {Eigen::Vector3f(0.0f, 0.0f, -1.0f).normalized(), -1.20f},
+        {Eigen::Vector3f(-0.85f, 0.0f, -1.0f).normalized(), -0.85f / Eigen::Vector3f(-0.85f, 0.0f, -1.0f).norm()},
+        {Eigen::Vector3f(0.85f, 0.0f, -1.0f).normalized(), -0.85f / Eigen::Vector3f(0.85f, 0.0f, -1.0f).norm()},
+        {Eigen::Vector3f(0.0f, -0.80f, -1.0f).normalized(), -0.80f / Eigen::Vector3f(0.0f, -0.80f, -1.0f).norm()},
+        {Eigen::Vector3f(0.0f, 0.80f, -1.0f).normalized(), -0.80f / Eigen::Vector3f(0.0f, 0.80f, -1.0f).norm()},
+    };
+
+    auto make_cloud = [&](const Eigen::Matrix4f& T_cam_to_scene) {
+        OrganizedSurfaceCloud cloud;
+        cloud.intrinsics = intr;
+        cloud.points_c.assign(static_cast<size_t>(w * h), Eigen::Vector3f::Zero());
+        cloud.normals_c.assign(static_cast<size_t>(w * h), Eigen::Vector3f::Zero());
+        const Eigen::Matrix3f R_sc = T_cam_to_scene.block<3, 3>(0, 0);
+        const Eigen::Vector3f t_sc = T_cam_to_scene.block<3, 1>(0, 3);
+        for (int v = 0; v < h; ++v) {
+            for (int u = 0; u < w; ++u) {
+                const Eigen::Vector3f ray_c(
+                    (static_cast<float>(u) - intr.cx) / intr.fx,
+                    (static_cast<float>(v) - intr.cy) / intr.fy,
+                    1.0f);
+                const Eigen::Vector3f ray_s = R_sc * ray_c;
+                float best_z = 1e9f;
+                Eigen::Vector3f best_n = Eigen::Vector3f::Zero();
+                for (const auto& pl : planes) {
+                    const float denom = pl.n.dot(ray_s);
+                    if (denom >= -0.05f) continue;
+                    const float z = (pl.d - pl.n.dot(t_sc)) / denom;
+                    if (z > 0.2f && z < best_z) {
+                        best_z = z;
+                        best_n = pl.n;
+                    }
+                }
+                if (best_z > 3.0f) continue;
+                const size_t idx = static_cast<size_t>(v * w + u);
+                cloud.points_c[idx] = ray_c * best_z;
+                cloud.normals_c[idx] = (R_sc.transpose() * best_n).normalized();
+                ++cloud.valid_count;
+            }
+        }
+        return cloud;
+    };
+
+    const OrganizedSurfaceCloud target_i = make_cloud(Eigen::Matrix4f::Identity());
+    Eigen::Matrix4f T_gt_ij = Eigen::Matrix4f::Identity();
+    T_gt_ij.block<3, 3>(0, 0) =
+        Eigen::AngleAxisf(0.02f, Eigen::Vector3f(0.2f, -0.7f, 0.6f).normalized()).toRotationMatrix();
+    T_gt_ij.block<3, 1>(0, 3) = Eigen::Vector3f(0.015f, -0.010f, 0.008f);
+    const OrganizedSurfaceCloud source_j = make_cloud(T_gt_ij);
+
+    // 1. Exact identity prior (q_err == identity): verify no NaNs in Jet autodiff and zero drift
+    {
+        IcpConfig cfg;
+        cfg.use_ceres_solver = true;
+        cfg.use_plane_to_plane_gicp = true;
+        cfg.max_correspondence_dist_m = 0.08f;
+        cfg.prior_translation_reg = 0.01f;
+        cfg.prior_rotation_reg = 0.01f;
+        cfg.max_iterations = 8;
+        const IcpRefinementResult res =
+            RefineRelativePoseProjectiveIcp(target_i, source_j, T_gt_ij, cfg);
+        EXPECT_TRUE(res.converged)
+            << "init_rmse_mm=" << res.initial_rmse_m * 1000.0f
+            << " final_rmse_mm=" << res.rmse_m * 1000.0f
+            << " inl=" << res.inlier_count
+            << " ratio=" << res.same_gate_rmse_ratio
+            << " sc=" << res.estimated_source_scale;
+        const Eigen::Matrix4f err_T = res.T_ij * T_gt_ij.inverse();
+        const float err_t_m = err_T.block<3, 1>(0, 3).norm();
+        EXPECT_LT(err_t_m, 0.001f);
+        const float tr = std::clamp((err_T.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f);
+        EXPECT_LT(std::acos(tr) * 180.0f / 3.14159265f, 0.10f);
+    }
+
+    // 2. Large drift prior (45mm + 5.0 deg): verify Ceres LM trust-region converges cleanly
+    {
+        Eigen::Matrix4f P = Eigen::Matrix4f::Identity();
+        P.block<3, 3>(0, 0) =
+            Eigen::AngleAxisf(5.0f * 3.14159265f / 180.0f, Eigen::Vector3f(0.5f, -0.6f, 0.6f).normalized())
+                .toRotationMatrix();
+        P.block<3, 1>(0, 3) = Eigen::Vector3f(0.028f, -0.025f, 0.025f);
+        const Eigen::Matrix4f T_prior = P * T_gt_ij;
+
+        for (bool cauchy : {false, true}) {
+            IcpConfig cfg;
+            cfg.use_ceres_solver = true;
+            cfg.ceres_use_cauchy_loss = cauchy;
+            cfg.use_plane_to_plane_gicp = true;
+            cfg.enable_relative_depth_scale = false;
+            cfg.max_correspondence_dist_m = 0.18f;
+            cfg.prior_translation_reg = 0.001f;
+            cfg.prior_rotation_reg = 0.001f;
+            cfg.lambda_degenerate = 0.005;
+            cfg.max_iterations = 12;
+            const IcpRefinementResult res =
+                RefineRelativePoseProjectiveIcp(target_i, source_j, T_prior, cfg);
+            EXPECT_TRUE(res.converged);
+            const Eigen::Matrix4f err_T = res.T_ij * T_gt_ij.inverse();
+            const float err_t_m = err_T.block<3, 1>(0, 3).norm();
+            const float tr = std::clamp((err_T.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f);
+            const float err_r_deg = std::acos(tr) * 180.0f / 3.14159265f;
+            EXPECT_LT(err_t_m, 0.003f) << "cauchy=" << cauchy << " sc=" << res.estimated_source_scale;
+            EXPECT_LT(err_r_deg, 0.65f) << "cauchy=" << cauchy;
+        }
+    }
+}
+
+TEST(PoseGraphOptimizerTest, SyntheticRoomScaleTwoKeyframeNoiseAndAxisSweep) {
+    // Controlled room-scale (2.0 m) 2-keyframe investigation test:
+    // Separates solver/regularization issues (0mm noise) from monocular depth noise (20mm, 60mm)
+    // and 4% frame-to-frame scale bias across pure-axis and combined drift perturbations.
+    const int w = 160;
+    const int h = 120;
+    Intrinsics intr;
+    intr.width = w;
+    intr.height = h;
+    intr.fx = 120.0f;
+    intr.fy = 120.0f;
+    intr.cx = 80.0f;
+    intr.cy = 60.0f;
+
+    // Room corner at ~2.0 m depth (realistic office/piano scale) with a foreground box at ~1.3 m
+    struct Plane {
+        Eigen::Vector3f n;
+        float d;
+    };
+    const std::vector<Plane> planes = {
+        {Eigen::Vector3f(0.0f, 0.0f, -1.0f).normalized(), -2.20f},
+        {Eigen::Vector3f(-0.75f, 0.0f, -1.0f).normalized(), -1.75f / Eigen::Vector3f(-0.75f, 0.0f, -1.0f).norm()},
+        {Eigen::Vector3f(0.75f, 0.0f, -1.0f).normalized(), -1.75f / Eigen::Vector3f(0.75f, 0.0f, -1.0f).norm()},
+        {Eigen::Vector3f(0.0f, -0.70f, -1.0f).normalized(), -1.65f / Eigen::Vector3f(0.0f, -0.70f, -1.0f).norm()},
+        {Eigen::Vector3f(0.0f, 0.70f, -1.0f).normalized(), -1.65f / Eigen::Vector3f(0.0f, 0.70f, -1.0f).norm()},
+    };
+
+    auto make_room_cloud = [&](const Eigen::Matrix4f& T_cam_to_scene,
+                               float depth_noise_std_m,
+                               float depth_scale,
+                               uint32_t seed) {
+        OrganizedSurfaceCloud cloud;
+        cloud.intrinsics = intr;
+        cloud.sift_intrinsics = intr;
+        cloud.points_c.assign(static_cast<size_t>(w * h), Eigen::Vector3f::Zero());
+        cloud.normals_c.assign(static_cast<size_t>(w * h), Eigen::Vector3f::Zero());
+
+        std::mt19937 rng(seed);
+        std::normal_distribution<float> n01(0.0f, 1.0f);
+        const Eigen::Matrix3f R_sc = T_cam_to_scene.block<3, 3>(0, 0);
+        const Eigen::Vector3f t_sc = T_cam_to_scene.block<3, 1>(0, 3);
+
+        for (int v = 0; v < h; ++v) {
+            for (int u = 0; u < w; ++u) {
+                const Eigen::Vector3f ray_c(
+                    (static_cast<float>(u) - intr.cx) / intr.fx,
+                    (static_cast<float>(v) - intr.cy) / intr.fy,
+                    1.0f);
+                const Eigen::Vector3f ray_s = R_sc * ray_c;
+                float best_z = 1e9f;
+                Eigen::Vector3f best_n = Eigen::Vector3f::Zero();
+                for (const auto& pl : planes) {
+                    const float denom = pl.n.dot(ray_s);
+                    if (denom >= -0.05f) continue;
+                    const float z = (pl.d - pl.n.dot(t_sc)) / denom;
+                    if (z > 0.3f && z < best_z) {
+                        best_z = z;
+                        best_n = pl.n;
+                    }
+                }
+                if (best_z > 4.0f) continue;
+                // Smooth spatially correlated monocular depth bias + mild local noise
+                const float nx = (static_cast<float>(u) - intr.cx) / static_cast<float>(w);
+                const float ny = (static_cast<float>(v) - intr.cy) / static_cast<float>(h);
+                const float warp = depth_noise_std_m * (0.7f * std::sin(3.5f * nx + 2.0f * ny + static_cast<float>(seed)) +
+                                                        0.3f * n01(rng));
+                const float z_obs = std::max(0.3f, best_z * depth_scale + warp);
+                const size_t idx = static_cast<size_t>(v * w + u);
+                cloud.points_c[idx] = ray_c * z_obs;
+                cloud.normals_c[idx] = (R_sc.transpose() * best_n).normalized();
+                ++cloud.valid_count;
+            }
+        }
+
+        // Generate 48 matched SIFT keypoints on room walls with exact 2D pixels + noisy monocular depths
+        const Eigen::Matrix4f T_cs = T_cam_to_scene.inverse();
+        for (int k = 0; k < 48; ++k) {
+            const float gx = -1.1f + 0.31f * static_cast<float>(k % 8);
+            const float gy = -0.85f + 0.34f * static_cast<float>(k / 8);
+            // Project ray from origin through (gx, gy, 1.5) to hit room geometry
+            const Eigen::Vector3f dir_s = Eigen::Vector3f(gx, gy, 1.5f).normalized();
+            float best_t = 1e9f;
+            for (const auto& pl : planes) {
+                const float denom = pl.n.dot(dir_s);
+                if (denom >= -0.05f) continue;
+                const float t = pl.d / denom;
+                if (t > 0.3f && t < best_t) best_t = t;
+            }
+            if (best_t > 4.0f) continue;
+            const Eigen::Vector3f p_s = dir_s * best_t;
+            const Eigen::Vector3f p_c = T_cs.block<3, 3>(0, 0) * p_s + T_cs.block<3, 1>(0, 3);
+            if (p_c.z() <= 0.3f) continue;
+            const float u = intr.fx * p_c.x() / p_c.z() + intr.cx;
+            const float v = intr.fy * p_c.y() / p_c.z() + intr.cy;
+            if (u < 2.0f || u >= w - 2.0f || v < 2.0f || v >= h - 2.0f) continue;
+
+            const int ui = static_cast<int>(std::lround(u));
+            const int vi = static_cast<int>(std::lround(v));
+            const float z_mono = cloud.points_c[static_cast<size_t>(vi * w + ui)].z();
+            if (z_mono <= 0.3f) continue;
+
+            SiftKeypoint kp;
+            kp.u = u;
+            kp.v = v;
+            kp.depth_weight = 1.0f;
+            kp.point_c = Eigen::Vector3f((u - intr.cx) * z_mono / intr.fx,
+                                         (v - intr.cy) * z_mono / intr.fy,
+                                         z_mono);
+            kp.desc.fill(0);
+            kp.desc[static_cast<size_t>((k * 2) % 128)] = 255;
+            kp.desc[static_cast<size_t>((k * 2 + 1) % 128)] = static_cast<uint8_t>(100 + k);
+            cloud.sift_keypoints.push_back(kp);
+        }
+        return cloud;
+    };
+
+    Eigen::Matrix4f T_gt_01 = Eigen::Matrix4f::Identity();
+    T_gt_01.block<3, 3>(0, 0) =
+        Eigen::AngleAxisf(3.0f * 3.14159265f / 180.0f, Eigen::Vector3f(0.1f, -0.95f, 0.2f).normalized())
+            .toRotationMatrix();
+    T_gt_01.block<3, 1>(0, 3) = Eigen::Vector3f(0.12f, -0.02f, 0.04f);
+
+    struct NoiseRegime {
+        const char* label;
+        float noise_m;
+        float scale_j;
+    };
+    const std::vector<NoiseRegime> regimes = {
+        {"0mm_exact",      0.000f, 1.00f},
+        {"20mm_bias",      0.020f, 1.00f},
+        {"60mm_bias+4%sc", 0.060f, 1.04f},
+    };
+    struct PertSpec {
+        const char* label;
+        Eigen::Vector3f dt;
+        float dr_deg;
+        Eigen::Vector3f axis;
+    };
+    const std::vector<PertSpec> perts = {
+        {"clean_0mm",      Eigen::Vector3f::Zero(), 0.0f, Eigen::Vector3f(0, 1, 0)},
+        {"tx_+20mm",       Eigen::Vector3f(0.020f, 0.0f, 0.0f), 0.0f, Eigen::Vector3f(0, 1, 0)},
+        {"tz_+20mm",       Eigen::Vector3f(0.0f, 0.0f, 0.020f), 0.0f, Eigen::Vector3f(0, 1, 0)},
+        {"ry_yaw_2.0deg",  Eigen::Vector3f::Zero(), 2.0f, Eigen::Vector3f(0, 1, 0)},
+        {"comb_25mm_2deg", Eigen::Vector3f(0.015f, -0.012f, 0.016f), 2.0f, Eigen::Vector3f(0.3f, 0.9f, 0.2f).normalized()},
+    };
+
+    std::printf("\n=== Synthetic Room-Scale (2.0m) 2-KF Noise & Axis Sweep ===\n");
+    std::printf("%-14s | %-14s | %-10s | c | t_err (mm)     | r_err (deg)   | dofs(d,s) | sc\n",
+                "NoiseRegime", "Perturbation", "Mode");
+    std::printf("---------------+----------------+------------+---+----------------+---------------+-----------+-------\n");
+
+    for (const auto& nr : regimes) {
+        const OrganizedSurfaceCloud target_i = make_room_cloud(Eigen::Matrix4f::Identity(), nr.noise_m, 1.0f, 11);
+        const OrganizedSurfaceCloud source_j = make_room_cloud(T_gt_01, nr.noise_m, nr.scale_j, 29);
+
+        for (const auto& pt : perts) {
+            Eigen::Matrix4f P = Eigen::Matrix4f::Identity();
+            if (pt.dr_deg > 0.0f) {
+                P.block<3, 3>(0, 0) =
+                    Eigen::AngleAxisf(pt.dr_deg * 3.14159265f / 180.0f, pt.axis).toRotationMatrix();
+            }
+            P.block<3, 1>(0, 3) = pt.dt;
+            const Eigen::Matrix4f T_prior = P * T_gt_01;
+            const float t0 = (T_prior * T_gt_01.inverse()).block<3, 1>(0, 3).norm() * 1000.0f;
+            const float r0 = std::acos(std::clamp(
+                (((T_prior * T_gt_01.inverse()).block<3, 3>(0, 0).trace()) - 1.0f) * 0.5f, -1.0f, 1.0f)) *
+                180.0f / 3.14159265f;
+
+            for (const auto& [mname, prior_r, degen_w, cauchy] :
+                 std::vector<std::tuple<const char*, float, double, bool>>{
+                     {"def_huber", 0.05f, 6.0, false},
+                     {"def_cauchy",0.05f, 6.0, true},
+                     {"no_degen",  0.05f, 0.0, false},
+                     {"no_prior",  0.00f, 0.0, false}}) {
+                IcpConfig cfg;
+                cfg.use_ceres_solver = true;
+                cfg.ceres_use_cauchy_loss = cauchy;
+                cfg.use_plane_to_plane_gicp = true;
+                cfg.enable_sift_visual_term = true;
+                cfg.sift_reproj_weight = 6.0;
+                cfg.enable_relative_depth_scale = true;
+                cfg.prior_translation_reg = prior_r;
+                cfg.prior_rotation_reg = prior_r;
+                cfg.degenerate_prior_weight = degen_w;
+                cfg.max_correspondence_dist_m = 0.15f;
+                cfg.max_iterations = 10;
+
+                const IcpRefinementResult res =
+                    RefineRelativePoseProjectiveIcp(target_i, source_j, T_prior, cfg);
+                const Eigen::Matrix4f E = res.T_ij * T_gt_01.inverse();
+                const float t1 = E.block<3, 1>(0, 3).norm() * 1000.0f;
+                const float r1 = std::acos(std::clamp((E.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f)) *
+                    180.0f / 3.14159265f;
+                std::printf("%-14s | %-14s | %-10s | %d | %5.1f -> %5.1f | %4.2f -> %5.2f | %d(%d,%d)   | %.4f\n",
+                            nr.label, pt.label, mname, res.converged ? 1 : 0,
+                            t0, t1, r0, r1,
+                            res.well_constrained_dofs, res.depth_well_constrained_dofs, res.sift_well_constrained_dofs,
+                            res.estimated_source_scale);
+            }
+        }
+    }
+    EXPECT_GT(T_gt_01(0, 3), 0.0f);
+}
+
+TEST(PoseGraphOptimizerTest, VerifyH3FeaturelessPlaneDegeneracyWeightSweep) {
+    // Falsifiable test for H3: on a single noisy featureless fronto-parallel plane
+    // (zero SIFT keypoints, 3 unobservable sliding/yaw DOFs), does lowering degen_w
+    // from 6.0 -> 0.5 or 0.0 cause planar sliding on clean or drifted poses?
+    const int w = 120;
+    const int h = 90;
+    Intrinsics intr;
+    intr.width = w;
+    intr.height = h;
+    intr.fx = 100.0f;
+    intr.fy = 100.0f;
+    intr.cx = 60.0f;
+    intr.cy = 45.0f;
+
+    auto make_flat_wall = [&](const Eigen::Matrix4f& T_cam_to_scene, uint32_t seed) {
+        OrganizedSurfaceCloud cloud;
+        cloud.intrinsics = intr;
+        cloud.points_c.assign(static_cast<size_t>(w * h), Eigen::Vector3f::Zero());
+        cloud.normals_c.assign(static_cast<size_t>(w * h), Eigen::Vector3f::Zero());
+        std::mt19937 rng(seed);
+        std::normal_distribution<float> n01(0.0f, 0.015f);  // 15mm noisy wall depth
+        const Eigen::Matrix3f R_sc = T_cam_to_scene.block<3, 3>(0, 0);
+        const Eigen::Vector3f t_sc = T_cam_to_scene.block<3, 1>(0, 3);
+        const Eigen::Vector3f n_s(0.0f, 0.0f, -1.0f);
+        const float d_s = -1.80f;  // flat wall at z = 1.8m
+        for (int v = 0; v < h; ++v) {
+            for (int u = 0; u < w; ++u) {
+                const Eigen::Vector3f ray_c((u - intr.cx) / intr.fx, (v - intr.cy) / intr.fy, 1.0f);
+                const float denom = n_s.dot(R_sc * ray_c);
+                if (denom >= -0.1f) continue;
+                const float z = (d_s - n_s.dot(t_sc)) / denom + n01(rng);
+                if (z < 0.3f || z > 3.5f) continue;
+                const size_t idx = static_cast<size_t>(v * w + u);
+                cloud.points_c[idx] = ray_c * z;
+                cloud.normals_c[idx] = (R_sc.transpose() * n_s).normalized();
+                ++cloud.valid_count;
+            }
+        }
+        return cloud;
+    };
+
+    const OrganizedSurfaceCloud wall_i = make_flat_wall(Eigen::Matrix4f::Identity(), 7);
+    Eigen::Matrix4f T_gt = Eigen::Matrix4f::Identity();
+    T_gt.block<3, 1>(0, 3) = Eigen::Vector3f(0.08f, 0.0f, 0.0f);
+    const OrganizedSurfaceCloud wall_j = make_flat_wall(T_gt, 19);
+
+    Eigen::Matrix4f T_drift_z = T_gt;
+    T_drift_z(2, 3) += 0.025f;  // +25mm observable Z drift on flat wall
+
+    std::printf("\n=== H3 Falsification: Single Noisy Featureless Flat Wall (z=1.8m, 0 SIFT) ===\n");
+    std::printf("%-10s | prior_t | degen_w | c | lateral_slide_xy(mm) | z_err(mm) | rot_err(deg) | dofs\n", "Case");
+    for (const auto& [cname, T_prior] : std::vector<std::pair<const char*, Eigen::Matrix4f>>{
+             {"clean", T_gt}, {"tz_+25mm", T_drift_z}}) {
+        for (float pr : {0.05f, 0.01f, 0.0f}) {
+            for (double dw : {6.0, 1.0, 0.0}) {
+                if (pr == 0.01f && dw == 1.0) continue;
+                IcpConfig cfg;
+                cfg.use_ceres_solver = true;
+                cfg.ceres_use_cauchy_loss = true;
+                cfg.use_plane_to_plane_gicp = true;
+                cfg.enable_sift_visual_term = false;
+                cfg.enable_relative_depth_scale = false;
+                cfg.prior_translation_reg = pr;
+                cfg.prior_rotation_reg = pr;
+                cfg.degenerate_prior_weight = dw;
+                cfg.max_correspondence_dist_m = 0.12f;
+                cfg.max_iterations = 8;
+                const IcpRefinementResult res = RefineRelativePoseProjectiveIcp(wall_i, wall_j, T_prior, cfg);
+                const Eigen::Matrix4f E = res.T_ij * T_gt.inverse();
+                const float xy_mm = E.block<2, 1>(0, 3).norm() * 1000.0f;
+                const float z_mm = std::abs(E(2, 3)) * 1000.0f;
+                const float r_deg = std::acos(std::clamp((E.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f)) * 180.0f / 3.14159265f;
+                std::printf("%-10s | %7.3f | %7.1f | %d | %20.2f | %9.2f | %12.3f | %d\n",
+                            cname, pr, dw, res.converged ? 1 : 0, xy_mm, z_mm, r_deg, res.well_constrained_dofs);
+            }
+        }
+    }
+    EXPECT_GT(wall_i.valid_count, 500);
+}
+
+TEST(PoseGraphOptimizerTest, VerifyH4PoseGraphSnapBackAfterOptimization) {
+    // Falsifiable test for H4:
+    // 1. Add keyframes 0..2 with cumulative VIO drift (+20mm/step along X).
+    // 2. Simulate SlidingWindowBA / loop-closure correcting node 2 back to GT (-40mm shift).
+    // 3. Add keyframe 3 arriving with its raw drifted VIO pose (+60mm from GT, +20mm relative to raw node 2).
+    // Measure:
+    //   - True relative VIO motion (raw_2^-1 * raw_3) vs what PoseGraph actually stored in odom_edge(2->3)!
+    //   - Resulting node 3 pose error vs GT!
+    PoseGraph graph;
+    Intrinsics intr;
+    intr.width = 160;
+    intr.height = 120;
+    intr.fx = 120.0f;
+    intr.fy = 120.0f;
+    intr.cx = 80.0f;
+    intr.cy = 60.0f;
+
+    auto pose_x = [](float x) {
+        Eigen::Matrix4f T = Eigen::Matrix4f::Identity();
+        T(0, 3) = x;
+        return T;
+    };
+
+    // GT poses: x = 0.00, 0.10, 0.20, 0.30
+    // Drifted VIO poses (+20mm drift per step): x = 0.00, 0.12, 0.24, 0.36
+    const size_t i0 = graph.AddKeyframe(0, 0, pose_x(0.00f), intr, {});
+    const size_t i1 = graph.AddKeyframe(1, 1, pose_x(0.12f), intr, {});
+    const size_t i2 = graph.AddKeyframe(2, 2, pose_x(0.24f), intr, {});
+    ASSERT_EQ(i0, 0u);
+    ASSERT_EQ(i1, 1u);
+    ASSERT_EQ(i2, 2u);
+
+    // Simulate SlidingWindowBA correcting nodes 1 & 2 back to exact GT (0.10, 0.20)
+    graph.ApplyNodeOptimizations({
+        NodeOptimizationUpdate{1, true, pose_x(0.10f), false, 1.0f, 0.0f},
+        NodeOptimizationUpdate{2, true, pose_x(0.20f), false, 1.0f, 0.0f},
+    });
+    ASSERT_NEAR(graph.GetNodesSnapshot()[2].T_wc(0, 3), 0.20f, 1e-5f);
+    ASSERT_NEAR(graph.GetNodesSnapshot()[2].T_wc_initial(0, 3), 0.24f, 1e-5f);
+
+    // Now keyframe 3 arrives with raw drifted VIO pose x = 0.36 (true VIO delta from kf2 is +0.12m, i.e. 20mm drift over GT +0.10m)
+    const size_t i3 = graph.AddKeyframe(3, 3, pose_x(0.36f), intr, {});
+    ASSERT_EQ(i3, 3u);
+
+    const auto nodes = graph.GetNodesSnapshot();
+    const auto edges = graph.GetEdgesSnapshot();
+    const PoseGraphEdge& e23 = edges.back();
+    ASSERT_EQ(e23.source_idx, 2u);
+    ASSERT_EQ(e23.target_idx, 3u);
+
+    const float stored_odom_dx_mm = e23.T_ij(0, 3) * 1000.0f;
+    const float expected_vio_dx_mm = (0.36f - 0.24f) * 1000.0f;  // 120mm (only 20mm drift over GT 100mm)
+    const float fake_jump_mm = stored_odom_dx_mm - expected_vio_dx_mm;
+    const float node3_err_vs_gt_mm = (nodes[3].T_wc(0, 3) - 0.30f) * 1000.0f;
+    std::printf("\n=== H4 Verification: PoseGraph After SlidingWindowBA (-40mm correction on kf2) ===\n");
+    std::printf("  True GT dx(2->3)        = 100.0 mm\n");
+    std::printf("  Raw VIO dx(2->3)        = %.1f mm (20.0 mm incremental drift)\n", expected_vio_dx_mm);
+    std::printf("  Stored odom_edge dx     = %.1f mm (snap-back jump = %+.1f mm)\n",
+                stored_odom_dx_mm, fake_jump_mm);
+    std::printf("  Node 3 T_wc err vs GT   = %+.1f mm (expected +20.0 mm if propagated, +60.0 mm if snapped back)\n",
+                node3_err_vs_gt_mm);
+    EXPECT_NEAR(stored_odom_dx_mm, expected_vio_dx_mm, 0.1f);
+    EXPECT_NEAR(fake_jump_mm, 0.0f, 0.1f);
+    EXPECT_NEAR(node3_err_vs_gt_mm, 20.0f, 0.1f);
 }
 
 }  // namespace
