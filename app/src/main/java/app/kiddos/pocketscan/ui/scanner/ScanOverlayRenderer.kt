@@ -28,7 +28,7 @@ import kotlin.math.sin
  *  5. Optionally renders a Picture-in-Picture (PiP) debug metric depth heatmap in the corner.
  */
 class ScanOverlayRenderer(
-    private val engine: NativeReconstructionEngine,
+    @Volatile private var engine: NativeReconstructionEngine? = null,
     private val displayRotationProvider: () -> Int,
     private val onProgressUpdated: (ScanProgress) -> Unit
 ) : GLSurfaceView.Renderer {
@@ -123,6 +123,13 @@ class ScanOverlayRenderer(
     private val pipHeatmapByteBuffer: ByteBuffer =
         ByteBuffer.allocateDirect(PIP_TEX_DIM * PIP_TEX_DIM * 4).order(ByteOrder.nativeOrder())
 
+    fun attachEngine(newEngine: NativeReconstructionEngine?) {
+        engine = newEngine
+        uploadedPreviewMeshVersion = -1L
+        previewMeshIndexCount = 0
+        lastDisplayRotation = -1
+    }
+
     fun setShowDepthPip(enabled: Boolean) {
         showPipHeatmap.set(enabled)
     }
@@ -167,34 +174,39 @@ class ScanOverlayRenderer(
         Matrix.perspectiveM(projMatrix, 0, 55.0f, aspect, 0.05f, 10.0f)
 
         val rotation = displayRotationProvider()
-        engine.onSurfaceChanged(rotation, viewportWidth, viewportHeight)
+        lastDisplayRotation = rotation
+        engine?.onSurfaceChanged(rotation, viewportWidth, viewportHeight)
     }
 
     override fun onDrawFrame(gl: GL10?) {
         frameCount++
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
+        val currentEngine = engine
         val currentRotation = displayRotationProvider()
-        if (currentRotation != lastDisplayRotation) {
+        if (currentRotation != lastDisplayRotation && currentEngine != null) {
             lastDisplayRotation = currentRotation
-            engine.onSurfaceChanged(currentRotation, viewportWidth, viewportHeight)
+            currentEngine.onSurfaceChanged(currentRotation, viewportWidth, viewportHeight)
         }
 
-        // 1. Step native pipeline on GL thread and broadcast lock-free telemetry
-        val progress = engine.onDrawFrame(cameraTextureId)
+        // 1. Step native pipeline on GL thread and broadcast throttled telemetry
+        val progress = currentEngine?.onDrawFrame(cameraTextureId)
+            ?: ScanProgress(0, 0f, 1f, 0, ScanProgress.TRACKING_STATE_PAUSED)
         onProgressUpdated(progress)
 
         // 2. Render 60 FPS background quad
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
-        if (isHardwareArActive.get()) {
-            drawExternalCameraBackground()
+        if (isHardwareArActive.get() && currentEngine != null) {
+            drawExternalCameraBackground(currentEngine)
         } else {
             drawSpatialGridBackground()
         }
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
 
         // 3. Compute view-projection matrix (AR camera VP matrix when tracking, gentle orbit in simulated mode)
-        val hasRealCameraPose = isHardwareArActive.get() && engine.getCameraViewProjectionMatrix(cameraVpMatrix)
+        val hasRealCameraPose = isHardwareArActive.get() &&
+            currentEngine != null &&
+            currentEngine.getCameraViewProjectionMatrix(cameraVpMatrix)
         if (hasRealCameraPose) {
             System.arraycopy(cameraVpMatrix, 0, vpMatrix, 0, 16)
             cameraWorldPos[0] = progress.posX
@@ -222,25 +234,27 @@ class ScanOverlayRenderer(
         }
 
         // 3.5. Render live semi-transparent 3D preview mesh in AR world space
-        if (showMeshPreview.get()) {
-            updateAndDrawPreviewMesh()
+        if (showMeshPreview.get() && currentEngine != null) {
+            updateAndDrawPreviewMesh(currentEngine)
         }
 
         // 4. Render sparse metric 3D feature points (ArPointCloud) and extracted SIFT keypoints
-        drawSparseFeaturePoints()
-        drawSiftFeaturePoints()
+        if (currentEngine != null) {
+            drawSparseFeaturePoints(currentEngine)
+            drawSiftFeaturePoints(currentEngine)
+        }
 
         // 6. Render Picture-in-Picture (PiP) debug metric depth heatmap in the corner
-        if (showPipHeatmap.get()) {
-            updateAndDrawPipDepthHeatmap()
+        if (showPipHeatmap.get() && currentEngine != null) {
+            updateAndDrawPipDepthHeatmap(currentEngine)
         }
     }
 
-    private fun drawExternalCameraBackground() {
+    private fun drawExternalCameraBackground(currentEngine: NativeReconstructionEngine) {
         if (bgExternalProgram == 0 || cameraTextureId == 0) return
         GLES30.glUseProgram(bgExternalProgram)
 
-        if (engine.getCameraTextureUvs(cameraUvArray)) {
+        if (currentEngine.getCameraTextureUvs(cameraUvArray)) {
             cameraUvBuffer.clear()
             cameraUvBuffer.put(cameraUvArray)
             cameraUvBuffer.position(0)
@@ -284,11 +298,11 @@ class ScanOverlayRenderer(
         GLES30.glDisableVertexAttribArray(1)
     }
 
-    private fun drawSparseFeaturePoints() {
+    private fun drawSparseFeaturePoints(currentEngine: NativeReconstructionEngine) {
         if (pointProgram == 0) return
 
         // Poll live sparse feature points on every frame for immediate visual feedback
-        val pts = engine.getLatestSparsePoints(512)
+        val pts = currentEngine.getLatestSparsePoints(512)
         if (pts != null && pts.size >= 4) {
             if (sparsePointsBuffer.capacity() < pts.size) {
                 sparsePointsBuffer = createFloatBuffer(pts)
@@ -323,10 +337,10 @@ class ScanOverlayRenderer(
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
 
-    private fun drawSiftFeaturePoints() {
+    private fun drawSiftFeaturePoints(currentEngine: NativeReconstructionEngine) {
         if (pointProgram == 0) return
 
-        val pts = engine.getLatestSiftPoints(512)
+        val pts = currentEngine.getLatestSiftPoints(512)
         if (pts != null && pts.size >= 4) {
             if (siftPointsBuffer.capacity() < pts.size) {
                 siftPointsBuffer = createFloatBuffer(pts)
@@ -360,14 +374,14 @@ class ScanOverlayRenderer(
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
 
-    private fun updateAndDrawPreviewMesh() {
+    private fun updateAndDrawPreviewMesh(currentEngine: NativeReconstructionEngine) {
         if (meshProgram == 0 || meshVboId == 0 || meshEboId == 0) return
 
-        val verBefore = engine.getPreviewMeshVersion()
+        val verBefore = currentEngine.getPreviewMeshVersion()
         if (verBefore != uploadedPreviewMeshVersion) {
-            val vertices = engine.getPreviewMeshVertices()
-            val indices = engine.getPreviewMeshIndices()
-            val verAfter = engine.getPreviewMeshVersion()
+            val vertices = currentEngine.getPreviewMeshVertices()
+            val indices = currentEngine.getPreviewMeshIndices()
+            val verAfter = currentEngine.getPreviewMeshVersion()
             if (verAfter != verBefore) {
                 // Concurrent update occurred between vertex and index fetches; retry next frame
                 return
@@ -490,10 +504,10 @@ class ScanOverlayRenderer(
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
     }
 
-    private fun updateAndDrawPipDepthHeatmap() {
+    private fun updateAndDrawPipDepthHeatmap(currentEngine: NativeReconstructionEngine) {
         if (pipProgram == 0 || pipTextureId == 0) return
 
-        val rgbaBytes = engine.getLatestDepthHeatmapRgba(PIP_TEX_DIM, PIP_TEX_DIM)
+        val rgbaBytes = currentEngine.getLatestDepthHeatmapRgba(PIP_TEX_DIM, PIP_TEX_DIM)
         if (rgbaBytes != null && rgbaBytes.size == PIP_TEX_DIM * PIP_TEX_DIM * 4) {
             pipHeatmapByteBuffer.clear()
             pipHeatmapByteBuffer.put(rgbaBytes)
@@ -527,7 +541,7 @@ class ScanOverlayRenderer(
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 16, pipQuadVertices)
 
-        val texUvBuffer = if (isHardwareArActive.get() && engine.getCpuImageTextureUvs(pipUvArray)) {
+        val texUvBuffer = if (isHardwareArActive.get() && currentEngine.getCpuImageTextureUvs(pipUvArray)) {
             pipUvBuffer.clear()
             pipUvBuffer.put(pipUvArray)
             pipUvBuffer.position(0)

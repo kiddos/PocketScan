@@ -13,6 +13,11 @@
 
 #include "absl/container/flat_hash_map.h"
 
+#ifdef __ANDROID__
+#include <pthread.h>
+#include <sys/resource.h>
+#endif
+
 #define LOGI(...) POCKETSCAN_LOGI("PocketScanPipeline", __VA_ARGS__)
 #define LOGW(...) POCKETSCAN_LOGW("PocketScanPipeline", __VA_ARGS__)
 #define LOGE(...) POCKETSCAN_LOGE("PocketScanPipeline", __VA_ARGS__)
@@ -20,6 +25,19 @@
 namespace pocketscan {
 
 namespace {
+
+void SetBackgroundWorkerThreadPriority(const char* name) {
+#ifdef __ANDROID__
+    if (name != nullptr) {
+        pthread_setname_np(pthread_self(), name);
+    }
+    // Matches Android Process.THREAD_PRIORITY_BACKGROUND so heavy compute
+    // yields CPU to the UI thread, RenderThread, and GL thread.
+    setpriority(PRIO_PROCESS, 0, 10);
+#else
+    (void)name;
+#endif
+}
 
 constexpr int kWorkerPauseTimeoutMs = 5000;
 constexpr int kDefaultNumCpuThreads = 4;
@@ -1873,6 +1891,7 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
 }
 
 void ReconstructionPipeline::DepthWorkerLoop() {
+    SetBackgroundWorkerThreadPriority("ps_depth_wrk");
     while (running_.load(std::memory_order_acquire) &&
            !depth_stopped_.load(std::memory_order_acquire)) {
         if (pausing_workers_.load(std::memory_order_acquire)) {
@@ -1923,6 +1942,7 @@ void ReconstructionPipeline::DepthWorkerLoop() {
 }
 
 void ReconstructionPipeline::TsdfWorkerLoop() {
+    SetBackgroundWorkerThreadPriority("ps_tsdf_wrk");
     while (running_.load(std::memory_order_acquire)) {
         if (pausing_workers_.load(std::memory_order_acquire)) {
             tsdf_in_flight_.store(false, std::memory_order_seq_cst);

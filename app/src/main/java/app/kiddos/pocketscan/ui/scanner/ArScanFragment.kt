@@ -8,7 +8,6 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.opengl.GLSurfaceView
 import android.os.Bundle
-import android.util.Log
 import android.view.LayoutInflater
 import android.view.Surface
 import android.view.View
@@ -21,45 +20,40 @@ import androidx.lifecycle.lifecycleScope
 import app.kiddos.pocketscan.MainActivity
 import app.kiddos.pocketscan.databinding.FragmentArScanBinding
 import app.kiddos.pocketscan.engine.DepthModelType
-import app.kiddos.pocketscan.engine.MeshExportMode
 import app.kiddos.pocketscan.engine.MeshExportOptions
-import app.kiddos.pocketscan.engine.MeshExportSummary
-import app.kiddos.pocketscan.engine.NativeReconstructionEngine
 import app.kiddos.pocketscan.engine.ScanConfig
 import app.kiddos.pocketscan.engine.ScanConfigRepository
 import app.kiddos.pocketscan.engine.ScanProgress
-import app.kiddos.pocketscan.engine.VoxelQualityPreset
+import app.kiddos.pocketscan.service.EngineLifecycleState
+import app.kiddos.pocketscan.service.ReconstructionJobState
+import app.kiddos.pocketscan.service.ReconstructionService
 import app.kiddos.pocketscan.ui.common.ExportMeshOptionsSheet
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Locale
-import java.util.UUID
 
 /**
  * Phase 5.3.2: Live 60 FPS AR 3D Scanner Fragment.
  *
  * Responsibilities:
  *  - Requests runtime `CAMERA` permission.
- *  - Initializes and manages [NativeReconstructionEngine] and [ScanOverlayRenderer].
- *  - Displays real-time HUD telemetry (`Keyframe Count`, `Depth Latency (ms)`,
- *    `Matched Sparse Points`, `Tracking State` guidance banner).
- *  - Provides pinch-to-scale gestures and X/Y/Z sliders to resize the 3D ROI bounding box.
- *  - Provides **Start / Reset Scan** and **Finish & Reconstruct** actions, exporting `.glb`
- *    and `.obj` meshes on `Dispatchers.IO` and transitioning to `ModelViewerFragment`.
+ *  - Binds to [ReconstructionService] (via [MainActivity]) which owns the native
+ *    reconstruction engine, background initialization, reconfiguration, and foreground
+ *    mesh reconstruction/export.
+ *  - Drives [ScanOverlayRenderer] and renders throttled (~10 Hz) HUD telemetry.
+ *  - Shows a non-blocking reconstruction status banner during export so the user can
+ *    still open Settings or background the app safely.
  */
 class ArScanFragment : Fragment() {
 
     private var _binding: FragmentArScanBinding? = null
     private val binding get() = _binding!!
 
-    private val engine = NativeReconstructionEngine()
+    private var service: ReconstructionService? = null
+    private var serviceObserversJob: Job? = null
     private lateinit var configRepository: ScanConfigRepository
     private var scanConfig = ScanConfig()
-    private var appliedModel: DepthModelType = scanConfig.depthModel
-    private var appliedPreset: VoxelQualityPreset = scanConfig.qualityPreset
     private var overlayRenderer: ScanOverlayRenderer? = null
     private var isHardwareArSessionActive = false
     private var suppressToggleCallback = false
@@ -68,22 +62,20 @@ class ArScanFragment : Fragment() {
     private var latestKeyframeCount = 0
     private var memoryBudgetWarningShown = false
     private var scanDotAnimator: ObjectAnimator? = null
+    private var hasCameraPermissionOrFallback = false
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            resumeEngineAndGlView()
-        } else {
-            // Even if camera permission is denied (or on an emulator without camera),
-            // allow simulated/demo scanning so the reconstruction & 3D viewer workflow works.
+        if (!granted) {
             Toast.makeText(
                 requireContext(),
                 "Camera permission denied — running in simulated 3D scan mode",
                 Toast.LENGTH_SHORT
             ).show()
-            resumeEngineAndGlView()
         }
+        hasCameraPermissionOrFallback = true
+        maybeResumeEngineAndGlView()
     }
 
     override fun onCreateView(
@@ -100,15 +92,13 @@ class ArScanFragment : Fragment() {
 
         configRepository = ScanConfigRepository.getInstance(requireContext())
         scanConfig = configRepository.config.value
-        appliedModel = scanConfig.depthModel
-        appliedPreset = scanConfig.qualityPreset
 
-        initializeNativeEngine(scanConfig)
         setupGlSurfaceView()
         setupDisplayToggles()
         setupScannerHints()
         setupActionButtons()
         updateScanningUi()
+        observeReconstructionService()
     }
 
     override fun onResume() {
@@ -120,7 +110,8 @@ class ArScanFragment : Fragment() {
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         ) {
-            resumeEngineAndGlView()
+            hasCameraPermissionOrFallback = true
+            maybeResumeEngineAndGlView()
         } else {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
@@ -128,7 +119,7 @@ class ArScanFragment : Fragment() {
 
     override fun onPause() {
         binding.glSurfaceView.onPause()
-        engine.onPause()
+        service?.pauseArSession()
         super.onPause()
     }
 
@@ -136,14 +127,16 @@ class ArScanFragment : Fragment() {
         super.onHiddenChanged(hidden)
         if (_binding == null) return
 
+        val svc = service
         if (hidden) {
-            engine.setCaptureEnabled(false)
+            svc?.engine?.setCaptureEnabled(false)
             binding.glSurfaceView.onPause()
             binding.glSurfaceView.visibility = View.INVISIBLE
         } else {
             val newConfig = configRepository.config.value
-            val needsReconfigure =
-                newConfig.depthModel != appliedModel || newConfig.qualityPreset != appliedPreset
+            val needsReconfigure = svc != null &&
+                (newConfig.depthModel != svc.appliedModel ||
+                    newConfig.qualityPreset != svc.appliedPreset)
             scanConfig = newConfig
             syncDisplayToggles(newConfig)
 
@@ -152,17 +145,26 @@ class ArScanFragment : Fragment() {
                 binding.glSurfaceView.onResume()
             }
 
-            if (needsReconfigure) {
+            if (svc == null) return
+
+            if (needsReconfigure && !isReconstructing) {
                 isScanning = false
                 latestKeyframeCount = 0
-                appliedModel = newConfig.depthModel
-                appliedPreset = newConfig.qualityPreset
-                engine.setCaptureEnabled(false)
+                memoryBudgetWarningShown = false
                 updateScanningUi()
-                reconfigureEngineOnIo()
-            } else {
-                applyLiveConfig(newConfig)
-                engine.setCaptureEnabled(isScanning && !isReconstructing)
+                svc.reconfigure(newConfig) { ok ->
+                    if (!ok && context != null) {
+                        Toast.makeText(
+                            requireContext(),
+                            "Failed to switch depth estimation model",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    overlayRenderer?.setHardwareArActive(svc.isHardwareArSessionActive)
+                }
+            } else if (!isReconstructing) {
+                svc.applyLiveConfig(newConfig)
+                svc.engine.setCaptureEnabled(isScanning)
             }
         }
     }
@@ -170,60 +172,188 @@ class ArScanFragment : Fragment() {
     override fun onDestroyView() {
         scanDotAnimator?.cancel()
         scanDotAnimator = null
-        engine.destroy()
+        serviceObserversJob?.cancel()
+        serviceObserversJob = null
+        overlayRenderer?.attachEngine(null)
         overlayRenderer = null
+        service = null
         _binding = null
         super.onDestroyView()
     }
 
-    private fun initializeNativeEngine(config: ScanConfig) {
-        memoryBudgetWarningShown = false
-        val ctx = requireContext()
-        val initialized = engine.init(
-            assetManager = ctx.assets,
-            cacheDir = ctx.cacheDir.absolutePath,
-            config = config
-        )
-        if (!initialized) {
-            Toast.makeText(
-                ctx,
-                "Failed to initialize native reconstruction engine",
-                Toast.LENGTH_LONG
-            ).show()
-        } else {
-            engine.setMeshPreviewEnabled(config.showMeshPreview)
-            engine.setCaptureEnabled(isScanning && !isReconstructing)
-            engine.setBaConfig(config.baSettings)
-            engine.setSequentialIcpConfig(config.sequentialIcpSettings)
-            engine.setDepthRefinementMode(config.depthRefinementMode)
-            engine.setMeshSmoothingMode(config.meshSmoothingMode)
+    private fun observeReconstructionService() {
+        val mainActivity = activity as? MainActivity ?: return
+        viewLifecycleOwner.lifecycleScope.launch {
+            mainActivity.reconstructionServiceFlow.collectLatest { boundService ->
+                serviceObserversJob?.cancel()
+                service = boundService
+                overlayRenderer?.attachEngine(boundService?.engine)
+                if (boundService == null) return@collectLatest
+
+                // Initialize the engine asynchronously on the Service's background thread.
+                if (!boundService.isJobRunning()) {
+                    val currentConfig = configRepository.config.value
+                    scanConfig = currentConfig
+                    if (boundService.engineState.value == EngineLifecycleState.UNINITIALIZED ||
+                        boundService.engineState.value == EngineLifecycleState.ERROR
+                    ) {
+                        boundService.ensureInitialized(currentConfig)
+                    } else if (boundService.engineState.value == EngineLifecycleState.READY) {
+                        boundService.applyLiveConfig(currentConfig)
+                    }
+                }
+
+                serviceObserversJob = viewLifecycleOwner.lifecycleScope.launch {
+                    launch {
+                        boundService.engineState.collect { state ->
+                            if (_binding == null) return@collect
+                            when (state) {
+                                EngineLifecycleState.INITIALIZING,
+                                EngineLifecycleState.RECONFIGURING -> {
+                                    binding.tvTrackingBanner.text =
+                                        if (state == EngineLifecycleState.INITIALIZING) {
+                                            "Initializing 3D reconstruction engine..."
+                                        } else {
+                                            "Switching depth model / quality preset..."
+                                        }
+                                    binding.tvTrackingBanner.setTextColor(Color.parseColor("#93C5FD"))
+                                    updateScanningUi()
+                                }
+                                EngineLifecycleState.READY -> {
+                                    if (!isReconstructing && isResumed && !isHidden) {
+                                        maybeResumeEngineAndGlView()
+                                    }
+                                    updateScanningUi()
+                                }
+                                EngineLifecycleState.ERROR -> {
+                                    binding.tvTrackingBanner.text =
+                                        "Failed to initialize reconstruction engine"
+                                    binding.tvTrackingBanner.setTextColor(Color.parseColor("#F87171"))
+                                    Toast.makeText(
+                                        requireContext(),
+                                        "Failed to initialize native reconstruction engine",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    updateScanningUi()
+                                }
+                                EngineLifecycleState.UNINITIALIZED -> Unit
+                            }
+                        }
+                    }
+
+                    launch {
+                        boundService.isScanning.collect { scanning ->
+                            isScanning = scanning
+                            updateScanningUi()
+                        }
+                    }
+
+                    launch {
+                        boundService.scanProgress.collect { progress ->
+                            if (_binding != null) {
+                                updateHudTelemetry(progress)
+                            }
+                        }
+                    }
+
+                    launch {
+                        boundService.jobState.collect { job ->
+                            if (_binding == null) return@collect
+                            handleJobState(boundService, job)
+                        }
+                    }
+                }
+            }
         }
     }
 
-    private fun resumeEngineAndGlView() {
-        val ctx = context ?: return
-        val act = activity ?: return
-        if (!engine.isInitialized) {
-            initializeNativeEngine(scanConfig)
+    private fun handleJobState(svc: ReconstructionService, job: ReconstructionJobState) {
+        when (job) {
+            is ReconstructionJobState.Running -> {
+                if (!job.isReprocess) {
+                    isReconstructing = true
+                    binding.glSurfaceView.onPause()
+                    binding.reconstructionStatusBanner.visibility = View.VISIBLE
+                    binding.tvProgressStatus.text = job.statusText
+                    binding.btnStartResetScan.isEnabled = false
+                    binding.btnFinishReconstruct.isEnabled = false
+                    binding.btnFinishReconstruct.alpha = 0.5f
+                    updateScanningUi()
+                }
+            }
+            is ReconstructionJobState.Completed -> {
+                if (!job.isReprocess && !job.consumed) {
+                    isReconstructing = false
+                    svc.markJobResultConsumed(job.jobId)
+                    binding.reconstructionStatusBanner.visibility = View.GONE
+                    binding.btnStartResetScan.isEnabled = true
+                    updateScanningUi()
+                    (activity as? MainActivity)?.navigateToModelViewer(
+                        scanId = job.scanId,
+                        summary = job.summary,
+                        rawMeshPath = job.rawMeshPath,
+                        exportOptions = job.exportOptions,
+                        smoothingMode = job.smoothingMode
+                    )
+                } else if (!job.isReprocess) {
+                    isReconstructing = false
+                    binding.reconstructionStatusBanner.visibility = View.GONE
+                    binding.btnStartResetScan.isEnabled = true
+                    updateScanningUi()
+                }
+            }
+            is ReconstructionJobState.Failed -> {
+                if (!job.isReprocess && !job.consumed) {
+                    isReconstructing = false
+                    svc.markJobResultConsumed(job.jobId)
+                    binding.reconstructionStatusBanner.visibility = View.GONE
+                    binding.btnStartResetScan.isEnabled = true
+                    latestKeyframeCount = 0
+                    memoryBudgetWarningShown = false
+                    updateScanningUi()
+                    maybeResumeEngineAndGlView()
+                    Toast.makeText(
+                        requireContext(),
+                        "Reconstruction failed: ${job.errorMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else if (!job.isReprocess) {
+                    isReconstructing = false
+                    binding.reconstructionStatusBanner.visibility = View.GONE
+                    binding.btnStartResetScan.isEnabled = true
+                    updateScanningUi()
+                }
+            }
+            ReconstructionJobState.Idle -> {
+                isReconstructing = false
+                binding.reconstructionStatusBanner.visibility = View.GONE
+                binding.btnStartResetScan.isEnabled = true
+                updateScanningUi()
+            }
         }
-        isHardwareArSessionActive = engine.onResume(ctx.applicationContext, act)
-        engine.setCaptureEnabled(isScanning && !isReconstructing)
+    }
+
+    private fun maybeResumeEngineAndGlView() {
+        val svc = service ?: return
+        val act = activity ?: return
+        if (!hasCameraPermissionOrFallback || isReconstructing || isHidden) return
+        if (svc.engineState.value != EngineLifecycleState.READY) {
+            binding.glSurfaceView.onResume()
+            return
+        }
+        isHardwareArSessionActive = svc.resumeArSession(act)
         overlayRenderer?.setHardwareArActive(isHardwareArSessionActive)
         binding.glSurfaceView.onResume()
     }
 
     private fun setupGlSurfaceView() {
         val renderer = ScanOverlayRenderer(
-            engine = engine,
+            engine = service?.engine,
             displayRotationProvider = {
                 activity?.display?.rotation ?: Surface.ROTATION_0
             },
             onProgressUpdated = { progress ->
-                activity?.runOnUiThread {
-                    if (_binding != null) {
-                        updateHudTelemetry(progress)
-                    }
-                }
+                service?.publishScanProgress(progress)
             }
         )
         renderer.setShowDepthPip(scanConfig.showDepthPip)
@@ -252,7 +382,7 @@ class ArScanFragment : Fragment() {
             if (suppressToggleCallback) return@setOnCheckedChangeListener
             scanConfig = configRepository.update { it.copy(showMeshPreview = isChecked) }
             overlayRenderer?.setShowMeshPreview(isChecked)
-            engine.setMeshPreviewEnabled(isChecked)
+            service?.setMeshPreviewEnabled(isChecked)
         }
     }
 
@@ -263,62 +393,6 @@ class ArScanFragment : Fragment() {
         overlayRenderer?.setShowDepthPip(config.showDepthPip)
         overlayRenderer?.setShowMeshPreview(config.showMeshPreview)
         suppressToggleCallback = false
-    }
-
-    private fun applyLiveConfig(config: ScanConfig) {
-        engine.setMaxDepthMeters(config.maxDepthMeters)
-        engine.setMinDepthMeters(config.minDepthMeters)
-        engine.setMaxCachedKeyframesForReintegration(config.maxCachedKeyframesForReintegration)
-        engine.setPreviewMeshConfig(
-            config.previewMeshMaxTriangles,
-            config.previewMeshKeyframeInterval,
-            config.previewMeshMinIntervalMs
-        )
-        engine.setMaxSpatialRefBankSize(config.maxSpatialRefBankSize)
-        engine.setBaConfig(config.baSettings)
-        engine.setSequentialIcpConfig(config.sequentialIcpSettings)
-        engine.setExportMultiViewRefinementConfig(config.exportMultiViewRefinement)
-        engine.setDepthRefinementMode(config.depthRefinementMode)
-        engine.setMeshSmoothingMode(config.meshSmoothingMode)
-        engine.setExportOptions(config.exportOptions)
-        engine.setMeshPreviewEnabled(config.showMeshPreview)
-        overlayRenderer?.setShowDepthPip(config.showDepthPip)
-        overlayRenderer?.setShowMeshPreview(config.showMeshPreview)
-    }
-
-    private fun reconfigureEngineOnIo() {
-        memoryBudgetWarningShown = false
-        val currentConfig = scanConfig
-        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val ctx = context ?: return@launch
-            if (engine.isInitialized) {
-                val ok = engine.reconfigure(ctx.assets, ctx.cacheDir.absolutePath, currentConfig)
-                if (ok) {
-                    engine.setDepthRefinementMode(currentConfig.depthRefinementMode)
-                    engine.setMeshSmoothingMode(currentConfig.meshSmoothingMode)
-                    engine.setMeshPreviewEnabled(currentConfig.showMeshPreview)
-                }
-                withContext(Dispatchers.Main) {
-                    if (!ok) {
-                        Toast.makeText(
-                            ctx,
-                            "Failed to switch depth estimation model",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    engine.setCaptureEnabled(isScanning && !isReconstructing)
-                    overlayRenderer?.setHardwareArActive(isHardwareArSessionActive)
-                }
-            } else {
-                val act = activity ?: return@launch
-                initializeNativeEngine(currentConfig)
-                val arActive = engine.onResume(ctx.applicationContext, act)
-                withContext(Dispatchers.Main) {
-                    isHardwareArSessionActive = arActive
-                    overlayRenderer?.setHardwareArActive(arActive)
-                }
-            }
-        }
     }
 
     private fun setupScannerHints() {
@@ -342,38 +416,34 @@ class ArScanFragment : Fragment() {
 
     private fun setupActionButtons() {
         binding.btnStartResetScan.setOnClickListener {
+            val svc = service ?: return@setOnClickListener
+            if (isReconstructing || svc.engineState.value != EngineLifecycleState.READY) {
+                return@setOnClickListener
+            }
             if (!isScanning) {
-                isScanning = true
-                engine.setCaptureEnabled(true)
-                updateScanningUi()
+                svc.setScanning(true)
             } else {
-                isScanning = false
-                engine.setCaptureEnabled(false)
                 latestKeyframeCount = 0
                 memoryBudgetWarningShown = false
-                updateScanningUi()
-                viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                    engine.resetVolume()
-                    engine.setCaptureEnabled(false)
-                    withContext(Dispatchers.Main) {
-                        if (_binding != null) {
-                            binding.tvTrackingBanner.text =
-                                "Scan Reset — Tap Start Scan when ready"
-                            Toast.makeText(
-                                requireContext(),
-                                "TSDF Volume Reset — Tap Start Scan when ready",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
+                svc.resetVolume {
+                    if (_binding != null) {
+                        binding.tvTrackingBanner.text =
+                            "Scan Reset — Tap Start Scan when ready"
+                        Toast.makeText(
+                            requireContext(),
+                            "TSDF Volume Reset — Tap Start Scan when ready",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
             }
         }
 
         binding.btnFinishReconstruct.setOnClickListener {
+            val svc = service ?: return@setOnClickListener
             if (isReconstructing || latestKeyframeCount <= 0) return@setOnClickListener
             val wasScanning = isScanning
-            engine.setCaptureEnabled(false)
+            svc.engine.setCaptureEnabled(false)
             val latestOptions = configRepository.config.value.exportOptions
             ExportMeshOptionsSheet.show(
                 context = requireContext(),
@@ -382,11 +452,12 @@ class ArScanFragment : Fragment() {
                 confirmLabel = "Reconstruct & Export",
                 onCancel = {
                     if (!isReconstructing && wasScanning && isScanning) {
-                        engine.setCaptureEnabled(true)
+                        svc.engine.setCaptureEnabled(true)
                     }
                 }
             ) { selectedOptions ->
                 scanConfig = configRepository.update { it.copy(exportOptions = selectedOptions) }
+                (activity as? MainActivity)?.requestNotificationPermissionIfNeeded()
                 finishAndReconstructMesh(selectedOptions)
             }
         }
@@ -400,6 +471,7 @@ class ArScanFragment : Fragment() {
 
     private fun updateScanningUi() {
         if (_binding == null) return
+        val engineReady = service?.engineState?.value == EngineLifecycleState.READY
 
         if (isScanning) {
             binding.btnStartResetScan.text = "Reset Scan"
@@ -439,119 +511,34 @@ class ArScanFragment : Fragment() {
                 ColorStateList.valueOf(Color.parseColor("#374151"))
             binding.viewScanStatusDot.backgroundTintList =
                 ColorStateList.valueOf(Color.parseColor("#9CA3AF"))
-            binding.tvScanStatusBadge.text = "READY"
+            binding.tvScanStatusBadge.text = if (isReconstructing) "BUILDING" else "READY"
             binding.tvScanStatusBadge.setTextColor(Color.parseColor("#E5E7EB"))
         }
 
-        val canReconstruct = !isReconstructing && latestKeyframeCount > 0
+        binding.btnStartResetScan.isEnabled = engineReady && !isReconstructing
+        binding.btnStartResetScan.alpha = if (binding.btnStartResetScan.isEnabled) 1.0f else 0.5f
+
+        val canReconstruct = engineReady && !isReconstructing && latestKeyframeCount > 0
         binding.btnFinishReconstruct.isEnabled = canReconstruct
         binding.btnFinishReconstruct.alpha = if (canReconstruct) 1.0f else 0.5f
     }
 
     private fun finishAndReconstructMesh(exportOptions: MeshExportOptions = scanConfig.exportOptions) {
+        val svc = service ?: return
         if (isReconstructing || latestKeyframeCount <= 0) return
-        isReconstructing = true
-        isScanning = false
-        // Immediately stop capturing and pause GL/ARCore so all compute focuses on reconstruction.
-        engine.setCaptureEnabled(false)
-        engine.setExportOptions(exportOptions)
         binding.glSurfaceView.onPause()
-        engine.onPause()
-        updateScanningUi()
-
-        binding.progressOverlay.visibility = View.VISIBLE
-        binding.tvProgressStatus.text = when (exportOptions.mode) {
-            MeshExportMode.CUTAWAY_SOLID -> "Building Cutaway Solid Mesh..."
-            MeshExportMode.SOLIDIFIED_SHELL -> "Building Solidified Shell Mesh..."
-            MeshExportMode.TABLETOP_SOLID -> "Building Tabletop Solid Mesh..."
-            MeshExportMode.STANDARD_TSDF -> "Stopping Depth & Reconstructing 3D Mesh..."
-        }
-        binding.btnFinishReconstruct.isEnabled = false
-        binding.btnStartResetScan.isEnabled = false
-
-        val ctx = requireContext().applicationContext
-        val configSnapshot = scanConfig
-        val scanId = "scan_" + UUID.randomUUID().toString().take(8)
-        val scanDir = File(ctx.filesDir, "scans/$scanId")
-        scanDir.mkdirs()
-        val glbFile = File(scanDir, "model.glb")
-        val objFile = File(scanDir, "model.obj")
-        val rawMeshFile = File(scanDir, "raw_mesh.bin")
-
-        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val tStart = System.nanoTime()
-            Log.i("PocketScanUI", "Finish&Reconstruct start: scanId=$scanId, mode=${exportOptions.mode}, smooth=${configSnapshot.meshSmoothingMode}, kfs=$latestKeyframeCount, dir=${scanDir.absolutePath}")
-            engine.stopDepthInferenceForReconstruction()
-            val summary: MeshExportSummary = engine.extractAndExportMeshWithCache(
-                outputGlbPath = glbFile.absolutePath,
-                outputObjPath = objFile.absolutePath,
-                rawMeshCachePath = rawMeshFile.absolutePath
-            )
-            val elapsedMs = (System.nanoTime() - tStart) / 1_000_000.0
-            val glbExists = glbFile.exists()
-            val glbBytes = if (glbExists) glbFile.length() else 0L
-            val objBytes = if (objFile.exists()) objFile.length() else 0L
-            val rawBytes = if (rawMeshFile.exists()) rawMeshFile.length() else 0L
-            val succeeded = summary.success && glbExists
-            if (succeeded) {
-                Log.i("PocketScanUI", "Finish&Reconstruct done in %.1fms: scanId=$scanId, glb=${glbBytes}B, obj=${objBytes}B, raw=${rawBytes}B, verts=${summary.vertexCount}, tris=${summary.triangleCount}, wt=${summary.isWatertight}, boundary=${summary.boundaryEdgeCount}".format(elapsedMs))
-            } else {
-                Log.e("PocketScanUI", "Finish&Reconstruct failed in %.1fms: scanId=$scanId, success=${summary.success}, glbExists=$glbExists, glb=${glbBytes}B, obj=${objBytes}B, raw=${rawBytes}B, err=\"${summary.errorMessage}\"".format(elapsedMs))
-            }
-            if (!succeeded) {
-                // Full engine reset so the user can start fresh after a failed export.
-                val resetOk = engine.init(
-                    assetManager = ctx.assets,
-                    cacheDir = ctx.cacheDir.absolutePath,
-                    config = configSnapshot
-                )
-                Log.w("PocketScanUI", "Finish&Reconstruct recovery engine.init: resetOk=$resetOk")
-                if (resetOk) {
-                    engine.setMeshPreviewEnabled(configSnapshot.showMeshPreview)
-                    engine.setCaptureEnabled(false)
-                    engine.setBaConfig(configSnapshot.baSettings)
-                    engine.setSequentialIcpConfig(configSnapshot.sequentialIcpSettings)
-                    engine.setExportMultiViewRefinementConfig(configSnapshot.exportMultiViewRefinement)
-                    engine.setDepthRefinementMode(configSnapshot.depthRefinementMode)
-                    engine.setMeshSmoothingMode(configSnapshot.meshSmoothingMode)
-                }
-            }
-
-            withContext(Dispatchers.Main) {
-                isReconstructing = false
-                if (_binding == null) {
-                    return@withContext
-                }
-                binding.progressOverlay.visibility = View.GONE
-                binding.btnStartResetScan.isEnabled = true
-
-                if (succeeded) {
-                    updateScanningUi()
-                    (activity as? MainActivity)?.navigateToModelViewer(
-                        scanId = scanId,
-                        summary = summary,
-                        rawMeshPath = rawMeshFile.absolutePath,
-                        exportOptions = exportOptions,
-                        smoothingMode = configSnapshot.meshSmoothingMode
-                    )
-                } else {
-                    latestKeyframeCount = 0
-                    updateScanningUi()
-                    resumeEngineAndGlView()
-                    Toast.makeText(
-                        requireContext(),
-                        "Reconstruction failed: ${summary.errorMessage.ifEmpty { "Capture more keyframes before reconstructing" }}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-        }
+        svc.startFinalReconstruction(
+            configSnapshot = scanConfig,
+            exportOptions = exportOptions,
+            keyframeCountHint = latestKeyframeCount
+        )
     }
 
     private fun updateHudTelemetry(progress: ScanProgress) {
         latestKeyframeCount = progress.keyframeCount
+        val engineReady = service?.engineState?.value == EngineLifecycleState.READY
         if (!isReconstructing) {
-            val canReconstruct = latestKeyframeCount > 0
+            val canReconstruct = engineReady && latestKeyframeCount > 0
             binding.btnFinishReconstruct.isEnabled = canReconstruct
             binding.btnFinishReconstruct.alpha = if (canReconstruct) 1.0f else 0.5f
         }
@@ -651,6 +638,8 @@ class ArScanFragment : Fragment() {
                 ).show()
             }
         }
+
+        if (!engineReady || isReconstructing) return
 
         val (bannerText, bannerColor) = when {
             isScanning && progress.tsdfMemoryBudgetReached -> {

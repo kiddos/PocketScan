@@ -30,8 +30,12 @@ import app.kiddos.pocketscan.engine.MeshExtractionMethod
 import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
 import app.kiddos.pocketscan.engine.PoissonQualityPreset
+import app.kiddos.pocketscan.service.ReconstructionJobState
+import app.kiddos.pocketscan.service.ReconstructionService
 import app.kiddos.pocketscan.ui.common.ExportMeshOptionsSheet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.google.android.filament.Box
@@ -96,6 +100,7 @@ class ModelViewerFragment : Fragment() {
     private var isWatertight: Boolean = false
     private var boundaryEdgeCount: Int = 0
     private var isReprocessing: Boolean = false
+    private var serviceObserversJob: Job? = null
     private var lastShareBaseName: String = DEFAULT_SHARE_BASE_NAME
 
     private var shadingMode: ViewerShadingMode = ViewerShadingMode.SHADED
@@ -194,6 +199,7 @@ class ModelViewerFragment : Fragment() {
         setupSceneTouchGestures()
         loadAndFitModelInSceneView()
         updateControlVisualStates()
+        observeReconstructionService()
     }
 
     override fun onResume() {
@@ -209,6 +215,8 @@ class ModelViewerFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        serviceObserversJob?.cancel()
+        serviceObserversJob = null
         stopTurntableLoop()
         cleanupFilamentResources()
         modelNode = null
@@ -658,8 +666,108 @@ class ModelViewerFragment : Fragment() {
         }
     }
 
+    private fun observeReconstructionService() {
+        val mainActivity = activity as? MainActivity ?: return
+        viewLifecycleOwner.lifecycleScope.launch {
+            mainActivity.reconstructionServiceFlow.collectLatest { svc ->
+                serviceObserversJob?.cancel()
+                if (svc == null) return@collectLatest
+                serviceObserversJob = viewLifecycleOwner.lifecycleScope.launch {
+                    svc.jobState.collect { job ->
+                        if (_binding == null) return@collect
+                        handleReprocessJobState(svc, job)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleReprocessJobState(svc: ReconstructionService, job: ReconstructionJobState) {
+        when (job) {
+            is ReconstructionJobState.Running -> {
+                if (job.isReprocess) {
+                    isReprocessing = true
+                    binding.viewerProgressOverlay.visibility = View.VISIBLE
+                    binding.tvViewerProgressStatus.text = job.statusText
+                    binding.btnMeshMode.isEnabled = false
+                    binding.btnShareGlb.isEnabled = false
+                    binding.btnShareObj.isEnabled = false
+                }
+            }
+            is ReconstructionJobState.Completed -> {
+                if (job.isReprocess && !job.consumed) {
+                    svc.markJobResultConsumed(job.jobId)
+                    isReprocessing = false
+                    binding.viewerProgressOverlay.visibility = View.GONE
+                    binding.btnMeshMode.isEnabled = true
+                    binding.btnShareGlb.isEnabled = true
+                    binding.btnShareObj.isEnabled = true
+
+                    val glbFile = resolveGlbFile()
+                    if (job.scanId == scanId && glbFile.exists()) {
+                        currentExportOptions = job.exportOptions
+                        vertexCount = job.summary.vertexCount
+                        triangleCount = job.summary.triangleCount
+                        isWatertight = job.summary.isWatertight
+                        boundaryEdgeCount = job.summary.boundaryEdgeCount
+                        updateStatsBadge()
+                        updateWatertightBadge()
+
+                        val root = turntableRootNode
+                        if (root != null) {
+                            clearLoadedModelNodes()
+                            runCatching {
+                                loadModelIntoRoot(binding.sceneView, root, glbFile)
+                                applyBackdropTheme(isLightTheme)
+                            }.onFailure { err ->
+                                Log.e("PocketScanViewer", "Failed to reload reprocessed GLB: ${glbFile.absolutePath}", err)
+                            }
+                        }
+                    }
+                }
+            }
+            is ReconstructionJobState.Failed -> {
+                if (job.isReprocess && !job.consumed) {
+                    svc.markJobResultConsumed(job.jobId)
+                    isReprocessing = false
+                    binding.viewerProgressOverlay.visibility = View.GONE
+                    binding.btnMeshMode.isEnabled = true
+                    binding.btnShareGlb.isEnabled = true
+                    binding.btnShareObj.isEnabled = true
+                    Log.w("PocketScanViewer", "reprocessMeshInViewer failed: ${job.errorMessage}")
+                    Toast.makeText(
+                        requireContext(),
+                        "Rebuild failed: ${job.errorMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            ReconstructionJobState.Idle -> Unit
+        }
+    }
+
     private fun reprocessMeshInViewer(rawFile: File, options: MeshExportOptions) {
         if (isReprocessing) return
+        val glbFile = resolveGlbFile()
+        val objFile = resolveObjFile()
+        val mainActivity = activity as? MainActivity
+        val svc = mainActivity?.reconstructionServiceFlow?.value
+
+        if (svc != null) {
+            currentExportOptions = options
+            mainActivity.requestNotificationPermissionIfNeeded()
+            svc.startMeshReprocess(
+                scanId = scanId,
+                rawMeshPath = rawFile.absolutePath,
+                glbPath = glbFile.absolutePath,
+                objPath = objFile.absolutePath,
+                smoothingMode = currentSmoothingMode,
+                options = options
+            )
+            return
+        }
+
+        // Fallback if service is momentarily unbound
         isReprocessing = true
         currentExportOptions = options
 
@@ -673,9 +781,6 @@ class ModelViewerFragment : Fragment() {
         binding.btnMeshMode.isEnabled = false
         binding.btnShareGlb.isEnabled = false
         binding.btnShareObj.isEnabled = false
-
-        val glbFile = resolveGlbFile()
-        val objFile = resolveObjFile()
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             val tStart = System.nanoTime()
