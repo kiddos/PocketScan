@@ -459,14 +459,15 @@ def evaluate_run(run_dir: Path, data_dir: Path, label: str):
         for r_idx, rgb_p in enumerate(rgb_files):
             m = re.search(r"debug_kf_(\d+)_rgb\.png", rgb_p.name)
             kf_str = m.group(1)
-            rgb_img = Image.open(rgb_p)
-            tw, th = rgb_img.size
+            with Image.open(rgb_p) as rgb_img:
+                tw, th = rgb_img.size
+                rgb_arr = np.asarray(rgb_img)
             disp_p = run_dir / f"debug_kf_{kf_str}_disp_{tw}x{th}.bin"
             depth_p = run_dir / f"debug_kf_{kf_str}_depth_{tw}x{th}.bin"
             disp = np.fromfile(disp_p, dtype=np.float32).reshape(th, tw)
             depth = np.fromfile(depth_p, dtype=np.float32).reshape(th, tw)
 
-            axes[r_idx, 0].imshow(rgb_img)
+            axes[r_idx, 0].imshow(rgb_arr)
             axes[r_idx, 0].set_title(f"KF {int(kf_str)} RGB ({tw}x{th})")
             vmin, vmax = np.percentile(disp, [2, 98])
             axes[r_idx, 1].imshow(disp, cmap="turbo", vmin=vmin, vmax=vmax)
@@ -484,6 +485,10 @@ def evaluate_run(run_dir: Path, data_dir: Path, label: str):
         plt.tight_layout()
         plt.savefig(run_dir / "keyframe_diagnostics.png", dpi=110)
         plt.close()
+        for f in run_dir.glob("*.bin"):
+            f.unlink(missing_ok=True)
+        for f in run_dir.glob("debug_kf_*.png"):
+            f.unlink(missing_ok=True)
 
     # Plot per-keyframe diagnostics timeline
     fig, axes = plt.subplots(1, 3, figsize=(15, 4))
