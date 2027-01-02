@@ -215,4 +215,18 @@ class ScanConfigRepositoryTest {
         assertEquals(PoissonQualityPreset.BALANCED, loaded.exportOptions.poissonQuality)
         assertEquals(MeshExtractionMethod.MARCHING_CUBES, loaded.exportOptions.extractionMethod)
     }
+
+    @Test
+    fun `maxDepthMeters supports 10m and clamps above 10m`() {
+        val storage = InMemoryScanConfigStorage()
+        val repo = ScanConfigRepository(storage)
+
+        repo.update { it.copy(maxDepthMeters = 10.0f) }
+        assertEquals(10.0f, ScanConfigRepository(storage).config.value.maxDepthMeters, 1e-5f)
+
+        storage.edit {
+            putFloat("scan.max_depth_m", 12.5f)
+        }
+        assertEquals(10.0f, ScanConfigPrefsCodec.load(storage).maxDepthMeters, 1e-5f)
+    }
 }

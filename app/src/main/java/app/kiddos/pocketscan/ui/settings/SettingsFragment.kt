@@ -263,8 +263,8 @@ class SettingsFragment : Fragment() {
 
         addSlider(
             label = "Max Integration Depth",
-            maxProgress = 50,
-            initialProgress = ((cfg.maxDepthMeters - 1.0f) * 10f).roundToInt().coerceIn(0, 50),
+            maxProgress = 90,
+            initialProgress = ((cfg.maxDepthMeters - 1.0f) * 10f).roundToInt().coerceIn(0, 90),
             valueColor = "#60A5FA",
             hint = ParameterHints.maxIntegrationDepth,
             formatValue = { p -> String.format(Locale.US, "%.1f m", 1.0f + p * 0.1f) }

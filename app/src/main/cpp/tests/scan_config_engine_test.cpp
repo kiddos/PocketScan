@@ -1096,6 +1096,14 @@ TEST(ScanConfigEngineTest, DisableRoiClippingAndSetMaxDepthMeters) {
     ASSERT_TRUE(pipeline->FlushInFlightQueues(5000));
     EXPECT_GT(pipeline->GetTsdfVolumeManager().GetLastRoiAcceptedPixels(), 0u);
 
+    // Verify 10.0 m ceiling is accepted and values above 10.0 m clamp to 10.0 m
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxDepthMeters(
+        env, nullptr, handle, 10.0f);
+    EXPECT_FLOAT_EQ(pipeline->GetTsdfVolumeManager().GetMaxIntegrationDepthM(), 10.0f);
+    Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetMaxDepthMeters(
+        env, nullptr, handle, 12.5f);
+    EXPECT_FLOAT_EQ(pipeline->GetTsdfVolumeManager().GetMaxIntegrationDepthM(), 10.0f);
+
     Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
         env, nullptr, handle);
     std::filesystem::remove_all(cache_dir);

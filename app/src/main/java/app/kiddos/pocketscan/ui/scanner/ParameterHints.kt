@@ -46,9 +46,9 @@ object ParameterHints {
 
     val maxIntegrationDepth = ParameterHint(
         title = "Max Integration Depth",
-        defaultAndRange = "Default: 4.5 m • Range: 1.0 m – 6.0 m (0.1 m step)",
+        defaultAndRange = "Default: 4.5 m • Range: 1.0 m – 10.0 m (0.1 m step)",
         significance = "Sets the far depth clipping distance for metric depth alignment, TSDF fusion, and the Depth PiP heatmap. Pixels beyond this range are ignored.",
-        howToChange = "Open Settings → Depth & Scan and drag the 1.0m–6.0m slider. Lower it (1.0–2.0 m) when scanning tabletop objects to exclude noisy background walls; raise it (4.0–6.0 m) for large objects or room walkarounds."
+        howToChange = "Open Settings → Depth & Scan and drag the 1.0m–10.0m slider. Lower it (1.0–2.0 m) when scanning tabletop objects to exclude noisy background walls; raise it (4.0–10.0 m) for large objects or room walkarounds."
     )
 
     val showMeshPreview = ParameterHint(

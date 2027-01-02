@@ -26,7 +26,7 @@ namespace {
 constexpr double kBytesPerMiB = 1024.0 * 1024.0;
 constexpr float kDefaultRoiHalfExtentM = 1.5f;
 constexpr float kMinIntegrationDepthFloorM = 0.02f;
-constexpr float kMaxIntegrationDepthCeilingM = 6.0f;
+constexpr float kMaxIntegrationDepthCeilingM = 10.0f;
 constexpr float kDepthRangeMinSpanM = 0.10f;
 constexpr float kMinRefCheckDepthM = 0.05f;
 constexpr float kOcclusionPxMin = 1.5f;

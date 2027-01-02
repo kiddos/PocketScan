@@ -285,7 +285,7 @@ object ScanConfigPrefsCodec {
             holeFairingIterations = storage.getInt(KEY_EXPORT_HOLE_FAIRING_ITERS, dExp.holeFairingIterations).coerceIn(0, 10)
         )
 
-        val maxDepthM = storage.getFloat(KEY_MAX_DEPTH_M, d.maxDepthMeters).coerceIn(1.0f, 6.0f)
+        val maxDepthM = storage.getFloat(KEY_MAX_DEPTH_M, d.maxDepthMeters).coerceIn(1.0f, 10.0f)
         val minDepthM = storage.getFloat(KEY_MIN_DEPTH_M, d.minDepthMeters).coerceIn(0.05f, (maxDepthM - 0.10f).coerceAtLeast(0.05f))
 
         return ScanConfig(
