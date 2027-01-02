@@ -198,5 +198,27 @@ Verification:
     - `table2`: 30/30 KFs, SfM→M `7.95 mm`, ZBuf Med `9.37 mm`, F@30 `79.2%`, F@50 `86.5%`, DW `33.8%`
     - `table_scene`: 90/91 KFs, SfM→M `6.35 mm`, ZBuf Med `8.80 mm`, F@30 `64.8%`, F@50 `83.3%`, DW `31.4%`
     - `office`: 105/112 KFs, SfM→M `18.81 mm`, ZBuf Med `20.89 mm`, F@30 `43.7%`, F@50 `63.5%`, DW `71.2%`
+
+---
+
+## Round 8: `desktop1` (`da2_518`, `rot=90`) Double-Wall Reduction & Small-Hole Sealing
+- **id**: `desktop1-double-walls-and-holes`
+- **root_cause**:
+  1. In `RefineKeyframesMultiView`, neighbor selection picked `3 earlier + 3 later` purely by score, so bursts of consecutive drifted keyframes (e.g. KFs 31–34, 52–54 with 60–100 mm MAE) validated each other instead of cross-checking against earlier accurate close-up frames.
+  2. Behind-surface double walls (`rel_max > consist_rel_tol`) were ignored under parallax (`du² + dv² > reproj_px_tol²`), and `seethrough_conflicts` required `consistent_views == 0` while `fsv_views >= 2` rejected unconditionally—letting low-confidence far frames punch holes in accurate close-up walls while preserving shifted behind-surface walls.
+  3. `StandardTsdfReconstructor` performed no small-hole filling, leaving ~20.3k open boundary edges from Sobel silhouette masking and sparse TSDF grazing gaps.
+- **Provenance**: PocketScan / `desktop1` (`da2_518`, `rot=90`) + 6-dataset `da2_518` benchmark (`roi_clip=0`) / Round 8 (Iterations 1–5)
+- **Attempt 1 (Iter 1 — Diverse Neighbors + Parallax-Aware Behind-Surface Check)**: Reserved non-adjacent neighbor slots (`min_diverse_frame_gap = 4`) and added continuous-surface parallax double-wall check (`max_double_wall_rel_diff = 0.35`) in `multiview_depth_refiner.{h,cpp}`.
+  - *Observed (`desktop1`)*: `DW% 80.3→77.0%`, `P95-P5 321.5→282.7 mm`, `ZBuf MAE 50.3→48.7 mm`, `boundary 20,344→19,823`.
+- **Attempt 2 (Iter 2 — Confidence-Weighted FSV & Seethrough Voting)**: Replaced unconditional `fsv_views >= 2` and `seethrough && consistent_views == 0` with confidence-weighted consensus voting (`fsv_w_sum > consistent_w_sum` and `seethrough_w_sum > consistent_w_sum`).
+  - *Observed (`desktop1`)*: `raw_tris 961k→914k` (-46.7k junk tris), `DW% 77.0→75.4%`, `M→SfM 62.2→60.2 mm`, `F@50 54.9→55.8%`, visually cleaner/thinner back wall. **Kept.**
+- **Attempt 3 (Iter 3 — Conservative Diameter-Guarded Small-Hole Filling)**: Added `max_hole_diameter_m` to `FillMeshHoles` (`mesh_topology.{h,cpp}`) and ran it in `StandardTsdfReconstructor` before `run_decimate` (`standard_max_hole_edges = 96`, `standard_max_hole_diameter_m = 0.12f`) so `max_triangles` cap is strictly preserved.
+  - *Observed (`desktop1`)*: `boundary_edges 20,344→11,197` (-45.0%), `tris = 149,999`, `DW% 75.5%`, `P95-P5 282.4 mm`, `M→SfM 60.0 mm`, `F@50 55.8%`. Visually sealed pinholes/slits across desk, wall, and floor with no over-bridging. **Kept.**
+- **Attempt 4 & 5 (Iter 4–5 — TSDF Free-Space Carving Deadzone / Ramp, REVERTED)**: Tested a monocular-noise carving deadzone (`max(2*trunc, 8%*d)`), smooth ramp (`1.5*trunc..10%*d`), and capped `5–8 cm` ramp in `open3d_mobile.cpp`.
+  - *Observed*: Boosted `desktop1` `F@30/F@50` (`31.5→34.4%` / `54.9→58.2%`), **but** degraded `office` (`roi_clip=0`: `F@30 27.9→26.3%`, `ZFSV 11.1→14.0%`, `DW 86.3→90.8%`) and raised `DW%` (`75.5→79.1%`) and `raw_tris` on both `desktop1` and `office`. **Reverted** `open3d_mobile.cpp` to preserve room-scale generalization and lower double-wall rates.
+- **Final Verification (Kept Attempts 1–3)**:
+  - `ctest --test-dir build-host --output-on-failure`: **146/146 passed** (90.97 s), including new `RejectsShiftedDoubleWallBehindTruePlane` and diameter-guard `FillMeshHoles` assertions.
+  - `desktop1 (da2_518, rot=90)`: `DW% 80.3→75.5%`, `P95-P5 321.5→282.4 mm`, `raw_tris 961,106→914,378`, `boundary_edges 20,344→11,197` (-45.0%), `M→SfM 62.25→60.0 mm`, `F@50 54.9→55.8%`, `ZBuf MAE 50.33→49.0 mm`.
+
   - Visual inspection (`all_datasets_summary.png`, `piano/da2_518/mesh_views.png`, `office/da2_518/mesh_views.png`): clean geometry, no double-wall spikes or floating artifacts.
   - On-device Pixel 6 re-deploy skipped per user request.

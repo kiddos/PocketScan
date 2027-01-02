@@ -203,15 +203,19 @@ void RefineKeyframesMultiView(
             continue;
         }
 
-        // Select up to max_neighbors diverse covisible neighbors (preferring mix of earlier & later)
+        // Select up to max_neighbors diverse covisible neighbors (preferring mix of
+        // earlier & later views, and reserving slots for non-adjacent views so
+        // consecutive drifted keyframes cannot solely validate each other).
         struct Cand {
             size_t idx = 0;
             float score = 0.0f;
             bool earlier = false;
+            bool diverse = false;
         };
         std::vector<Cand> cands;
         cands.reserve(kNeighborCandReserve);
 
+        const size_t min_gap = static_cast<size_t>(std::max(1, cfg.min_diverse_frame_gap));
         for (size_t m = 0; m < n; ++m) {
             if (m == k || !views[m].valid) {
                 continue;
@@ -233,7 +237,8 @@ void RefineKeyframesMultiView(
             const float score = covis *
                                 (kScoreDirBaseWeight + kScoreDirBaseWeight * cos_ang) *
                                 (kScoreConfBaseWeight + kScoreConfScaleWeight * views[m].conf);
-            cands.push_back({m, score, m < k});
+            const size_t gap = (m > k) ? (m - k) : (k - m);
+            cands.push_back({m, score, m < k, gap >= min_gap});
         }
 
         if (cands.empty()) {
@@ -247,10 +252,34 @@ void RefineKeyframesMultiView(
         selected.reserve(static_cast<size_t>(max_nb));
         std::vector<bool> picked(cands.size(), false);
 
+        // Pass 1: reserve up to 2 diverse earlier + 2 diverse later neighbors (when max_nb >= 4)
         const int half_nb = max_nb / 2;
+        const int target_diverse_per_side = std::max(0, half_nb - 1);
         int n_earlier = 0;
         int n_later = 0;
+        int n_div_earlier = 0;
+        int n_div_later = 0;
         for (size_t ci = 0; ci < cands.size() && selected.size() < static_cast<size_t>(max_nb); ++ci) {
+            if (!cands[ci].diverse) {
+                continue;
+            }
+            if (cands[ci].earlier && n_div_earlier < target_diverse_per_side) {
+                selected.push_back(cands[ci].idx);
+                picked[ci] = true;
+                ++n_div_earlier;
+                ++n_earlier;
+            } else if (!cands[ci].earlier && n_div_later < target_diverse_per_side) {
+                selected.push_back(cands[ci].idx);
+                picked[ci] = true;
+                ++n_div_later;
+                ++n_later;
+            }
+        }
+        // Pass 2: fill remaining earlier/later quota with highest-scoring candidates
+        for (size_t ci = 0; ci < cands.size() && selected.size() < static_cast<size_t>(max_nb); ++ci) {
+            if (picked[ci]) {
+                continue;
+            }
             if (cands[ci].earlier && n_earlier < half_nb) {
                 selected.push_back(cands[ci].idx);
                 picked[ci] = true;
@@ -261,6 +290,7 @@ void RefineKeyframesMultiView(
                 ++n_later;
             }
         }
+        // Pass 3: fill any leftover slots by score
         for (size_t ci = 0; ci < cands.size() && selected.size() < static_cast<size_t>(max_nb); ++ci) {
             if (!picked[ci]) {
                 selected.push_back(cands[ci].idx);
@@ -318,6 +348,9 @@ void RefineKeyframesMultiView(
                 int fsv_views = 0;
                 int strong_fsv = 0;
                 int seethrough_conflicts = 0;
+                float consistent_w_sum = 0.0f;
+                float fsv_w_sum = 0.0f;
+                float seethrough_w_sum = 0.0f;
 
                 const float w_k = cur.conf;
                 double fuse_w_sum = static_cast<double>(w_k);
@@ -371,6 +404,7 @@ void RefineKeyframesMultiView(
                     if (rel_min < -cfg.fsv_rel_tol) {
                         ++observing_views;
                         ++fsv_views;
+                        fsv_w_sum += ref.conf;
                         if (d_ref < z_k && ref.conf >= cur.conf + cfg.strong_fsv_conf_margin) {
                             ++strong_fsv;
                         }
@@ -385,13 +419,30 @@ void RefineKeyframesMultiView(
                         const Eigen::Vector3f p_cur_c =
                             cur.R_cw * (ref.R_wc * p_ref_c + ref.t_wc) + cur.t_cw;
                         if (p_cur_c.z() > cfg.min_valid_depth_m) {
-                            const float du =
-                                (cur.K.fx * p_cur_c.x() / p_cur_c.z() + cur.K.cx) - static_cast<float>(u);
-                            const float dv =
-                                (cur.K.fy * p_cur_c.y() / p_cur_c.z() + cur.K.cy) - static_cast<float>(v);
-                            if (du * du + dv * dv <= reproj_px_tol_sq) {
+                            const float u_back = cur.K.fx * p_cur_c.x() / p_cur_c.z() + cur.K.cx;
+                            const float v_back = cur.K.fy * p_cur_c.y() / p_cur_c.z() + cur.K.cy;
+                            const float du = u_back - static_cast<float>(u);
+                            const float dv = v_back - static_cast<float>(v);
+                            bool is_conflict = (du * du + dv * dv <= reproj_px_tol_sq);
+                            if (!is_conflict && rel_max <= cfg.max_double_wall_rel_diff) {
+                                // Parallax-aware behind-surface double-wall check:
+                                // If ref's surface projects into cur onto the same continuous
+                                // surface as (u, v) AND cur sees right through ref's surface
+                                // there too, cur is shifted behind ref (a double wall) rather
+                                // than viewing a background behind a foreground occluder.
+                                const float d_cur_back = SampleDepthBilinearOrNearest(
+                                    d_cur, w, h, u_back, v_back,
+                                    cfg.min_valid_depth_m, cfg.cont_depth_rel_tol);
+                                if (d_cur_back > cfg.min_valid_depth_m &&
+                                    std::abs(d_cur_back - z_k) <= cfg.cont_depth_rel_tol * z_k &&
+                                    d_cur_back > p_cur_c.z() * (1.0f + cfg.fsv_rel_tol)) {
+                                    is_conflict = true;
+                                }
+                            }
+                            if (is_conflict) {
                                 ++observing_views;
                                 ++seethrough_conflicts;
+                                seethrough_w_sum += ref.conf;
                             }
                         }
                         continue;
@@ -400,6 +451,7 @@ void RefineKeyframesMultiView(
                     if (rel_min >= -cfg.consist_rel_tol && rel_max <= cfg.consist_rel_tol) {
                         ++observing_views;
                         ++consistent_views;
+                        consistent_w_sum += ref.conf;
                         if (cfg.enable_consensus_fusion) {
                             const Eigen::Vector3f p_ref_c(
                                 (u_ref - ref.K.cx) * d_ref / ref.K.fx,
@@ -427,7 +479,11 @@ void RefineKeyframesMultiView(
                     continue;
                 }
 
-                if (fsv_views >= cfg.min_fsv_reject_views ||
+                // Confidence-weighted consensus rejection: low-confidence far frames
+                // should not punch holes in well-supported high-confidence surfaces,
+                // while high-confidence neighbors should override drifted adjacent frames.
+                if ((fsv_views >= cfg.min_fsv_reject_views &&
+                     (consistent_views == 0 || fsv_w_sum > consistent_w_sum)) ||
                     (strong_fsv >= 1 && consistent_views == 0)) {
                     d_out[idx] = 0.0f;
                     ++kf_rej_fsv;
@@ -437,7 +493,8 @@ void RefineKeyframesMultiView(
                     else ++kf_rej_near;
                     continue;
                 }
-                if (seethrough_conflicts >= cfg.min_seethrough_reject_views && consistent_views == 0) {
+                if (seethrough_conflicts >= cfg.min_seethrough_reject_views &&
+                    (consistent_views == 0 || seethrough_w_sum > consistent_w_sum)) {
                     d_out[idx] = 0.0f;
                     ++kf_rej_st;
                     if (is_far) ++kf_rej_far;

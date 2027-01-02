@@ -1,5 +1,6 @@
 #include "mesh_export/standard_tsdf_reconstructor.h"
 #include "mesh_export/mesh_export_log.h"
+#include "mesh_export/mesh_topology.h"
 
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
@@ -467,7 +468,28 @@ std::shared_ptr<open3d::geometry::TriangleMesh> StandardTsdfReconstructor::Recon
         }
     };
 
+    auto run_hole_fill = [&]() {
+        if (m && ctx.options.standard_fill_small_holes && ctx.options.standard_max_hole_edges >= 3) {
+            const auto t_hole = std::chrono::steady_clock::now();
+            const size_t tris_before = m->triangles_.size();
+            const size_t filled = FillMeshHoles(
+                *m,
+                ctx.options.standard_max_hole_edges,
+                /*force_watertight=*/false,
+                /*fairing_iterations=*/3,
+                static_cast<double>(ctx.options.standard_max_hole_diameter_m));
+            if (filled > 0) {
+                POCKETSCAN_MESH_LOGI("StandardTsdfReconstructor hole_fill: filled=%zu loops (+%zu tris, max_edges=%d, max_diam=%.2fm) in %.1fms",
+                                     filled, m->triangles_.size() - tris_before,
+                                     ctx.options.standard_max_hole_edges,
+                                     ctx.options.standard_max_hole_diameter_m,
+                                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_hole).count());
+            }
+        }
+    };
+
     if (smoothing.mode == MeshSmoothingMode::kSdNormalFilter) {
+        run_hole_fill();
         run_decimate("pre-SD");
         const double area_before = compute_area_m2(*m);
         const auto t_sm = std::chrono::steady_clock::now();
@@ -486,6 +508,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> StandardTsdfReconstructor::Recon
                              smoothing.bilaplacian_iterations, smoothing.bilaplacian_lambda,
                              area_before, area_after,
                              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sm).count());
+        run_hole_fill();
         run_decimate("post-BiLaplacian");
     } else {
         if (smoothing.taubin_iterations > 0) {
@@ -501,6 +524,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> StandardTsdfReconstructor::Recon
                                  area_before, area_after,
                                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sm).count());
         }
+        run_hole_fill();
         run_decimate("post-Taubin");
     }
     if (m) {

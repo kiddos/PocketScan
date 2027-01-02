@@ -31,6 +31,12 @@ struct ExportMultiViewRefinementConfig {
     float min_alignment_confidence = 0.05f;
     float strong_fsv_conf_margin = 0.10f;
     int min_seethrough_reject_views = 2;
+    // Maximum relative behind-surface depth discrepancy treated as a shifted
+    // double-wall conflict (larger gaps are more likely genuine foreground occluders).
+    float max_double_wall_rel_diff = 0.35f;
+    // Minimum frame index separation for diverse (non-adjacent) neighbor slots
+    // so consecutive drifted keyframes cannot solely validate each other.
+    int min_diverse_frame_gap = 4;
 };
 
 struct MultiViewRefinementStats {

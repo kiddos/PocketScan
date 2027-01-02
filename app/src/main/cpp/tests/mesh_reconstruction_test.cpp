@@ -199,6 +199,8 @@ TEST(MeshReconstructionTest, HoleFillingThresholdAndForceWatertight) {
 
     // Threshold below boundary size should skip the hole
     EXPECT_EQ(FillMeshHoles(*sphere, /*max_boundary_edges=*/5, /*force_watertight=*/false, 3), 0u);
+    // Diameter guard should also skip holes wider than max_hole_diameter_m
+    EXPECT_EQ(FillMeshHoles(*sphere, /*max_boundary_edges=*/100, /*force_watertight=*/false, 3, /*max_hole_diameter_m=*/0.001), 0u);
     EXPECT_FALSE(InspectMeshTopology(*sphere).is_watertight);
 
     // Force watertight fills the hole completely

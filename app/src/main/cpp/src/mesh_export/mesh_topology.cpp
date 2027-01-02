@@ -859,7 +859,8 @@ size_t FillMeshHoles(
     open3d::geometry::TriangleMesh& mesh,
     int max_boundary_edges,
     bool force_watertight,
-    int fairing_iterations) {
+    int fairing_iterations,
+    double max_hole_diameter_m) {
     if (mesh.vertices_.empty() || mesh.triangles_.empty()) {
         return 0;
     }
@@ -951,6 +952,18 @@ size_t FillMeshHoles(
         }
         if (!force_watertight && static_cast<int>(loop.size()) > max_edges) {
             continue;
+        }
+        if (!force_watertight && max_hole_diameter_m > 0.0) {
+            Eigen::Vector3d lo = mesh.vertices_[static_cast<size_t>(loop[0])];
+            Eigen::Vector3d hi = lo;
+            for (size_t i = 1; i < loop.size(); ++i) {
+                const auto& p = mesh.vertices_[static_cast<size_t>(loop[i])];
+                lo = lo.cwiseMin(p);
+                hi = hi.cwiseMax(p);
+            }
+            if ((hi - lo).norm() > max_hole_diameter_m) {
+                continue;
+            }
         }
 
         // Reverse loop so emitted triangles traverse twin half-edges cleanly

@@ -62,7 +62,8 @@ size_t FillMeshHoles(
     open3d::geometry::TriangleMesh& mesh,
     int max_boundary_edges,
     bool force_watertight,
-    int fairing_iterations = 5);
+    int fairing_iterations = 5,
+    double max_hole_diameter_m = 0.0);
 
 /**
  * Orients mesh vertex normals consistently toward observing keyframe cameras.

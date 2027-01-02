@@ -57,6 +57,10 @@ struct MeshExportOptions {
     float shell_closing_radius_mm = 6.0f;
     float cutaway_padding_mm = 20.0f;
     bool cutaway_seal_pinholes = true;
+    // Conservative interior hole filling for Standard TSDF open-surface exports
+    bool standard_fill_small_holes = true;
+    int standard_max_hole_edges = 96;
+    float standard_max_hole_diameter_m = 0.12f;
 };
 
 /**

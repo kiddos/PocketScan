@@ -156,5 +156,30 @@ TEST(MultiViewDepthRefinerTest, PreservesBackgroundSurfaceOccludedInNeighborView
     EXPECT_NEAR(refined[0].metric_depth_m[32 * w + 32], bg_z, 0.01f);
 }
 
+TEST(MultiViewDepthRefinerTest, RejectsShiftedDoubleWallBehindTruePlane) {
+    const int w = 64;
+    const int h = 64;
+    const float true_z = 1.0f;
+    const float shifted_z = 1.15f;  // +15% behind true wall -> creates parallax > reproj_px_tol
+
+    std::vector<MetricKeyframe> kfs;
+    kfs.push_back(MakePlaneKeyframe(0, -0.15f, true_z, w, h, 0.9f));
+    kfs.push_back(MakePlaneKeyframe(1,  0.00f, shifted_z, w, h, 0.6f));
+    kfs.push_back(MakePlaneKeyframe(2,  0.15f, true_z, w, h, 0.9f));
+
+    ExportMultiViewRefinementConfig cfg;
+    cfg.enabled = true;
+    std::vector<MetricKeyframe> refined;
+    MultiViewRefinementStats stats;
+    RefineKeyframesMultiView(kfs, 0.10f, 3.0f, cfg, refined, &stats);
+
+    ASSERT_EQ(refined.size(), 3u);
+    EXPECT_GT(stats.pixels_rejected_seethrough, 100u);
+    EXPECT_FLOAT_EQ(refined[1].metric_depth_m[32 * w + 32], 0.0f);
+    // True plane keyframes remain intact
+    EXPECT_NEAR(refined[0].metric_depth_m[32 * w + 32], true_z, 0.01f);
+    EXPECT_NEAR(refined[2].metric_depth_m[32 * w + 32], true_z, 0.01f);
+}
+
 }  // namespace
 }  // namespace pocketscan
