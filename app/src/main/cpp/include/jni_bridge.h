@@ -485,6 +485,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     jboolean enabled,
     jboolean use_plane_to_plane_gicp,
     jboolean enable_relative_depth_scale,
+    jboolean use_ceres_solver,
+    jboolean ceres_use_cauchy_loss,
     jboolean enable_sift_ransac,
     jboolean enable_loop_sift_ransac,
     jboolean use_ac_ransac,

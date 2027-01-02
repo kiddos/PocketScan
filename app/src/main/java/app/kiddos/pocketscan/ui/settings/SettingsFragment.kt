@@ -572,7 +572,7 @@ class SettingsFragment : Fragment() {
     }
 
     // -------------------------------------------------------------------------
-    // Category 4: Sequential & Loop ICP — 15 params
+    // Category 4: Sequential & Loop ICP — 18 params
     // -------------------------------------------------------------------------
 
     private fun renderSequentialIcp(icp: SequentialIcpSettings) {
@@ -593,6 +593,18 @@ class SettingsFragment : Fragment() {
             checked = icp.enableRelativeDepthScale,
             hint = ParameterHints.seqIcpRelScale
         ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enableRelativeDepthScale = v)) } }
+
+        addSwitch(
+            label = "Use Ceres Trust-Region Solver",
+            checked = icp.useCeresSolver,
+            hint = ParameterHints.seqIcpUseCeres
+        ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(useCeresSolver = v)) } }
+
+        addSwitch(
+            label = "Use Cauchy Loss (Fine Iterations)",
+            checked = icp.ceresUseCauchyLoss,
+            hint = ParameterHints.seqIcpCeresCauchy
+        ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(ceresUseCauchyLoss = v)) } }
 
         addSwitch(
             label = "Enable SIFT RANSAC (Large Drift)",
@@ -682,8 +694,8 @@ class SettingsFragment : Fragment() {
 
         addSlider(
             label = "Max Translation Delta",
-            maxProgress = 45,
-            initialProgress = ((icp.maxDeltaTranslationM - 0.005f) * 1000f).roundToInt().coerceIn(0, 45),
+            maxProgress = 95,
+            initialProgress = ((icp.maxDeltaTranslationM - 0.005f) * 1000f).roundToInt().coerceIn(0, 95),
             valueColor = "#E0E7FF",
             hint = ParameterHints.seqIcpMaxDeltaT,
             formatValue = { p -> "${5 + p} mm" }

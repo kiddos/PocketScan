@@ -153,6 +153,20 @@ object ParameterHints {
         howToChange = "Check or uncheck the box. Strongly recommended to keep checked for monocular neural depth models."
     )
 
+    val seqIcpUseCeres = ParameterHint(
+        title = "Use Ceres Trust-Region Solver",
+        defaultAndRange = "Default: On • Toggle: On / Off",
+        significance = "Uses Ceres Solver Levenberg–Marquardt on SE(3) instead of the legacy hand-rolled Gauss–Newton solver. Improves large-drift and loop-closure convergence and lowers clean-pose jitter, at higher per-call CPU time.",
+        howToChange = "Toggle the switch. Keep On for best drift recovery; turn Off to fall back to the faster legacy Gauss–Newton solver."
+    )
+
+    val seqIcpCeresCauchy = ParameterHint(
+        title = "Use Cauchy Loss (Fine Iterations)",
+        defaultAndRange = "Default: On • Toggle: On / Off",
+        significance = "Applies a redescending Cauchy robust kernel on fine Ceres ICP iterations (keeping Huber on coarse iterations) to suppress outlier depth and SIFT residuals. Only takes effect when Ceres Solver is enabled.",
+        howToChange = "Toggle the switch. Keep On for lower clean-pose jitter and outlier rejection; turn Off to use Huber loss on all iterations."
+    )
+
     val seqIcpSiftRansac = ParameterHint(
         title = "Enable SIFT RANSAC (Large Drift)",
         defaultAndRange = "Default: Off • Toggle: On / Off",
@@ -204,16 +218,16 @@ object ParameterHints {
 
     val seqIcpMaxDeltaT = ParameterHint(
         title = "Max Translation Delta",
-        defaultAndRange = "Default: 20 mm • Range: 5 mm – 50 mm (1 mm step)",
+        defaultAndRange = "Default: 50 mm • Range: 5 mm – 100 mm (1 mm step)",
         significance = "Maximum allowed translation correction relative to the VIO prior for a single sequential ICP edge. Rejects outlier jumps.",
-        howToChange = "Drag the slider. Increase (30–50 mm) if VIO drifts noticeably between keyframes; decrease (10–15 mm) to cap corrections tightly."
+        howToChange = "Drag the slider. Increase (50–80 mm) to recover larger VIO drift between keyframes; decrease (15–25 mm) to cap corrections tightly."
     )
 
     val seqIcpMaxDeltaR = ParameterHint(
         title = "Max Rotation Delta",
-        defaultAndRange = "Default: 2.5° • Range: 1.0° – 10.0° (0.5° step)",
+        defaultAndRange = "Default: 5.0° • Range: 1.0° – 10.0° (0.5° step)",
         significance = "Maximum allowed rotation correction relative to the VIO prior for a single sequential ICP edge. Guards against erroneous rotational snaps.",
-        howToChange = "Drag the slider. Increase (4.0–6.0°) for rapid camera rotation; decrease (1.5–2.5°) to keep rotation close to ARCore IMU."
+        howToChange = "Drag the slider. Increase (5.0–7.5°) for rapid camera rotation or larger angular drift; decrease (1.5–2.5°) to keep rotation close to ARCore IMU."
     )
 
     val seqIcpWeight = ParameterHint(

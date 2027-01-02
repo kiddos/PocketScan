@@ -1038,6 +1038,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     jboolean enabled,
     jboolean use_plane_to_plane_gicp,
     jboolean enable_relative_depth_scale,
+    jboolean use_ceres_solver,
+    jboolean ceres_use_cauchy_loss,
     jboolean enable_sift_ransac,
     jboolean enable_loop_sift_ransac,
     jboolean use_ac_ransac,
@@ -1059,6 +1061,8 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     cfg.enabled = (enabled == JNI_TRUE);
     cfg.use_plane_to_plane_gicp = (use_plane_to_plane_gicp == JNI_TRUE);
     cfg.enable_relative_depth_scale = (enable_relative_depth_scale == JNI_TRUE);
+    cfg.use_ceres_solver = (use_ceres_solver == JNI_TRUE);
+    cfg.ceres_use_cauchy_loss = (ceres_use_cauchy_loss == JNI_TRUE);
     cfg.enable_sift_ransac = (enable_sift_ransac == JNI_TRUE);
     cfg.enable_loop_sift_ransac = (enable_loop_sift_ransac == JNI_TRUE);
     cfg.use_ac_ransac = (use_ac_ransac == JNI_TRUE);
@@ -1073,9 +1077,11 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     cfg.edge_weight = static_cast<float>(edge_weight);
     cfg.min_icp_depth_m = static_cast<float>(min_icp_depth_m);
     pipeline->SetSequentialIcpConfig(cfg);
-    LOGI("nativeSetSequentialIcpConfig: enabled=%d, gicp=%d, rel_scale=%d, sift_ransac=%d, loop_ransac=%d, ac_ransac=%d, sift_w=%.1f, dist=%.3fm, max_rmse=%.4fm, ratio=%.2f, inliers=%d, dofs=%d, max_t=%.3fm, max_r=%.1fdeg, w=%.2f",
+    LOGI("nativeSetSequentialIcpConfig: enabled=%d, gicp=%d, rel_scale=%d, ceres=%d, cauchy=%d, sift_ransac=%d, loop_ransac=%d, ac_ransac=%d, sift_w=%.1f, dist=%.3fm, max_rmse=%.4fm, ratio=%.2f, inliers=%d, dofs=%d, max_t=%.3fm, max_r=%.1fdeg, w=%.2f",
          cfg.enabled ? 1 : 0, cfg.use_plane_to_plane_gicp ? 1 : 0,
-         cfg.enable_relative_depth_scale ? 1 : 0, cfg.enable_sift_ransac ? 1 : 0,
+         cfg.enable_relative_depth_scale ? 1 : 0,
+         cfg.use_ceres_solver ? 1 : 0, cfg.ceres_use_cauchy_loss ? 1 : 0,
+         cfg.enable_sift_ransac ? 1 : 0,
          cfg.enable_loop_sift_ransac ? 1 : 0, cfg.use_ac_ransac ? 1 : 0,
          cfg.sift_reproj_weight,
          cfg.max_correspondence_dist_m, cfg.max_rmse_m,

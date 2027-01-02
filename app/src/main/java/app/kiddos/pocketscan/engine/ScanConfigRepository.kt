@@ -100,10 +100,12 @@ object ScanConfigPrefsCodec {
     private const val KEY_BA_MIN_AFFINE_SCALE = "ba.min_affine_scale"
     private const val KEY_BA_MIN_INV_DEPTH_M = "ba.min_inv_depth_m"
 
-    // SequentialIcpSettings (15 fields)
+    // SequentialIcpSettings (18 fields)
     private const val KEY_ICP_ENABLED = "icp.enabled"
     private const val KEY_ICP_USE_GICP = "icp.use_gicp"
     private const val KEY_ICP_REL_SCALE = "icp.rel_scale"
+    private const val KEY_ICP_USE_CERES = "icp.use_ceres_solver"
+    private const val KEY_ICP_CERES_CAUCHY = "icp.ceres_use_cauchy_loss"
     private const val KEY_ICP_SIFT_RANSAC = "icp.sift_ransac"
     private const val KEY_ICP_LOOP_SIFT_RANSAC = "icp.loop_sift_ransac"
     private const val KEY_ICP_USE_AC_RANSAC = "icp.use_ac_ransac"
@@ -182,6 +184,8 @@ object ScanConfigPrefsCodec {
             enabled = storage.getBoolean(KEY_ICP_ENABLED, dIcp.enabled),
             usePlaneToPlaneGicp = storage.getBoolean(KEY_ICP_USE_GICP, dIcp.usePlaneToPlaneGicp),
             enableRelativeDepthScale = storage.getBoolean(KEY_ICP_REL_SCALE, dIcp.enableRelativeDepthScale),
+            useCeresSolver = storage.getBoolean(KEY_ICP_USE_CERES, dIcp.useCeresSolver),
+            ceresUseCauchyLoss = storage.getBoolean(KEY_ICP_CERES_CAUCHY, dIcp.ceresUseCauchyLoss),
             enableSiftRansac = storage.getBoolean(KEY_ICP_SIFT_RANSAC, dIcp.enableSiftRansac),
             enableLoopSiftRansac = storage.getBoolean(KEY_ICP_LOOP_SIFT_RANSAC, dIcp.enableLoopSiftRansac),
             useAcRansac = storage.getBoolean(KEY_ICP_USE_AC_RANSAC, dIcp.useAcRansac),
@@ -308,6 +312,8 @@ object ScanConfigPrefsCodec {
             putBoolean(KEY_ICP_ENABLED, icp.enabled)
             putBoolean(KEY_ICP_USE_GICP, icp.usePlaneToPlaneGicp)
             putBoolean(KEY_ICP_REL_SCALE, icp.enableRelativeDepthScale)
+            putBoolean(KEY_ICP_USE_CERES, icp.useCeresSolver)
+            putBoolean(KEY_ICP_CERES_CAUCHY, icp.ceresUseCauchyLoss)
             putBoolean(KEY_ICP_SIFT_RANSAC, icp.enableSiftRansac)
             putBoolean(KEY_ICP_LOOP_SIFT_RANSAC, icp.enableLoopSiftRansac)
             putBoolean(KEY_ICP_USE_AC_RANSAC, icp.useAcRansac)

@@ -277,6 +277,8 @@ data class SequentialIcpSettings(
     val enabled: Boolean = true,
     val usePlaneToPlaneGicp: Boolean = true,
     val enableRelativeDepthScale: Boolean = true,
+    val useCeresSolver: Boolean = true,
+    val ceresUseCauchyLoss: Boolean = true,
     val enableSiftRansac: Boolean = false,
     val enableLoopSiftRansac: Boolean = true,
     val useAcRansac: Boolean = true,
@@ -286,8 +288,8 @@ data class SequentialIcpSettings(
     val maxSameGateRmseRatio: Float = 0.70f,
     val minInliers: Int = 100,
     val minWellConstrainedDofs: Int = 3,
-    val maxDeltaTranslationM: Float = 0.020f,
-    val maxDeltaRotationDeg: Float = 2.5f,
+    val maxDeltaTranslationM: Float = 0.050f,
+    val maxDeltaRotationDeg: Float = 5.0f,
     val edgeWeight: Float = 1.5f,
     val minIcpDepthM: Float = 0.08f
 )

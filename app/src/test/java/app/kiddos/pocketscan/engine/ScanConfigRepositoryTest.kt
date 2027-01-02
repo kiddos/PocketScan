@@ -92,6 +92,8 @@ class ScanConfigRepositoryTest {
                 enabled = false,
                 usePlaneToPlaneGicp = false,
                 enableRelativeDepthScale = false,
+                useCeresSolver = false,
+                ceresUseCauchyLoss = false,
                 enableSiftRansac = true,
                 enableLoopSiftRansac = false,
                 useAcRansac = false,
