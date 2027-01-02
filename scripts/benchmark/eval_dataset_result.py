@@ -271,7 +271,6 @@ def evaluate_run(run_dir: Path, data_dir: Path, label: str):
     obj_path = run_dir / "model.obj"
     raw_obj_path = run_dir / "raw_mesh.obj"
     sfm_pts_path = data_dir / "sfm_points_metric.npy"
-    roi_path = data_dir / "roi_box.txt"
 
     rows = []
     with open(csv_path, "r") as f:
@@ -313,18 +312,7 @@ def evaluate_run(run_dir: Path, data_dir: Path, label: str):
     raw_v, _, raw_f = load_obj_with_colors(raw_obj_path) if raw_obj_path.exists() else (verts, colors, faces)
 
     sfm_pts = np.load(sfm_pts_path)
-    roi_bounds = None
-    if roi_path.exists():
-        x0, y0, z0, x1, y1, z1 = map(float, roi_path.read_text().split())
-        roi_bounds = (x0, y0, z0, x1, y1, z1)
-        roi_mask = (
-            (sfm_pts[:, 0] >= x0) & (sfm_pts[:, 0] <= x1) &
-            (sfm_pts[:, 1] >= y0) & (sfm_pts[:, 1] <= y1) &
-            (sfm_pts[:, 2] >= z0) & (sfm_pts[:, 2] <= z1)
-        )
-        sfm_roi = sfm_pts[roi_mask]
-    else:
-        sfm_roi = sfm_pts
+    sfm_roi = sfm_pts
 
     if len(faces) > 0:
         tri_centers = verts[faces].mean(axis=1)
@@ -384,7 +372,7 @@ def evaluate_run(run_dir: Path, data_dir: Path, label: str):
     else:
         dw_pct = 0.0
 
-    zbuf = compute_zbuffer_depth_error(verts, faces, data_dir, roi_bounds=roi_bounds)
+    zbuf = compute_zbuffer_depth_error(verts, faces, data_dir)
     if zbuf is not None and zbuf["zbuf_med_err_mm"] is not None:
         print(
             f"Z-Buffer Depth Error ({zbuf['n_views']} views, {zbuf['n_pts']} pts): "

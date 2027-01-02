@@ -253,6 +253,7 @@ def main() -> int:
                         "--model-path", model_path,
                         "--voxel", ds["voxel"],
                         "--trunc", ds["trunc"],
+                        "--roi-clipping", "0",
                     ]
                     if "max_depth" in ds:
                         dump_cmd.extend(["--max-depth", str(ds["max_depth"])])
@@ -270,6 +271,7 @@ def main() -> int:
                     "--model-path", model_path,
                     "--voxel", ds["voxel"],
                     "--trunc", ds["trunc"],
+                    "--roi-clipping", "0",
                     "--icp-gicp", str(args.icp_gicp),
                     "--icp-rel-scale", str(args.icp_rel_scale),
                     "--icp-sift-weight", str(args.icp_sift_weight),
