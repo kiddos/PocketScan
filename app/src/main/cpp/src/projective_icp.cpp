@@ -43,6 +43,13 @@ using icp_detail::Vector6d;
 using icp_detail::Vector7d;
 using icp_detail::VerifyAndFinalizeIcpResult;
 
+constexpr double kMetersToMillimeters = 1000.0;
+constexpr double kRadToDeg = 180.0 / kPiD;
+constexpr double kCosDenomEps = 1e-12;
+constexpr float kMinValidNormalSqNorm = 0.5f;
+constexpr double kMinRelScaleDevClamp = 0.01;
+constexpr double kMaxRelScaleDevClamp = 0.35;
+
 bool BuildIterationSystem(
     const OrganizedSurfaceCloud& target_i,
     const OrganizedSurfaceCloud& source_j,
@@ -123,7 +130,7 @@ bool BuildIterationSystem(
 
             const double inv_nv = 1.0 / static_cast<double>(vis_inliers);
             const double vis_w = (config.sift_reproj_weight > 0.0 ? config.sift_reproj_weight : 1.0) *
-                std::min(1.0, static_cast<double>(vis_inliers) / 30.0);
+                std::min(1.0, static_cast<double>(vis_inliers) / config.sift_inlier_ramp_count);
             out_sys.H_s_comb = (vis_w * inv_nv) * (out_sys.d_inv.asDiagonal() * H_vis * out_sys.d_inv.asDiagonal());
             out_sys.b_s_comb = (vis_w * inv_nv) * (out_sys.d_inv.asDiagonal() * b_vis);
             out_sys.H_combined = vis_w * H_vis;
@@ -144,19 +151,19 @@ bool BuildIterationSystem(
                     const Eigen::Vector3d dt_s = dxi_sift.head<3>();
                     const Eigen::Vector3d dr_s = dxi_sift.tail<3>();
                     result.has_term_step_comparison = true;
-                    result.depth_step_t_mm = static_cast<float>(dt_d.norm() * 1000.0);
-                    result.depth_step_r_deg = static_cast<float>(dr_d.norm() * 180.0 / kPiD);
-                    result.sift_step_t_mm = static_cast<float>(dt_s.norm() * 1000.0);
-                    result.sift_step_r_deg = static_cast<float>(dr_s.norm() * 180.0 / kPiD);
+                    result.depth_step_t_mm = static_cast<float>(dt_d.norm() * kMetersToMillimeters);
+                    result.depth_step_r_deg = static_cast<float>(dr_d.norm() * kRadToDeg);
+                    result.sift_step_t_mm = static_cast<float>(dt_s.norm() * kMetersToMillimeters);
+                    result.sift_step_r_deg = static_cast<float>(dr_s.norm() * kRadToDeg);
                     const double nt = dt_d.norm() * dt_s.norm();
                     const double nr = dr_d.norm() * dr_s.norm();
-                    result.depth_sift_step_t_cos = (nt > 1e-12) ? static_cast<float>(dt_d.dot(dt_s) / nt) : 0.0f;
-                    result.depth_sift_step_r_cos = (nr > 1e-12) ? static_cast<float>(dr_d.dot(dr_s) / nr) : 0.0f;
+                    result.depth_sift_step_t_cos = (nt > kCosDenomEps) ? static_cast<float>(dt_d.dot(dt_s) / nt) : 0.0f;
+                    result.depth_sift_step_r_cos = (nr > kCosDenomEps) ? static_cast<float>(dr_d.dot(dr_s) / nr) : 0.0f;
                 }
             }
             const double inv_nv = 1.0 / static_cast<double>(vis_inliers);
             const double vis_w = config.sift_reproj_weight *
-                std::min(1.0, static_cast<double>(vis_inliers) / 30.0);
+                std::min(1.0, static_cast<double>(vis_inliers) / config.sift_inlier_ramp_count);
             out_sys.H_s_comb += (vis_w * inv_nv) * (out_sys.d_inv.asDiagonal() * H_vis * out_sys.d_inv.asDiagonal());
             out_sys.b_s_comb += (vis_w * inv_nv) * (out_sys.d_inv.asDiagonal() * b_vis);
             out_sys.H_combined += (vis_w * inv_nv * static_cast<double>(out_sys.depth_inliers)) * H_vis;
@@ -305,7 +312,8 @@ IcpRefinementResult RefineRelativePoseProjectiveIcp(
     prior.t_prior[0] = prior.T_prior_d(0, 3);
     prior.t_prior[1] = prior.T_prior_d(1, 3);
     prior.t_prior[2] = prior.T_prior_d(2, 3);
-    prior.max_log_scale = std::log(1.0 + std::clamp(config.max_relative_scale_deviation, 0.01, 0.35));
+    prior.max_log_scale = std::log(
+        1.0 + std::clamp(config.max_relative_scale_deviation, kMinRelScaleDevClamp, kMaxRelScaleDevClamp));
 
     const float max_corr_dist = config.max_correspondence_dist_m;
     const float fine_gate = std::min(max_corr_dist, config.fine_gate_m);
@@ -426,7 +434,7 @@ IcpPairTermDiagnostics EvaluateIcpTermsAtPose(
         }
         diag.depth_inliers = inl_d;
         if (inl_d > 0) {
-            diag.depth_rmse_mm = static_cast<float>(std::sqrt(ssq_d / static_cast<double>(inl_d)) * 1000.0);
+            diag.depth_rmse_mm = static_cast<float>(std::sqrt(ssq_d / static_cast<double>(inl_d)) * kMetersToMillimeters);
             diag.depth_dofs = count_dofs(H_d.topLeftCorner<6, 6>(), inl_d, rng_d);
         }
 
@@ -453,7 +461,7 @@ IcpPairTermDiagnostics EvaluateIcpTermsAtPose(
                 const size_t s_idx = static_cast<size_t>(sv * sw + su);
                 const Eigen::Vector3f& pj_f = source_j.points_c[s_idx];
                 const Eigen::Vector3f& nj_f = source_j.normals_c[s_idx];
-                if (pj_f.z() <= 0.0f || nj_f.squaredNorm() < 0.5f) continue;
+                if (pj_f.z() <= 0.0f || nj_f.squaredNorm() < kMinValidNormalSqNorm) continue;
                 const Eigen::Vector3d p = R_ij * pj_f.cast<double>() + t_ij;
                 if (p.z() < config.min_icp_depth_m || p.z() > config.max_icp_depth_m) continue;
                 const int iu = static_cast<int>(std::floor(p.x() * fx / p.z() + cx));
@@ -462,7 +470,7 @@ IcpPairTermDiagnostics EvaluateIcpTermsAtPose(
                 const size_t t_idx = static_cast<size_t>(iv * tw + iu);
                 const Eigen::Vector3f& qi_f = target_i.points_c[t_idx];
                 const Eigen::Vector3f& mi_f = target_i.normals_c[t_idx];
-                if (qi_f.z() <= 0.0f || mi_f.squaredNorm() < 0.5f) continue;
+                if (qi_f.z() <= 0.0f || mi_f.squaredNorm() < kMinValidNormalSqNorm) continue;
                 const Eigen::Vector3d n = (R_ij * nj_f.cast<double>()).normalized();
                 const Eigen::Vector3d m = mi_f.cast<double>().normalized();
                 if (n.dot(m) < min_ndot) continue;
@@ -475,7 +483,7 @@ IcpPairTermDiagnostics EvaluateIcpTermsAtPose(
             }
         }
         if (signed_cnt > 0) {
-            diag.depth_signed_mean_mm = static_cast<float>((signed_sum / static_cast<double>(signed_cnt)) * 1000.0);
+            diag.depth_signed_mean_mm = static_cast<float>((signed_sum / static_cast<double>(signed_cnt)) * kMetersToMillimeters);
         }
     }
 

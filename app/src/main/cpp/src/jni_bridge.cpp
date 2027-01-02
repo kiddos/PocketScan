@@ -1070,7 +1070,15 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     jfloat max_delta_translation_m,
     jfloat max_delta_rotation_deg,
     jfloat edge_weight,
-    jfloat min_icp_depth_m) {
+    jfloat min_icp_depth_m,
+    jboolean enable_loop_icp,
+    jfloat loop_max_depth_rmse_m,
+    jfloat loop_max_same_gate_rmse_ratio,
+    jint loop_min_depth_inliers,
+    jfloat loop_max_delta_translation_m,
+    jfloat loop_max_delta_rotation_deg,
+    jfloat loop_refined_edge_weight,
+    jint min_sift_well_constrained_dofs) {
     auto* pipeline = pocketscan::FromHandle(handle);
     if (pipeline == nullptr) {
         return;
@@ -1094,6 +1102,14 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     cfg.max_delta_rotation_deg = static_cast<float>(max_delta_rotation_deg);
     cfg.edge_weight = static_cast<float>(edge_weight);
     cfg.min_icp_depth_m = static_cast<float>(min_icp_depth_m);
+    cfg.enable_loop_icp = (enable_loop_icp == JNI_TRUE);
+    cfg.loop_max_depth_rmse_m = std::clamp(static_cast<float>(loop_max_depth_rmse_m), 0.005f, 0.050f);
+    cfg.loop_max_same_gate_rmse_ratio = std::clamp(static_cast<float>(loop_max_same_gate_rmse_ratio), 0.40f, 1.00f);
+    cfg.loop_min_depth_inliers = std::clamp(static_cast<int>(loop_min_depth_inliers), 20, 200);
+    cfg.loop_max_delta_translation_m = std::clamp(static_cast<float>(loop_max_delta_translation_m), 0.01f, 0.20f);
+    cfg.loop_max_delta_rotation_deg = std::clamp(static_cast<float>(loop_max_delta_rotation_deg), 1.0f, 20.0f);
+    cfg.loop_refined_edge_weight = std::clamp(static_cast<float>(loop_refined_edge_weight), 0.1f, 5.0f);
+    cfg.min_sift_well_constrained_dofs = std::clamp(static_cast<int>(min_sift_well_constrained_dofs), 1, 6);
     pipeline->SetSequentialIcpConfig(cfg);
     LOGI("nativeSetSequentialIcpConfig: enabled=%d, gicp=%d, rel_scale=%d, ceres=%d, cauchy=%d, sift_ransac=%d, loop_ransac=%d, ac_ransac=%d, sift_w=%.1f, dist=%.3fm, max_rmse=%.4fm, ratio=%.2f, inliers=%d, dofs=%d, max_t=%.3fm, max_r=%.1fdeg, w=%.2f",
          cfg.enabled ? 1 : 0, cfg.use_plane_to_plane_gicp ? 1 : 0,

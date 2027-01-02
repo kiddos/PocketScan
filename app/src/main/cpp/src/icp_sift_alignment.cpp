@@ -11,6 +11,18 @@
 
 namespace pocketscan::icp_detail {
 
+namespace {
+
+constexpr double kFallbackSiftImgWidth = 640.0;
+constexpr double kFallbackSiftImgHeight = 480.0;
+constexpr size_t kAcRansacSampleSize = 3;
+constexpr int kAcRansacIterReserveDivisor = 10;
+constexpr double kMinTriangleCrossEps = 1e-4;
+constexpr double kCostImproveEps = 1e-6;
+constexpr double kRadToDeg = 180.0 / kPiD;
+
+}  // namespace
+
 SiftRansacResult EstimateSiftRansacPose(
     const OrganizedSurfaceCloud& target_i,
     const OrganizedSurfaceCloud& source_j,
@@ -39,12 +51,12 @@ SiftRansacResult EstimateSiftRansacPose(
     const double max_z = static_cast<double>(config.max_icp_depth_m);
 
     const double img_w = (target_i.sift_intrinsics.width > 0)
-        ? static_cast<double>(target_i.sift_intrinsics.width) : 640.0;
+        ? static_cast<double>(target_i.sift_intrinsics.width) : kFallbackSiftImgWidth;
     const double img_h = (target_i.sift_intrinsics.height > 0)
-        ? static_cast<double>(target_i.sift_intrinsics.height) : 480.0;
+        ? static_cast<double>(target_i.sift_intrinsics.height) : kFallbackSiftImgHeight;
     AcRansacTables ac_tables;
     if (config.use_ac_ransac) {
-        ac_tables.Init(matches.size(), 3, img_w * img_h);
+        ac_tables.Init(matches.size(), kAcRansacSampleSize, img_w * img_h);
     }
     std::vector<double> residuals_buf(matches.size(), std::numeric_limits<double>::infinity());
     std::vector<double> sorted_buf;
@@ -147,20 +159,21 @@ SiftRansacResult EstimateSiftRansacPose(
             kp_j.point_c.z() > config.min_icp_depth_m) {
             valid_3d.push_back(k);
             match_to_pool_flag[k] = 1;
-            if (std::min(kp_i.depth_weight, kp_j.depth_weight) >= 0.4f) {
+            if (std::min(kp_i.depth_weight, kp_j.depth_weight) >= config.sift_ransac_min_depth_weight) {
                 clean_3d.push_back(k);
             }
         }
     }
 
-    const std::vector<size_t>& base_pool = (clean_3d.size() >= 6) ? clean_3d : valid_3d;
-    if (base_pool.size() < 3) {
+    const std::vector<size_t>& base_pool =
+        (clean_3d.size() >= config.sift_ransac_min_clean_pool) ? clean_3d : valid_3d;
+    if (base_pool.size() < kAcRansacSampleSize) {
         return out;
     }
 
     std::vector<size_t> focused_pool;
     const std::vector<size_t>* active_pool = &base_pool;
-    const int n_iter_reserve = std::max(1, config.sift_ransac_iterations / 10);
+    const int n_iter_reserve = std::max(1, config.sift_ransac_iterations / kAcRansacIterReserveDivisor);
     int max_iter = config.sift_ransac_iterations;
     bool focused_mode = false;
     auto enter_focused_mode = [&](int cur_iter) {
@@ -173,7 +186,7 @@ SiftRansacResult EstimateSiftRansacPose(
                 focused_pool.push_back(k);
             }
         }
-        if (focused_pool.size() >= 3) {
+        if (focused_pool.size() >= kAcRansacSampleSize) {
             active_pool = &focused_pool;
             focused_mode = true;
             max_iter = std::min(max_iter, cur_iter + 1 + n_iter_reserve);
@@ -184,7 +197,7 @@ SiftRansacResult EstimateSiftRansacPose(
     }
 
     const Eigen::Matrix4d T_prior_inv = T_prior.inverse();
-    std::mt19937 rng(42);
+    std::mt19937 rng(config.sift_ransac_seed);
 
     size_t best_inlier_cnt = prior_inliers.size();
     std::vector<std::pair<size_t, size_t>> cand_inliers;
@@ -205,7 +218,7 @@ SiftRansacResult EstimateSiftRansacPose(
         const Eigen::Vector3d pj0 = source_j.sift_keypoints[m0.second].point_c.cast<double>();
         const Eigen::Vector3d pj1 = source_j.sift_keypoints[m1.second].point_c.cast<double>();
         const Eigen::Vector3d pj2 = source_j.sift_keypoints[m2.second].point_c.cast<double>();
-        if ((pj1 - pj0).cross(pj2 - pj0).norm() < 1e-4) {
+        if ((pj1 - pj0).cross(pj2 - pj0).norm() < kMinTriangleCrossEps) {
             continue;
         }
 
@@ -237,7 +250,7 @@ SiftRansacResult EstimateSiftRansacPose(
         const Eigen::Matrix4d dT = T_cand * T_prior_inv;
         const double dt = dT.block<3, 1>(0, 3).norm();
         const double tr = std::clamp((dT.block<3, 3>(0, 0).trace() - 1.0) * 0.5, -1.0, 1.0);
-        const double dr_deg = std::acos(tr) * 180.0 / kPiD;
+        const double dr_deg = std::acos(tr) * kRadToDeg;
         if (dt > config.sift_ransac_max_delta_t_m || dr_deg > config.sift_ransac_max_delta_r_deg) {
             continue;
         }
@@ -246,12 +259,12 @@ SiftRansacResult EstimateSiftRansacPose(
             compute_symmetric_residuals(T_cand);
             const double lb = AcRansacBestNfaLowerBound(
                 residuals_buf, ac_tables, config.ac_ransac_max_error_px);
-            if (lb >= out.best_cost - 1e-6) {
+            if (lb >= out.best_cost - kCostImproveEps) {
                 continue;
             }
             const auto cand_nfa = AcRansacBestNfa(
                 residuals_buf, ac_tables, config.ac_ransac_max_error_px, sorted_buf);
-            if (cand_nfa.log_nfa < out.best_cost - 1e-6) {
+            if (cand_nfa.log_nfa < out.best_cost - kCostImproveEps) {
                 out.best_cost = cand_nfa.log_nfa;
                 out.T_ij = T_cand;
                 best_ac_thresh_px = cand_nfa.threshold_px;
@@ -268,8 +281,8 @@ SiftRansacResult EstimateSiftRansacPose(
             }
         } else {
             const double cost = eval_msac(T_cand, &cand_inliers);
-            if (cost < out.best_cost - 1e-6 ||
-                (std::abs(cost - out.best_cost) <= 1e-6 && cand_inliers.size() > best_inlier_cnt)) {
+            if (cost < out.best_cost - kCostImproveEps ||
+                (std::abs(cost - out.best_cost) <= kCostImproveEps && cand_inliers.size() > best_inlier_cnt)) {
                 out.best_cost = cost;
                 out.T_ij = T_cand;
                 out.inlier_matches = cand_inliers;
@@ -280,9 +293,11 @@ SiftRansacResult EstimateSiftRansacPose(
 
     if (config.use_ac_ransac) {
         out.improved_over_prior = (out.best_cost < 0.0) &&
-            (!std::isfinite(out.prior_cost) || out.best_cost < out.prior_cost - 0.5);
+            (!std::isfinite(out.prior_cost) ||
+             out.best_cost < out.prior_cost - config.sift_ransac_ac_nfa_improve_margin);
     } else {
-        out.improved_over_prior = (out.best_cost < 0.85 * out.prior_cost);
+        out.improved_over_prior =
+            (out.best_cost < config.sift_ransac_msac_improve_ratio * out.prior_cost);
     }
     return out;
 }

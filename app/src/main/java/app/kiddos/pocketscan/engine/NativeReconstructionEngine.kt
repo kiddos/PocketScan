@@ -540,7 +540,15 @@ class NativeReconstructionEngine {
                     settings.maxDeltaTranslationM,
                     settings.maxDeltaRotationDeg,
                     settings.edgeWeight,
-                    settings.minIcpDepthM
+                    settings.minIcpDepthM,
+                    settings.enableLoopIcp,
+                    settings.loopMaxDepthRmseM,
+                    settings.loopMaxSameGateRmseRatio,
+                    settings.loopMinDepthInliers,
+                    settings.loopMaxDeltaTranslationM,
+                    settings.loopMaxDeltaRotationDeg,
+                    settings.loopRefinedEdgeWeight,
+                    settings.minSiftWellConstrainedDofs
                 )
             }
         }
@@ -732,7 +740,15 @@ class NativeReconstructionEngine {
         maxDeltaTranslationM: Float,
         maxDeltaRotationDeg: Float,
         edgeWeight: Float,
-        minIcpDepthM: Float
+        minIcpDepthM: Float,
+        enableLoopIcp: Boolean,
+        loopMaxDepthRmseM: Float,
+        loopMaxSameGateRmseRatio: Float,
+        loopMinDepthInliers: Int,
+        loopMaxDeltaTranslationM: Float,
+        loopMaxDeltaRotationDeg: Float,
+        loopRefinedEdgeWeight: Float,
+        minSiftWellConstrainedDofs: Int
     )
 
     external fun nativeSetDepthRefinementMode(handle: Long, modeOrdinal: Int)

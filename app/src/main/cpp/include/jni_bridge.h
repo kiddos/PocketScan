@@ -508,7 +508,15 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequential
     jfloat max_delta_translation_m,
     jfloat max_delta_rotation_deg,
     jfloat edge_weight,
-    jfloat min_icp_depth_m = 0.08f);
+    jfloat min_icp_depth_m = 0.08f,
+    jboolean enable_loop_icp = JNI_TRUE,
+    jfloat loop_max_depth_rmse_m = 0.015f,
+    jfloat loop_max_same_gate_rmse_ratio = 0.75f,
+    jint loop_min_depth_inliers = 60,
+    jfloat loop_max_delta_translation_m = 0.05f,
+    jfloat loop_max_delta_rotation_deg = 8.0f,
+    jfloat loop_refined_edge_weight = 0.5f,
+    jint min_sift_well_constrained_dofs = 2);
 
 JNIEXPORT void JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetDepthRefinementMode(

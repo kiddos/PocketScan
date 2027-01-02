@@ -64,6 +64,7 @@ struct IcpConfig {
     double max_final_sift_rmse_px = 6.0;
     double min_sift_inlier_retention = 0.70;
     double max_sift_coarse_rmse_ratio = 1.05;
+    double sift_inlier_ramp_count = 30.0;
     float sift_lowe_ratio = 0.75f;
     int sift_min_matches = 8;
 
@@ -76,6 +77,17 @@ struct IcpConfig {
     double sift_ransac_max_delta_t_m = 0.20;
     double sift_ransac_max_delta_r_deg = 20.0;
     int sift_ransac_min_warmstart_inliers = 12;
+    float sift_ransac_min_depth_weight = 0.4f;
+    size_t sift_ransac_min_clean_pool = 6;
+    double sift_ransac_msac_improve_ratio = 0.85;
+    double sift_ransac_ac_nfa_improve_margin = 0.5;
+    unsigned int sift_ransac_seed = 42;
+
+    // Verification slack when SIFT strongly improves alignment
+    double sift_strong_improve_ratio = 0.85;
+    double sift_strong_inlier_ret_scale = 0.85;
+    double sift_strong_coarse_rmse_ratio = 1.25;
+    double coarse_rmse_slack_m = 0.0002;
 
     // Plane-to-plane Generalized ICP (GICP, Segal et al. / g2o::EdgeGICP)
     bool use_plane_to_plane_gicp = true;
@@ -90,6 +102,9 @@ struct IcpConfig {
     bool use_ceres_solver = true;
     bool ceres_use_cauchy_loss = true;
     int ceres_inner_iterations = 6;
+    double ceres_function_tolerance = 1e-7;
+    double ceres_gradient_tolerance = 1e-9;
+    double ceres_parameter_tolerance = 1e-7;
 
     // Depth validity bounds for ICP correspondences
     float min_icp_depth_m = 0.08f;

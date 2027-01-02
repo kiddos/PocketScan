@@ -836,6 +836,94 @@ class SettingsFragment : Fragment() {
         ) { p ->
             repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minIcpDepthM = 0.02f + p * 0.01f)) }
         }
+
+        addDivider()
+        addSubheader("Loop-Closure ICP")
+
+        addSwitch(
+            label = "Enable Loop-Closure ICP",
+            checked = icp.enableLoopIcp,
+            hint = ParameterHints.loopIcpEnabled
+        ) { v ->
+            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enableLoopIcp = v)) }
+        }
+
+        addSlider(
+            label = "Loop Max Depth RMSE",
+            maxProgress = 45,
+            initialProgress = ((icp.loopMaxDepthRmseM - 0.005f) * 1000f).roundToInt().coerceIn(0, 45),
+            valueColor = "#FBBF24",
+            hint = ParameterHints.loopIcpMaxDepthRmseM,
+            formatValue = { p -> "${5 + p} mm" }
+        ) { p ->
+            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxDepthRmseM = (5 + p) / 1000f)) }
+        }
+
+        addSlider(
+            label = "Loop Same-Gate Error Ratio",
+            maxProgress = 60,
+            initialProgress = ((icp.loopMaxSameGateRmseRatio - 0.40f) * 100f).roundToInt().coerceIn(0, 60),
+            valueColor = "#FBBF24",
+            hint = ParameterHints.loopIcpMaxSameGateRatio,
+            formatValue = { p -> String.format(Locale.US, "%.2fx", 0.40f + p / 100f) }
+        ) { p ->
+            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxSameGateRmseRatio = 0.40f + p / 100f)) }
+        }
+
+        addSlider(
+            label = "Loop Min Depth Inliers",
+            maxProgress = 36,
+            initialProgress = ((icp.loopMinDepthInliers - 20) / 5).coerceIn(0, 36),
+            valueColor = "#34D399",
+            hint = ParameterHints.loopIcpMinDepthInliers,
+            formatValue = { p -> "${20 + p * 5}" }
+        ) { p ->
+            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMinDepthInliers = 20 + p * 5)) }
+        }
+
+        addSlider(
+            label = "Loop Max Translation Delta",
+            maxProgress = 38,
+            initialProgress = ((icp.loopMaxDeltaTranslationM - 0.01f) * 200f).roundToInt().coerceIn(0, 38),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.loopIcpMaxDeltaT,
+            formatValue = { p -> "${10 + p * 5} mm" }
+        ) { p ->
+            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxDeltaTranslationM = (10 + p * 5) / 1000f)) }
+        }
+
+        addSlider(
+            label = "Loop Max Rotation Delta",
+            maxProgress = 38,
+            initialProgress = ((icp.loopMaxDeltaRotationDeg - 1.0f) * 2f).roundToInt().coerceIn(0, 38),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.loopIcpMaxDeltaR,
+            formatValue = { p -> String.format(Locale.US, "%.1f°", 1.0f + p * 0.5f) }
+        ) { p ->
+            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxDeltaRotationDeg = 1.0f + p * 0.5f)) }
+        }
+
+        addSlider(
+            label = "Loop Refined Edge Weight",
+            maxProgress = 49,
+            initialProgress = ((icp.loopRefinedEdgeWeight - 0.1f) * 10f).roundToInt().coerceIn(0, 49),
+            valueColor = "#34D399",
+            hint = ParameterHints.loopIcpRefinedEdgeWeight,
+            formatValue = { p -> String.format(Locale.US, "%.1fx", 0.1f + p * 0.1f) }
+        ) { p ->
+            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopRefinedEdgeWeight = 0.1f + p * 0.1f)) }
+        }
+
+        addSlider(
+            label = "SIFT Min Constrained DOFs",
+            maxProgress = 5,
+            initialProgress = (icp.minSiftWellConstrainedDofs - 1).coerceIn(0, 5),
+            valueColor = "#E0E7FF",
+            hint = ParameterHints.minSiftWellConstrainedDofs,
+            formatValue = { p -> "${1 + p}" }
+        ) { p ->
+            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minSiftWellConstrainedDofs = 1 + p)) }
+        }
     }
 
     // -------------------------------------------------------------------------

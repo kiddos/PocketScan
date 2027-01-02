@@ -115,7 +115,15 @@ class ScanConfigRepositoryTest {
                 maxDeltaTranslationM = 0.035f,
                 maxDeltaRotationDeg = 6.5f,
                 edgeWeight = 2.3f,
-                minIcpDepthM = 0.14f
+                minIcpDepthM = 0.14f,
+                enableLoopIcp = false,
+                loopMaxDepthRmseM = 0.022f,
+                loopMaxSameGateRmseRatio = 0.82f,
+                loopMinDepthInliers = 85,
+                loopMaxDeltaTranslationM = 0.085f,
+                loopMaxDeltaRotationDeg = 12.5f,
+                loopRefinedEdgeWeight = 1.4f,
+                minSiftWellConstrainedDofs = 4
             ),
             exportMultiViewRefinement = ExportMultiViewRefinementSettings(
                 enabled = false,

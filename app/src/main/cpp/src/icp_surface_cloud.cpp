@@ -14,6 +14,9 @@ constexpr float kCloudBinTolMinM = 0.04f;
 constexpr float kCloudBinTolRel = 0.025f;
 constexpr float kCloudNormalStepTolMinM = 0.05f;
 constexpr float kCloudNormalStepTolRel = 0.035f;
+constexpr int kMinCloudMaxDim = 16;
+constexpr int kMinCloudDim = 8;
+constexpr float kMinNormalSqNormEps = 1e-10f;
 
 }  // namespace
 
@@ -33,10 +36,10 @@ OrganizedSurfaceCloud BuildOrganizedSurfaceCloud(
         return cloud;
     }
 
-    const int stride = std::max(1, std::max(w, h) / std::max(16, max_dim));
+    const int stride = std::max(1, std::max(w, h) / std::max(kMinCloudMaxDim, max_dim));
     const int icp_w = w / stride;
     const int icp_h = h / stride;
-    if (icp_w < 8 || icp_h < 8) {
+    if (icp_w < kMinCloudDim || icp_h < kMinCloudDim) {
         return cloud;
     }
 
@@ -142,7 +145,7 @@ OrganizedSurfaceCloud BuildOrganizedSurfaceCloud(
 
             Eigen::Vector3f n = dp_dv.cross(dp_du);
             const float norm_sq = n.squaredNorm();
-            if (norm_sq < 1e-10f) {
+            if (norm_sq < kMinNormalSqNormEps) {
                 continue;
             }
             n /= std::sqrt(norm_sq);

@@ -17,6 +17,13 @@ namespace pocketscan::icp_detail {
 
 namespace {
 
+constexpr double kMinProjDepthEps = 1e-4;
+constexpr double kSmallQuatVecSqEps = 1e-12;
+constexpr double kSmallQuatThird = 3.0;
+constexpr double kSmallAngleSqEps = 1e-8;
+constexpr double kSmallAngleSeriesC = 1.0 / 12.0;
+constexpr double kMinQuatNormEps = 1e-6;
+
 struct GicpCostFunctor {
     Eigen::Vector3d pj;
     Eigen::Vector3d qi;
@@ -75,7 +82,7 @@ struct SiftForwardReprojFunctor {
         const T px = p_rot[0] + t[0];
         const T py = p_rot[1] + t[1];
         const T pz = p_rot[2] + t[2];
-        if (pz <= T(1e-4)) {
+        if (pz <= T(kMinProjDepthEps)) {
             return false;
         }
         res[0] = T(fx) * (px / pz) + T(cx) - T(u_obs);
@@ -99,7 +106,7 @@ struct SiftReverseReprojFunctor {
         const T diff[3] = {T(pi.x()) - t[0], T(pi.y()) - t[1], T(pi.z()) - t[2]};
         T pt_j[3];
         ceres::QuaternionRotatePoint(q_inv, diff, pt_j);
-        if (pt_j[2] <= T(1e-4)) {
+        if (pt_j[2] <= T(kMinProjDepthEps)) {
             return false;
         }
         res[0] = T(fx) * (pt_j[0] / pt_j[2]) + T(cx) - T(u_obs);
@@ -127,9 +134,9 @@ struct Se3PriorDegeneracyFunctor {
         }
         const T q_vec_sq = q_err[1] * q_err[1] + q_err[2] * q_err[2] + q_err[3] * q_err[3];
         T dw[3];
-        if (q_vec_sq < T(1e-12)) {
+        if (q_vec_sq < T(kSmallQuatVecSqEps)) {
             const T inv_qw = T(1.0) / q_err[0];
-            const T scale = T(2.0) * inv_qw * (T(1.0) - q_vec_sq * inv_qw * inv_qw / T(3.0));
+            const T scale = T(2.0) * inv_qw * (T(1.0) - q_vec_sq * inv_qw * inv_qw / T(kSmallQuatThird));
             dw[0] = scale * q_err[1];
             dw[1] = scale * q_err[2];
             dw[2] = scale * q_err[3];
@@ -156,8 +163,8 @@ struct Se3PriorDegeneracyFunctor {
             dw[0] * wx_te[1] - dw[1] * wx_te[0]};
         const T theta2 = dw[0] * dw[0] + dw[1] * dw[1] + dw[2] * dw[2];
         T c;
-        if (theta2 < T(1e-8)) {
-            c = T(1.0 / 12.0);
+        if (theta2 < T(kSmallAngleSqEps)) {
+            c = T(kSmallAngleSeriesC);
         } else {
             const T theta = ceres::sqrt(theta2);
             const T half = T(0.5) * theta;
@@ -313,9 +320,9 @@ IcpStepStatus SolveCeresIteration(
     options.linear_solver_type = ceres::DENSE_NORMAL_CHOLESKY;
     options.trust_region_strategy_type = ceres::LEVENBERG_MARQUARDT;
     options.max_num_iterations = std::max(1, config.ceres_inner_iterations);
-    options.function_tolerance = 1e-7;
-    options.gradient_tolerance = 1e-9;
-    options.parameter_tolerance = 1e-7;
+    options.function_tolerance = config.ceres_function_tolerance;
+    options.gradient_tolerance = config.ceres_gradient_tolerance;
+    options.parameter_tolerance = config.ceres_parameter_tolerance;
     options.num_threads = 1;
     options.minimizer_progress_to_stdout = false;
     options.logging_type = ceres::SILENT;
@@ -332,7 +339,7 @@ IcpStepStatus SolveCeresIteration(
     }
 
     Eigen::Quaterniond q_new(q_param[0], q_param[1], q_param[2], q_param[3]);
-    if (q_new.norm() < 1e-6) {
+    if (q_new.norm() < kMinQuatNormEps) {
         return IcpStepStatus::kFailed;
     }
     q_new.normalize();

@@ -6,6 +6,13 @@
 
 namespace pocketscan::icp_detail {
 
+namespace {
+
+constexpr float kMinValidNormalSqNorm = 0.5f;
+constexpr double kMinGicpPlaneEps = 1e-4;
+
+}  // namespace
+
 void AccumulatePointToPlaneSystem(
     const OrganizedSurfaceCloud& target_i,
     const OrganizedSurfaceCloud& source_j,
@@ -51,7 +58,7 @@ void AccumulatePointToPlaneSystem(
             const size_t s_idx = static_cast<size_t>(sv * sw + su);
             const Eigen::Vector3f& pj_f = source_j.points_c[s_idx];
             const Eigen::Vector3f& nj_f = source_j.normals_c[s_idx];
-            if (pj_f.z() <= 0.0f || nj_f.squaredNorm() < 0.5f) {
+            if (pj_f.z() <= 0.0f || nj_f.squaredNorm() < kMinValidNormalSqNorm) {
                 continue;
             }
 
@@ -72,7 +79,7 @@ void AccumulatePointToPlaneSystem(
             const size_t t_idx = static_cast<size_t>(iv * tw + iu);
             const Eigen::Vector3f& qi_f = target_i.points_c[t_idx];
             const Eigen::Vector3f& mi_f = target_i.normals_c[t_idx];
-            if (qi_f.z() <= 0.0f || mi_f.squaredNorm() < 0.5f) {
+            if (qi_f.z() <= 0.0f || mi_f.squaredNorm() < kMinValidNormalSqNorm) {
                 continue;
             }
 
@@ -144,7 +151,7 @@ void AccumulatePlaneToPlaneGicpSystem(
     const double max_plane_err = static_cast<double>(max_dist_m) * static_cast<double>(config.max_plane_err_ratio);
     const double min_normal_dot = static_cast<double>(config.min_normal_dot);
     const double huber_delta_m = config.huber_delta_m;
-    const double eps = std::clamp(config.gicp_plane_epsilon, 1e-4, 1.0);
+    const double eps = std::clamp(config.gicp_plane_epsilon, kMinGicpPlaneEps, 1.0);
     const double one_minus_eps = 1.0 - eps;
 
     const int tw = target_i.intrinsics.width;
@@ -162,7 +169,7 @@ void AccumulatePlaneToPlaneGicpSystem(
             const size_t s_idx = static_cast<size_t>(sv * sw + su);
             const Eigen::Vector3f& pj_f = source_j.points_c[s_idx];
             const Eigen::Vector3f& nj_f = source_j.normals_c[s_idx];
-            if (pj_f.z() <= 0.0f || nj_f.squaredNorm() < 0.5f) {
+            if (pj_f.z() <= 0.0f || nj_f.squaredNorm() < kMinValidNormalSqNorm) {
                 continue;
             }
 
@@ -183,7 +190,7 @@ void AccumulatePlaneToPlaneGicpSystem(
             const size_t t_idx = static_cast<size_t>(iv * tw + iu);
             const Eigen::Vector3f& qi_f = target_i.points_c[t_idx];
             const Eigen::Vector3f& mi_f = target_i.normals_c[t_idx];
-            if (qi_f.z() <= 0.0f || mi_f.squaredNorm() < 0.5f) {
+            if (qi_f.z() <= 0.0f || mi_f.squaredNorm() < kMinValidNormalSqNorm) {
                 continue;
             }
 

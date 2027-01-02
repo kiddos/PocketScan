@@ -305,7 +305,15 @@ data class SequentialIcpSettings(
     val maxDeltaTranslationM: Float = 0.050f,
     val maxDeltaRotationDeg: Float = 5.0f,
     val edgeWeight: Float = 1.5f,
-    val minIcpDepthM: Float = 0.08f
+    val minIcpDepthM: Float = 0.08f,
+    val enableLoopIcp: Boolean = true,
+    val loopMaxDepthRmseM: Float = 0.015f,
+    val loopMaxSameGateRmseRatio: Float = 0.75f,
+    val loopMinDepthInliers: Int = 60,
+    val loopMaxDeltaTranslationM: Float = 0.05f,
+    val loopMaxDeltaRotationDeg: Float = 8.0f,
+    val loopRefinedEdgeWeight: Float = 0.5f,
+    val minSiftWellConstrainedDofs: Int = 2
 )
 
 /**

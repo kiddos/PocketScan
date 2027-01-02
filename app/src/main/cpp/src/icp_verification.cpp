@@ -12,6 +12,17 @@
 
 namespace pocketscan::icp_detail {
 
+namespace {
+
+constexpr double kDefaultRangeScaleM = 0.5;
+constexpr float kFineGateDiffEpsF = 1e-4f;
+constexpr double kGateDiffEps = 1e-4;
+constexpr double kRmseEps = 1e-6;
+constexpr double kSiftMissingRmseSentinel = 1e6;
+constexpr float kRadToDegF = 180.0f / static_cast<float>(kPiD);
+
+}  // namespace
+
 int ComputeEigenObservability(
     const Matrix6d& H_raw,
     int n_inliers,
@@ -62,7 +73,7 @@ bool SolveIsolatedStep(
     if (n_inl <= 0) {
         return false;
     }
-    double L_iso = 0.5;
+    double L_iso = kDefaultRangeScaleM;
     Matrix6d H_s_iso;
     Matrix6d P_degen_iso;
     ComputeEigenObservability(
@@ -129,7 +140,7 @@ bool EvaluateDepthBaseline(
     out_baseline.initial_inliers_fine = out_baseline.initial_inliers_coarse;
     out_baseline.initial_rmse_fine = out_baseline.initial_rmse_coarse;
 
-    if (max_corr_dist > fine_gate + 1e-4f) {
+    if (max_corr_dist > fine_gate + kFineGateDiffEpsF) {
         Matrix7d H_f;
         Vector7d b_f;
         double sum_sq_f = 0.0;
@@ -251,7 +262,7 @@ bool VerifyAndFinalizeIcpResult(
             H, b, inliers, sum_sq, sum_sq_range);
         if (inliers > 0) {
             final_rmse = std::sqrt(sum_sq / static_cast<double>(inliers));
-            double L_d = 0.5;
+            double L_d = kDefaultRangeScaleM;
             Matrix6d H_sd, P_dd;
             depth_dofs = ComputeEigenObservability(
                 H.topLeftCorner<6, 6>(), inliers, sum_sq_range, config, L_d, H_sd, P_dd);
@@ -286,7 +297,7 @@ bool VerifyAndFinalizeIcpResult(
         if (final_sift_inliers > 0) {
             final_sift_rmse_px = std::sqrt(sum_sq_px_f / static_cast<double>(final_sift_inliers));
             if (final_sift_inliers >= config.sift_min_matches) {
-                double L_s = 0.5;
+                double L_s = kDefaultRangeScaleM;
                 Matrix6d H_ss, P_ds;
                 sift_dofs = ComputeEigenObservability(
                     H_vis_f.topLeftCorner<6, 6>(), final_sift_inliers, final_sift_range_sq,
@@ -296,7 +307,7 @@ bool VerifyAndFinalizeIcpResult(
         if (use_depth) {
             if (final_sift_inliers >= config.sift_min_matches) {
                 const double vis_w = config.sift_reproj_weight *
-                    std::min(1.0, static_cast<double>(final_sift_inliers) / 30.0);
+                    std::min(1.0, static_cast<double>(final_sift_inliers) / config.sift_inlier_ramp_count);
                 H_final_comb += (vis_w * static_cast<double>(inliers) /
                                  static_cast<double>(final_sift_inliers)) *
                                 H_vis_f.topLeftCorner<6, 6>();
@@ -307,7 +318,7 @@ bool VerifyAndFinalizeIcpResult(
 
         // Compute apples-to-apples SIFT same-gate RMSE ratio.
         if (final_sift_inliers > 0) {
-            if (sift_baseline.compare_at_fine_gate && sift_baseline.initial_rmse_fine > 1e-4) {
+            if (sift_baseline.compare_at_fine_gate && sift_baseline.initial_rmse_fine > kGateDiffEps) {
                 sift_same_gate_ratio = final_sift_rmse_px / sift_baseline.initial_rmse_fine;
             } else if (sift_baseline.initial_inliers_coarse < config.sift_min_matches &&
                        final_sift_inliers >= config.sift_min_matches) {
@@ -317,7 +328,7 @@ bool VerifyAndFinalizeIcpResult(
             } else {
                 sift_same_gate_ratio = 1.0;
             }
-            if (sift_coarse_gate > sift_fine_gate + 1e-4) {
+            if (sift_coarse_gate > sift_fine_gate + kGateDiffEps) {
                 Matrix7d H_sc_f;
                 Vector7d b_sc_f;
                 int inl_sc_f = 0;
@@ -326,12 +337,12 @@ bool VerifyAndFinalizeIcpResult(
                     target_i, source_j, sift_baseline.matches, state.T_ij, state.source_scale,
                     sift_coarse_gate, config, H_sc_f, b_sc_f, inl_sc_f, ssq_sc_f);
                 const double rmse_sc_f =
-                    (inl_sc_f > 0) ? std::sqrt(ssq_sc_f / static_cast<double>(inl_sc_f)) : 1e6;
-                if (sift_baseline.compare_at_fine_gate && sift_baseline.initial_rmse_coarse > 1e-4) {
+                    (inl_sc_f > 0) ? std::sqrt(ssq_sc_f / static_cast<double>(inl_sc_f)) : kSiftMissingRmseSentinel;
+                if (sift_baseline.compare_at_fine_gate && sift_baseline.initial_rmse_coarse > kGateDiffEps) {
                     const double coarse_ratio = rmse_sc_f / sift_baseline.initial_rmse_coarse;
                     sift_same_gate_ratio = std::max(sift_same_gate_ratio, coarse_ratio);
                 } else if (sift_baseline.initial_inliers_coarse >= config.sift_min_matches &&
-                           sift_baseline.initial_rmse_coarse > 1e-4) {
+                           sift_baseline.initial_rmse_coarse > kGateDiffEps) {
                     sift_same_gate_ratio = rmse_sc_f / sift_baseline.initial_rmse_coarse;
                 }
                 if (!use_depth) {
@@ -341,7 +352,7 @@ bool VerifyAndFinalizeIcpResult(
                         return false;
                     }
                     if (sift_baseline.initial_inliers_coarse >= config.sift_min_matches &&
-                        sift_baseline.initial_rmse_coarse > 1e-4 &&
+                        sift_baseline.initial_rmse_coarse > kGateDiffEps &&
                         (!std::isfinite(rmse_sc_f) ||
                          rmse_sc_f > sift_baseline.initial_rmse_coarse * config.max_sift_coarse_rmse_ratio)) {
                         return false;
@@ -370,7 +381,7 @@ bool VerifyAndFinalizeIcpResult(
         well_constrained_dofs = sift_dofs;
         same_gate_ratio = sift_same_gate_ratio;
     } else {
-        double L_final = 0.5;
+        double L_final = kDefaultRangeScaleM;
         Matrix6d H_s_final;
         Matrix6d P_degen_final;
         well_constrained_dofs = ComputeEigenObservability(
@@ -378,10 +389,10 @@ bool VerifyAndFinalizeIcpResult(
 
         // Apples-to-apples verification at the exact same gate as initial_rmse so ICP
         // cannot fake lower RMSE by discarding correspondences via a narrower gate.
-        same_gate_ratio = (depth_baseline.initial_rmse_fine > 1e-6)
+        same_gate_ratio = (depth_baseline.initial_rmse_fine > kRmseEps)
             ? (final_rmse / depth_baseline.initial_rmse_fine)
             : 1.0;
-        if (max_corr_dist > fine_gate + 1e-4f) {
+        if (max_corr_dist > fine_gate + kFineGateDiffEpsF) {
             Matrix7d H_same;
             Vector7d b_same;
             int inliers_same = 0;
@@ -392,37 +403,37 @@ bool VerifyAndFinalizeIcpResult(
                 H_same, b_same, inliers_same, sum_sq_same, sum_sq_range_same);
             const bool sift_strongly_improved =
                 final_sift_inliers >= config.sift_min_matches &&
-                sift_same_gate_ratio < 0.85;
+                sift_same_gate_ratio < config.sift_strong_improve_ratio;
             const double eff_coarse_inlier_ret = sift_strongly_improved
-                ? (config.min_coarse_inlier_retention * 0.85)
+                ? (config.min_coarse_inlier_retention * config.sift_strong_inlier_ret_scale)
                 : config.min_coarse_inlier_retention;
             if (inliers_same < static_cast<int>(eff_coarse_inlier_ret * depth_baseline.initial_inliers_coarse)) {
                 return false;
             }
             const double rmse_same = std::sqrt(sum_sq_same / static_cast<double>(std::max(1, inliers_same)));
             const double eff_coarse_rmse_ratio = sift_strongly_improved
-                ? std::max(config.max_coarse_rmse_ratio, 1.25)
+                ? std::max(config.max_coarse_rmse_ratio, config.sift_strong_coarse_rmse_ratio)
                 : config.max_coarse_rmse_ratio;
             const double max_allowed_coarse_rmse = std::max(
                 depth_baseline.initial_rmse_coarse * eff_coarse_rmse_ratio,
-                depth_baseline.initial_rmse_coarse + 0.0002);
+                depth_baseline.initial_rmse_coarse + config.coarse_rmse_slack_m);
             if (!std::isfinite(rmse_same) || rmse_same > max_allowed_coarse_rmse) {
                 return false;
             }
             if (depth_baseline.compare_at_fine_gate) {
                 // Require genuine improvement at BOTH fine gate and coarse gate.
-                const double coarse_ratio = (depth_baseline.initial_rmse_coarse > 1e-6)
+                const double coarse_ratio = (depth_baseline.initial_rmse_coarse > kRmseEps)
                     ? (rmse_same / depth_baseline.initial_rmse_coarse)
                     : 1.0;
                 same_gate_ratio = std::max(same_gate_ratio, coarse_ratio);
                 const double eff_fine_inlier_ret = sift_strongly_improved
-                    ? (config.min_fine_inlier_retention * 0.85)
+                    ? (config.min_fine_inlier_retention * config.sift_strong_inlier_ret_scale)
                     : config.min_fine_inlier_retention;
                 if (inliers < static_cast<int>(eff_fine_inlier_ret * depth_baseline.initial_inliers_fine)) {
                     return false;
                 }
             } else {
-                same_gate_ratio = (depth_baseline.initial_rmse_coarse > 1e-6)
+                same_gate_ratio = (depth_baseline.initial_rmse_coarse > kRmseEps)
                     ? (rmse_same / depth_baseline.initial_rmse_coarse)
                     : 1.0;
             }
@@ -433,7 +444,7 @@ bool VerifyAndFinalizeIcpResult(
     const Eigen::Matrix4f delta_T = refined_f * clean_prior.inverse();
     const float delta_t_m = delta_T.block<3, 1>(0, 3).norm();
     const float trace_val = std::clamp((delta_T.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f);
-    const float delta_rot_deg = std::acos(trace_val) * 180.0f / static_cast<float>(kPiD);
+    const float delta_rot_deg = std::acos(trace_val) * kRadToDegF;
 
     result.converged = true;
     result.T_ij = refined_f;

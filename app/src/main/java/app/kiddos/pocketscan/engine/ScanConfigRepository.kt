@@ -128,6 +128,14 @@ object ScanConfigPrefsCodec {
     private const val KEY_ICP_MAX_DELTA_R_DEG = "icp.max_delta_r_deg"
     private const val KEY_ICP_EDGE_WEIGHT = "icp.edge_weight"
     private const val KEY_ICP_MIN_DEPTH_M = "icp.min_depth_m"
+    private const val KEY_ICP_ENABLE_LOOP = "icp.enable_loop_icp"
+    private const val KEY_ICP_LOOP_MAX_DEPTH_RMSE_M = "icp.loop_max_depth_rmse_m"
+    private const val KEY_ICP_LOOP_MAX_SAME_GATE_RATIO = "icp.loop_max_same_gate_ratio"
+    private const val KEY_ICP_LOOP_MIN_DEPTH_INLIERS = "icp.loop_min_depth_inliers"
+    private const val KEY_ICP_LOOP_MAX_DELTA_T_M = "icp.loop_max_delta_t_m"
+    private const val KEY_ICP_LOOP_MAX_DELTA_R_DEG = "icp.loop_max_delta_r_deg"
+    private const val KEY_ICP_LOOP_REFINED_EDGE_WEIGHT = "icp.loop_refined_edge_weight"
+    private const val KEY_ICP_MIN_SIFT_DOFS = "icp.min_sift_dofs"
 
     // ExportMultiViewRefinementSettings (12 fields)
     private const val KEY_MV_ENABLED = "mv.enabled"
@@ -221,7 +229,15 @@ object ScanConfigPrefsCodec {
             maxDeltaTranslationM = storage.getFloat(KEY_ICP_MAX_DELTA_T_M, dIcp.maxDeltaTranslationM),
             maxDeltaRotationDeg = storage.getFloat(KEY_ICP_MAX_DELTA_R_DEG, dIcp.maxDeltaRotationDeg),
             edgeWeight = storage.getFloat(KEY_ICP_EDGE_WEIGHT, dIcp.edgeWeight),
-            minIcpDepthM = storage.getFloat(KEY_ICP_MIN_DEPTH_M, dIcp.minIcpDepthM).coerceIn(0.02f, 0.50f)
+            minIcpDepthM = storage.getFloat(KEY_ICP_MIN_DEPTH_M, dIcp.minIcpDepthM).coerceIn(0.02f, 0.50f),
+            enableLoopIcp = storage.getBoolean(KEY_ICP_ENABLE_LOOP, dIcp.enableLoopIcp),
+            loopMaxDepthRmseM = storage.getFloat(KEY_ICP_LOOP_MAX_DEPTH_RMSE_M, dIcp.loopMaxDepthRmseM).coerceIn(0.005f, 0.050f),
+            loopMaxSameGateRmseRatio = storage.getFloat(KEY_ICP_LOOP_MAX_SAME_GATE_RATIO, dIcp.loopMaxSameGateRmseRatio).coerceIn(0.40f, 1.00f),
+            loopMinDepthInliers = storage.getInt(KEY_ICP_LOOP_MIN_DEPTH_INLIERS, dIcp.loopMinDepthInliers).coerceIn(20, 200),
+            loopMaxDeltaTranslationM = storage.getFloat(KEY_ICP_LOOP_MAX_DELTA_T_M, dIcp.loopMaxDeltaTranslationM).coerceIn(0.01f, 0.20f),
+            loopMaxDeltaRotationDeg = storage.getFloat(KEY_ICP_LOOP_MAX_DELTA_R_DEG, dIcp.loopMaxDeltaRotationDeg).coerceIn(1.0f, 20.0f),
+            loopRefinedEdgeWeight = storage.getFloat(KEY_ICP_LOOP_REFINED_EDGE_WEIGHT, dIcp.loopRefinedEdgeWeight).coerceIn(0.1f, 5.0f),
+            minSiftWellConstrainedDofs = storage.getInt(KEY_ICP_MIN_SIFT_DOFS, dIcp.minSiftWellConstrainedDofs).coerceIn(1, 6)
         )
 
         val mv = ExportMultiViewRefinementSettings(
@@ -364,6 +380,14 @@ object ScanConfigPrefsCodec {
             putFloat(KEY_ICP_MAX_DELTA_R_DEG, icp.maxDeltaRotationDeg)
             putFloat(KEY_ICP_EDGE_WEIGHT, icp.edgeWeight)
             putFloat(KEY_ICP_MIN_DEPTH_M, icp.minIcpDepthM)
+            putBoolean(KEY_ICP_ENABLE_LOOP, icp.enableLoopIcp)
+            putFloat(KEY_ICP_LOOP_MAX_DEPTH_RMSE_M, icp.loopMaxDepthRmseM)
+            putFloat(KEY_ICP_LOOP_MAX_SAME_GATE_RATIO, icp.loopMaxSameGateRmseRatio)
+            putInt(KEY_ICP_LOOP_MIN_DEPTH_INLIERS, icp.loopMinDepthInliers)
+            putFloat(KEY_ICP_LOOP_MAX_DELTA_T_M, icp.loopMaxDeltaTranslationM)
+            putFloat(KEY_ICP_LOOP_MAX_DELTA_R_DEG, icp.loopMaxDeltaRotationDeg)
+            putFloat(KEY_ICP_LOOP_REFINED_EDGE_WEIGHT, icp.loopRefinedEdgeWeight)
+            putInt(KEY_ICP_MIN_SIFT_DOFS, icp.minSiftWellConstrainedDofs)
 
             putBoolean(KEY_MV_ENABLED, mv.enabled)
             putInt(KEY_MV_MAX_NEIGHBORS, mv.maxNeighbors)

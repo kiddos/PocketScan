@@ -702,6 +702,62 @@ object ParameterHints {
         howToChange = "Drag the slider in Settings → Seq. ICP. Raise if close near-field noise contaminates ICP alignment."
     )
 
+    val loopIcpEnabled = ParameterHint(
+        title = "Enable Loop-Closure ICP",
+        defaultAndRange = "Default: On • Toggle: On / Off",
+        significance = "Refines detected 360° loop-closure edges with projective ICP/GICP before adding them to the pose graph.",
+        howToChange = "Toggle in Settings → Seq. ICP → Loop-Closure ICP. Keep On for tighter loop closure alignment."
+    )
+
+    val loopIcpMaxDepthRmseM = ParameterHint(
+        title = "Loop ICP Max Depth RMSE",
+        defaultAndRange = "Default: 15 mm • Range: 5 mm – 50 mm (1 mm step)",
+        significance = "Maximum post-optimization depth RMSE allowed to accept a loop-closure ICP edge.",
+        howToChange = "Lower for stricter loop acceptance; raise slightly on large scenes with higher depth noise."
+    )
+
+    val loopIcpMaxSameGateRatio = ParameterHint(
+        title = "Loop ICP Error Ratio",
+        defaultAndRange = "Default: 0.75× • Range: 0.40× – 1.00× (0.01 step)",
+        significance = "Required improvement ratio (final RMSE / initial RMSE) measured at the same gate before accepting a loop-closure edge.",
+        howToChange = "Lower to demand stronger improvement; raise toward 0.90 if valid loops are rejected."
+    )
+
+    val loopIcpMinDepthInliers = ParameterHint(
+        title = "Loop ICP Min Depth Inliers",
+        defaultAndRange = "Default: 60 • Range: 20 – 200 (5 step)",
+        significance = "Minimum number of valid depth correspondences required to accept a loop-closure ICP edge.",
+        howToChange = "Raise in textured/dense scenes to avoid false loops; lower for sparse viewpoints."
+    )
+
+    val loopIcpMaxDeltaT = ParameterHint(
+        title = "Loop ICP Max Translation Delta",
+        defaultAndRange = "Default: 50 mm • Range: 10 mm – 200 mm (5 mm step)",
+        significance = "Maximum translation adjustment permitted from the loop-closure prior pose.",
+        howToChange = "Raise if long loops accumulate >50 mm drift; lower to guard against bad snaps."
+    )
+
+    val loopIcpMaxDeltaR = ParameterHint(
+        title = "Loop ICP Max Rotation Delta",
+        defaultAndRange = "Default: 8.0° • Range: 1.0° – 20.0° (0.5° step)",
+        significance = "Maximum rotation adjustment permitted from the loop-closure prior pose.",
+        howToChange = "Raise if long loops accumulate >8° drift; lower to keep orientations tightly anchored to VIO."
+    )
+
+    val loopIcpRefinedEdgeWeight = ParameterHint(
+        title = "Loop ICP Refined Edge Weight",
+        defaultAndRange = "Default: 0.5× • Range: 0.1× – 5.0× (0.1 step)",
+        significance = "Information weight applied to ICP-refined loop-closure edges in the g2o pose graph.",
+        howToChange = "Increase to pull the trajectory more strongly toward verified loop closures."
+    )
+
+    val minSiftWellConstrainedDofs = ParameterHint(
+        title = "SIFT Min Well-Constrained DOFs",
+        defaultAndRange = "Default: 2 • Range: 1 – 6 (1 step)",
+        significance = "Minimum number of well-constrained eigen-directions required from SIFT correspondences before accepting a SIFT-verified ICP edge.",
+        howToChange = "Raise (3–4) for stricter visual verification; keep at 2 for narrow-FOV frames."
+    )
+
     val mvMaxSpatialRefBankSize = ParameterHint(
         title = "Spatial Reference Bank Size",
         defaultAndRange = "Default: 24 KFs • Range: 4 – 64 KFs (2 KF step)",
