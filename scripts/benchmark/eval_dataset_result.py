@@ -311,7 +311,23 @@ def evaluate_run(run_dir: Path, data_dir: Path, label: str):
     area_m2 = float(mesh.area)
     raw_v, _, raw_f = load_obj_with_colors(raw_obj_path) if raw_obj_path.exists() else (verts, colors, faces)
 
-    sfm_pts = np.load(sfm_pts_path)
+    if sfm_pts_path.exists():
+        sfm_pts = np.load(sfm_pts_path)
+    else:
+        pts_chunks = []
+        for sp_file in sorted((data_dir / "sparse_points").glob("*.txt")):
+            arr = np.loadtxt(sp_file, dtype=np.float32)
+            if arr.size == 0:
+                continue
+            arr = arr.reshape(-1, 4)
+            arr = arr[arr[:, 3] > 0.0, :3]
+            if arr.shape[0] > 0:
+                pts_chunks.append(arr)
+        if not pts_chunks:
+            print(f"WARNING: neither {sfm_pts_path} nor sparse_points/*.txt found!")
+            return
+        sfm_pts = np.unique(np.round(np.vstack(pts_chunks), decimals=4), axis=0)
+        print(f"Note: {sfm_pts_path.name} missing; using {len(sfm_pts)} deduplicated ARCore sparse_points as reference.")
     sfm_roi = sfm_pts
 
     if len(faces) > 0:

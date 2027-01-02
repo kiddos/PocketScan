@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <random>
 #include <sstream>
 #include <string>
@@ -97,6 +98,22 @@ std::vector<Eigen::Vector4f> LoadSparsePoints(const fs::path& txt_path) {
         pts.emplace_back(x, y, z, w);
     }
     return pts;
+}
+
+std::map<uint64_t, int> LoadRotations(const fs::path& rot_path) {
+    std::map<uint64_t, int> rotations;
+    std::ifstream ifs(rot_path);
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream iss(line);
+        uint64_t frame_id = 0;
+        int rot_deg = 0;
+        if (iss >> frame_id >> rot_deg) {
+            rotations[frame_id] = ((rot_deg % 360) + 360) % 360;
+        }
+    }
+    return rotations;
 }
 
 bool DecodePngRgb(const fs::path& path, int& out_w, int& out_h, std::vector<uint8_t>& out_rgb) {
@@ -256,18 +273,19 @@ int main(int argc, char** argv) {
     std::string mode = "dump";
     int probe_src_kf = -1;
     int probe_dst_kf = -1;
-    std::string data_dir = "data/table2";
+    std::string data_dir = "data/video/table2";
     std::string cache_dir = "build-host/pipeline_cache/table2_da2_518";
     std::string out_dir = "test-result/pipeline_eval/table2/da2_518";
     std::string model_path = "app/src/main/assets/models/depth_anything_v2_small_fp16.tflite";
     int model_dim = 0;
     int target_w = 0;
     int target_h = 0;
+    int depth_rot_cw_override = -1;
     float target_scale = 1.0f;
     float voxel_size = 0.004f;
     float sdf_trunc = 0.016f;
     float max_depth_override = -1.0f;
-    int roi_clipping = 1;
+    int roi_clipping = 0;
     int respect_cache_cap = 1;
     int enable_tilt = 1;
     int enable_warp = 1;
@@ -345,6 +363,7 @@ int main(int argc, char** argv) {
         else if (arg == "--model-dim") model_dim = std::stoi(next_val());
         else if (arg == "--target-w") target_w = std::stoi(next_val());
         else if (arg == "--target-h") target_h = std::stoi(next_val());
+        else if (arg == "--depth-rot-cw") depth_rot_cw_override = std::stoi(next_val());
         else if (arg == "--target-scale") target_scale = std::stof(next_val());
         else if (arg == "--voxel") voxel_size = std::stof(next_val());
         else if (arg == "--trunc") sdf_trunc = std::stof(next_val());
@@ -601,8 +620,11 @@ int main(int argc, char** argv) {
               << " model_out=" << model_out_w << "x" << model_out_h
               << " target=" << target_w << "x" << target_h
               << " voxel=" << voxel_size << " trunc=" << sdf_trunc
-              << " roi_clip=" << roi_clipping
-              << " ROI=[" << roi_box.min().transpose() << "]..[" << roi_box.max().transpose() << "]\n";
+              << " roi_clip=" << roi_clipping;
+    if (roi_clipping != 0) {
+        std::cout << " ROI=[" << roi_box.min().transpose() << "]..[" << roi_box.max().transpose() << "]";
+    }
+    std::cout << "\n";
 
     BenchmarkArCoreTracker tracker;
     KeyframeGatekeeperConfig gk_cfg = tracker.GetGatekeeperConfig();
@@ -671,21 +693,56 @@ int main(int argc, char** argv) {
 
     std::cout << "ArCoreTracker accepted " << accepted_packets.size() << " / " << poses.size() << " keyframes.\n";
 
+    const std::map<uint64_t, int> frame_rotations = LoadRotations(fs::path(data_dir) / "rotations.txt");
+    auto get_depth_rot_cw = [&](uint64_t frame_id) -> int {
+        if (depth_rot_cw_override >= 0) {
+            return ((depth_rot_cw_override % 360) + 360) % 360;
+        }
+        auto it = frame_rotations.find(frame_id);
+        if (it != frame_rotations.end()) {
+            return it->second;
+        }
+        return 0;
+    };
+
     if (mode == "dump") {
         std::ofstream manifest(fs::path(cache_dir) / "manifest.txt");
         std::vector<float> input_nhwc(static_cast<size_t>(model_w) * model_h * 3u);
         for (size_t k = 0; k < accepted_packets.size(); ++k) {
             const auto& pkt = accepted_packets[k];
+            const int rot_cw = get_depth_rot_cw(pkt.frame_id);
             float ax = 0, ay = 0, aw = static_cast<float>(model_w), ah = static_cast<float>(model_h);
-            ResizeRgbLetterboxFloatNeon(
-                pkt.rgb_full.data(),
-                pkt.cpu_intrinsics.width,
-                pkt.cpu_intrinsics.height,
-                model_w,
-                model_h,
-                /*apply_imagenet_norm=*/!has_builtin_norm,
-                input_nhwc.data(),
-                &ax, &ay, &aw, &ah);
+            if (rot_cw != 0) {
+                std::vector<uint8_t> rot_rgb;
+                int rot_src_w = 0, rot_src_h = 0;
+                RotateRgb888Cw(
+                    pkt.rgb_full.data(),
+                    pkt.cpu_intrinsics.width,
+                    pkt.cpu_intrinsics.height,
+                    rot_cw,
+                    rot_rgb,
+                    rot_src_w,
+                    rot_src_h);
+                ResizeRgbLetterboxFloatNeon(
+                    rot_rgb.data(),
+                    rot_src_w,
+                    rot_src_h,
+                    model_w,
+                    model_h,
+                    /*apply_imagenet_norm=*/!has_builtin_norm,
+                    input_nhwc.data(),
+                    &ax, &ay, &aw, &ah);
+            } else {
+                ResizeRgbLetterboxFloatNeon(
+                    pkt.rgb_full.data(),
+                    pkt.cpu_intrinsics.width,
+                    pkt.cpu_intrinsics.height,
+                    model_w,
+                    model_h,
+                    /*apply_imagenet_norm=*/!has_builtin_norm,
+                    input_nhwc.data(),
+                    &ax, &ay, &aw, &ah);
+            }
             char fname[64];
             std::snprintf(fname, sizeof(fname), "kf_%04zu_in.bin", k);
             WriteFloatBin(fs::path(cache_dir) / fname, input_nhwc);
@@ -903,11 +960,27 @@ int main(int argc, char** argv) {
 
         const float out_scale_w = static_cast<float>(model_out_w) / static_cast<float>(model_w);
         const float out_scale_h = static_cast<float>(model_out_h) / static_cast<float>(model_h);
+        const int rot_cw = get_depth_rot_cw(pkt.frame_id);
         std::vector<float> pred_disparity(total_px, 0.0f);
-        UnletterboxDisparity(
-            raw_model_out.data(), model_out_w, model_out_h,
-            r.ax * out_scale_w, r.ay * out_scale_h, r.aw * out_scale_w, r.ah * out_scale_h,
-            pred_disparity.data(), target_w, target_h);
+        if (rot_cw != 0) {
+            const bool swap_dims = (rot_cw == 90 || rot_cw == 270);
+            const int rot_dst_w = swap_dims ? target_h : target_w;
+            const int rot_dst_h = swap_dims ? target_w : target_h;
+            std::vector<float> rot_disparity(static_cast<size_t>(rot_dst_w) * static_cast<size_t>(rot_dst_h), 0.0f);
+            UnletterboxDisparity(
+                raw_model_out.data(), model_out_w, model_out_h,
+                r.ax * out_scale_w, r.ay * out_scale_h, r.aw * out_scale_w, r.ah * out_scale_h,
+                rot_disparity.data(), rot_dst_w, rot_dst_h);
+            UnrotateFloatMapCw(
+                rot_disparity.data(), rot_dst_w, rot_dst_h,
+                rot_cw,
+                pred_disparity, target_w, target_h);
+        } else {
+            UnletterboxDisparity(
+                raw_model_out.data(), model_out_w, model_out_h,
+                r.ax * out_scale_w, r.ay * out_scale_h, r.aw * out_scale_w, r.ah * out_scale_h,
+                pred_disparity.data(), target_w, target_h);
+        }
 
         std::vector<uint8_t> resized_rgb(total_px * 3u, 0);
         ResizeRgbBilinear(
