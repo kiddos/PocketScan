@@ -12,25 +12,93 @@ namespace pocketscan {
 namespace {
 
 constexpr double kPiD = 3.14159265358979323846;
+constexpr float kDegToRad = static_cast<float>(kPiD) / 180.0f;
+constexpr float kMetersToMillimeters = 1000.0f;
+
+// SetLoopClosure / SetSequentialIcpConfig clamp bounds
+constexpr int kMinCloudPointsClamp = 20;
+constexpr int kMaxCloudPointsClamp = 500;
+constexpr float kMinCovisibilityClamp = 0.05f;
+constexpr float kMaxCovisibilityClamp = 0.95f;
+constexpr float kMinCorrDistMClamp = 0.01f;
+constexpr float kMaxCorrDistMClamp = 0.30f;
+constexpr float kMinPriorRegClamp = 0.0f;
+constexpr float kMaxPriorRegClamp = 1.0f;
+constexpr int kMinIterationsClamp = 1;
+constexpr int kMaxIterationsClamp = 25;
+constexpr int kMinInliersClamp = 20;
+constexpr int kMaxInliersClamp = 1000;
+constexpr int kMinWellConstrainedDofsClamp = 1;
+constexpr int kMaxWellConstrainedDofsClamp = 6;
+constexpr float kMinRmseMClamp = 0.001f;
+constexpr float kMaxRmseMClamp = 0.050f;
+constexpr float kMinSameGateRatioClamp = 0.30f;
+constexpr float kMaxSameGateRatioClamp = 1.05f;
+constexpr float kMinDeltaTransMClamp = 0.002f;
+constexpr float kMaxDeltaTransMClamp = 0.150f;
+constexpr float kMinDeltaRotDegClamp = 0.5f;
+constexpr float kMaxDeltaRotDegClamp = 15.0f;
+constexpr float kMinEdgeWeightClamp = 0.1f;
+constexpr float kMaxEdgeWeightClamp = 10.0f;
+constexpr int kMinSiftInliersClamp = 6;
+constexpr int kMaxSiftInliersClamp = 200;
+constexpr int kMinSiftVerifiedDepthInliersClamp = 20;
+constexpr int kMaxSiftVerifiedDepthInliersClamp = 500;
+constexpr float kMinSiftRmsePxClamp = 0.5f;
+constexpr float kMaxSiftRmsePxClamp = 15.0f;
+constexpr float kMinSiftRmseDropPxClamp = 0.0f;
+constexpr float kMaxSiftRmseDropPxClamp = 10.0f;
+constexpr float kMinSiftVerifiedDepthRatioClamp = 0.50f;
+constexpr float kMaxSiftVerifiedDepthRatioClamp = 1.25f;
+constexpr float kMinLoopSiftDeltaTransMClamp = 0.02f;
+constexpr float kMaxLoopSiftDeltaTransMClamp = 0.40f;
+constexpr float kMinLoopSiftDeltaRotDegClamp = 2.0f;
+constexpr float kMaxLoopSiftDeltaRotDegClamp = 30.0f;
+constexpr float kMinSiftReprojWeightClamp = 0.0f;
+constexpr float kMaxSiftReprojWeightClamp = 10.0f;
+constexpr size_t kMinLoopSeparationFloor = 2;
+constexpr float kMinLoopTranslationMFloor = 0.01f;
+constexpr float kMinLoopAngleDegClamp = 1.0f;
+constexpr float kMaxLoopAngleDegClamp = 180.0f;
+
+// Default acceptance threshold constants
+constexpr int kDefaultLoopMinDepthInliers = 60;
+constexpr int kDefaultLoopMinWellConstrainedDofs = 2;
+constexpr float kDefaultLoopMaxDepthRmseM = 0.015f;
+constexpr float kDefaultLoopMaxSameGateRmseRatio = 0.75f;
+constexpr float kDefaultLoopDepthMaxDtM = 0.05f;
+constexpr float kDefaultLoopDepthMaxDrDeg = 8.0f;
+constexpr int kDefaultMinSiftInliers = 12;
+constexpr float kDefaultMaxSiftRmsePx = 4.0f;
+constexpr float kDefaultMinSiftRmseDropPx = 0.5f;
+constexpr int kDefaultSiftVerifiedMinDepthInliers = 60;
+constexpr float kDefaultSiftVerifiedMaxDepthRatio = 1.05f;
+constexpr int kDefaultLoopVisualVetoMinRawMatches = 8;
+constexpr int kDefaultLoopVisualVetoMaxInliers = 4;
+constexpr int kDefaultMinSiftWellConstrainedDofs = 2;
 
 struct IcpAcceptanceThresholds {
-    int min_depth_inliers = 60;
-    int min_well_constrained_dofs = 2;
-    float max_depth_rmse_m = 0.015f;
+    int min_depth_inliers = kDefaultLoopMinDepthInliers;
+    int min_well_constrained_dofs = kDefaultLoopMinWellConstrainedDofs;
+    float max_depth_rmse_m = kDefaultLoopMaxDepthRmseM;
     bool depth_rmse_strict_lt = true;
-    float max_same_gate_rmse_ratio = 0.75f;
-    float depth_max_dt = 0.05f;
-    float depth_max_dr = 8.0f;
+    float max_same_gate_rmse_ratio = kDefaultLoopMaxSameGateRmseRatio;
+    float depth_max_dt = kDefaultLoopDepthMaxDtM;
+    float depth_max_dr = kDefaultLoopDepthMaxDrDeg;
 
     bool sift_verified_allowed = false;
-    int min_sift_inliers = 12;
-    float max_sift_rmse_px = 4.0f;
+    int min_sift_inliers = kDefaultMinSiftInliers;
+    float max_sift_rmse_px = kDefaultMaxSiftRmsePx;
     bool sift_rmse_strict_lt = true;
-    float min_sift_rmse_drop_px = 0.5f;
-    int sift_verified_min_depth_inliers = 60;
-    float sift_verified_max_depth_ratio = 1.05f;
-    float sift_max_dt = 0.05f;
-    float sift_max_dr = 8.0f;
+    float min_sift_rmse_drop_px = kDefaultMinSiftRmseDropPx;
+    int sift_verified_min_depth_inliers = kDefaultSiftVerifiedMinDepthInliers;
+    float sift_verified_max_depth_ratio = kDefaultSiftVerifiedMaxDepthRatio;
+    float sift_max_dt = kDefaultLoopDepthMaxDtM;
+    float sift_max_dr = kDefaultLoopDepthMaxDrDeg;
+
+    int loop_visual_veto_min_raw_matches = kDefaultLoopVisualVetoMinRawMatches;
+    int loop_visual_veto_max_inliers = kDefaultLoopVisualVetoMaxInliers;
+    int min_sift_well_constrained_dofs = kDefaultMinSiftWellConstrainedDofs;
 };
 
 IcpEdgeLogEntry EvaluateIcpAcceptanceAndLog(
@@ -46,7 +114,8 @@ IcpEdgeLogEntry EvaluateIcpAcceptanceAndLog(
         : (icp.rmse_m <= th.max_depth_rmse_m);
     const bool loop_visual_veto =
         is_loop && icp_cfg.enable_sift_visual_term &&
-        icp.sift_raw_matches >= 8 && icp.sift_inlier_count < 4;
+        icp.sift_raw_matches >= th.loop_visual_veto_min_raw_matches &&
+        icp.sift_inlier_count < th.loop_visual_veto_max_inliers;
     const bool depth_ok =
         icp_cfg.enable_depth_term &&
         !loop_visual_veto &&
@@ -71,7 +140,7 @@ IcpEdgeLogEntry EvaluateIcpAcceptanceAndLog(
         th.sift_verified_allowed &&
         icp.sift_inlier_count >= th.min_sift_inliers &&
         icp.well_constrained_dofs >= th.min_well_constrained_dofs &&
-        icp.sift_well_constrained_dofs >= 2 &&
+        icp.sift_well_constrained_dofs >= th.min_sift_well_constrained_dofs &&
         sift_rmse_ok &&
         icp.sift_same_gate_rmse_ratio < th.max_same_gate_rmse_ratio &&
         sift_rmse_drop_px >= th.min_sift_rmse_drop_px &&
@@ -104,7 +173,7 @@ IcpEdgeLogEntry EvaluateIcpAcceptanceAndLog(
             }
             if (th.sift_verified_allowed) {
                 if (icp.sift_inlier_count < th.min_sift_inliers) append_reason("s_inl");
-                if (icp.sift_well_constrained_dofs < 2) append_reason("s_dof");
+                if (icp.sift_well_constrained_dofs < th.min_sift_well_constrained_dofs) append_reason("s_dof");
                 if (!sift_rmse_ok) append_reason("s_rmse");
                 if (icp.sift_same_gate_rmse_ratio >= th.max_same_gate_rmse_ratio) append_reason("s_ratio");
                 if (sift_rmse_drop_px < th.min_sift_rmse_drop_px) append_reason("s_drop");
@@ -139,11 +208,11 @@ IcpEdgeLogEntry EvaluateIcpAcceptanceAndLog(
          source_idx, target_idx,
          accepted ? "ACCEPTED" : (icp.converged ? "REJECTED" : "NO_CONV"),
          mode_tag,
-         icp.initial_rmse_m * 1000.0f, icp.rmse_m * 1000.0f, icp.same_gate_rmse_ratio,
+         icp.initial_rmse_m * kMetersToMillimeters, icp.rmse_m * kMetersToMillimeters, icp.same_gate_rmse_ratio,
          icp.inlier_count, icp.sift_inlier_count, icp.sift_raw_matches,
          icp.initial_sift_reproj_rmse_px, icp.sift_reproj_rmse_px, icp.sift_same_gate_rmse_ratio,
          icp.well_constrained_dofs, icp.depth_well_constrained_dofs, icp.sift_well_constrained_dofs,
-         icp.delta_translation_m * 1000.0f, icp.delta_rotation_deg,
+         icp.delta_translation_m * kMetersToMillimeters, icp.delta_rotation_deg,
          icp.estimated_source_scale,
          icp.has_term_step_comparison ? icp.depth_sift_step_t_cos : 0.0f,
          icp.has_term_step_comparison ? icp.depth_sift_step_r_cos : 0.0f,
@@ -238,6 +307,9 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
             th.min_sift_rmse_drop_px = seq_cfg.min_sift_rmse_drop_px;
             th.sift_verified_min_depth_inliers = seq_cfg.sift_verified_min_depth_inliers;
             th.sift_verified_max_depth_ratio = seq_cfg.sift_verified_max_depth_ratio;
+            th.loop_visual_veto_min_raw_matches = seq_cfg.loop_visual_veto_min_raw_matches;
+            th.loop_visual_veto_max_inliers = seq_cfg.loop_visual_veto_max_inliers;
+            th.min_sift_well_constrained_dofs = seq_cfg.min_sift_well_constrained_dofs;
 
             IcpEdgeLogEntry entry = EvaluateIcpAcceptanceAndLog(
                 /*is_loop=*/false, prev_idx, curr_idx, covis, seq_icp_cfg, th, icp);
@@ -263,7 +335,7 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
     if (curr_idx >= min_loop_sep) {
         const Eigen::Vector3f t_curr = clean_T_wc.block<3, 1>(0, 3);
         const Eigen::Matrix3f R_curr = clean_T_wc.block<3, 3>(0, 0);
-        const float max_angle_rad = max_loop_angle_deg * static_cast<float>(kPiD) / 180.0f;
+        const float max_angle_rad = max_loop_angle_deg * kDegToRad;
 
         size_t best_cand_idx = curr_idx;
         float best_covis = 0.0f;
@@ -287,7 +359,8 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
             const float covis_ba = PoseGraph::ComputeCovisibilityRatio(nodes[curr_idx], nodes[j]);
             const float covis = 0.5f * (covis_ab + covis_ba);
             if (covis >= min_covis &&
-                (covis > best_covis || (std::abs(covis - best_covis) < 0.05f && dist < best_dist))) {
+                (covis > best_covis ||
+                 (std::abs(covis - best_covis) < seq_cfg.loop_covisibility_tie_epsilon && dist < best_dist))) {
                 best_covis = covis;
                 best_dist = dist;
                 best_cand_idx = j;
@@ -297,22 +370,22 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
         if (best_cand_idx < curr_idx) {
             const Eigen::Matrix4f T_ij_prior = nodes[best_cand_idx].T_wc.inverse() * clean_T_wc;
             const bool both_have_clouds = seq_cfg.enable_depth_term
-                ? (nodes[best_cand_idx].icp_cloud.valid_count >= 60 &&
-                   nodes[curr_idx].icp_cloud.valid_count >= 60)
+                ? (nodes[best_cand_idx].icp_cloud.valid_count >= seq_cfg.loop_min_cloud_points &&
+                   nodes[curr_idx].icp_cloud.valid_count >= seq_cfg.loop_min_cloud_points)
                 : (!nodes[best_cand_idx].icp_cloud.sift_keypoints.empty() &&
                    !nodes[curr_idx].icp_cloud.sift_keypoints.empty());
 
             bool add_edge = !both_have_clouds;
             Eigen::Matrix4f measured_T_ij = T_ij_prior;
-            float edge_weight = 3.0f;
+            float edge_weight = seq_cfg.loop_unrefined_edge_weight;
 
             if (both_have_clouds && seq_cfg.enable_loop_icp) {
                 IcpConfig loop_icp_cfg;
                 loop_icp_cfg.enable_depth_term = seq_cfg.enable_depth_term;
-                loop_icp_cfg.max_correspondence_dist_m = std::max(0.10f, max_loop_trans_m);
-                loop_icp_cfg.prior_translation_reg = 0.015f;
-                loop_icp_cfg.prior_rotation_reg = 0.015f;
-                loop_icp_cfg.max_iterations = 10;
+                loop_icp_cfg.max_correspondence_dist_m = std::max(seq_cfg.loop_min_correspondence_dist_m, max_loop_trans_m);
+                loop_icp_cfg.prior_translation_reg = seq_cfg.loop_prior_translation_reg;
+                loop_icp_cfg.prior_rotation_reg = seq_cfg.loop_prior_rotation_reg;
+                loop_icp_cfg.max_iterations = seq_cfg.loop_max_iterations;
                 loop_icp_cfg.use_plane_to_plane_gicp = seq_cfg.use_plane_to_plane_gicp;
                 loop_icp_cfg.enable_relative_depth_scale = seq_cfg.enable_relative_depth_scale;
                 loop_icp_cfg.use_ceres_solver = seq_cfg.use_ceres_solver;
@@ -332,13 +405,13 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
                     loop_icp_cfg);
 
                 IcpAcceptanceThresholds th;
-                th.min_depth_inliers = 60;
-                th.min_well_constrained_dofs = 3;
-                th.max_depth_rmse_m = 0.015f;
+                th.min_depth_inliers = seq_cfg.loop_min_depth_inliers;
+                th.min_well_constrained_dofs = seq_cfg.loop_min_well_constrained_dofs;
+                th.max_depth_rmse_m = seq_cfg.loop_max_depth_rmse_m;
                 th.depth_rmse_strict_lt = false;
-                th.max_same_gate_rmse_ratio = 0.75f;
-                th.depth_max_dt = std::min(max_loop_trans_m, 0.05f);
-                th.depth_max_dr = std::min(max_loop_angle_deg, 8.0f);
+                th.max_same_gate_rmse_ratio = seq_cfg.loop_max_same_gate_rmse_ratio;
+                th.depth_max_dt = std::min(max_loop_trans_m, seq_cfg.loop_max_delta_translation_m);
+                th.depth_max_dr = std::min(max_loop_angle_deg, seq_cfg.loop_max_delta_rotation_deg);
                 th.sift_verified_allowed =
                     loop_icp_cfg.enable_sift_visual_term &&
                     (!loop_icp_cfg.enable_depth_term || seq_cfg.enable_sift_verified_acceptance);
@@ -350,6 +423,9 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
                 th.sift_verified_max_depth_ratio = seq_cfg.sift_verified_max_depth_ratio;
                 th.sift_max_dt = std::min(max_loop_trans_m, seq_cfg.loop_sift_max_delta_translation_m);
                 th.sift_max_dr = std::min(max_loop_angle_deg, seq_cfg.loop_sift_max_delta_rotation_deg);
+                th.loop_visual_veto_min_raw_matches = seq_cfg.loop_visual_veto_min_raw_matches;
+                th.loop_visual_veto_max_inliers = seq_cfg.loop_visual_veto_max_inliers;
+                th.min_sift_well_constrained_dofs = seq_cfg.min_sift_well_constrained_dofs;
 
                 IcpEdgeLogEntry entry = EvaluateIcpAcceptanceAndLog(
                     /*is_loop=*/true, best_cand_idx, curr_idx, best_covis, loop_icp_cfg, th, loop_icp);
@@ -360,7 +436,7 @@ void LoopClosureIcpRefiner::ProcessNewKeyframe(PoseGraph& graph, size_t curr_idx
                 }
                 if (accepted) {
                     measured_T_ij = loop_icp.T_ij;
-                    edge_weight = 0.5f;
+                    edge_weight = seq_cfg.loop_refined_edge_weight;
                     add_edge = true;
                 }
             }
@@ -386,41 +462,64 @@ std::vector<IcpEdgeLogEntry> LoopClosureIcpRefiner::GetIcpEdgeLogs() const {
 void LoopClosureIcpRefiner::SetSequentialIcpConfig(const SequentialIcpConfig& config) {
     std::lock_guard<std::mutex> lock(mutex_);
     seq_icp_config_ = config;
-    seq_icp_config_.min_cloud_points = std::clamp(seq_icp_config_.min_cloud_points, 20, 500);
-    seq_icp_config_.min_covisibility = std::clamp(seq_icp_config_.min_covisibility, 0.05f, 0.95f);
-    seq_icp_config_.max_correspondence_dist_m = std::clamp(seq_icp_config_.max_correspondence_dist_m, 0.01f, 0.30f);
-    seq_icp_config_.prior_translation_reg = std::clamp(seq_icp_config_.prior_translation_reg, 0.0f, 1.0f);
-    seq_icp_config_.prior_rotation_reg = std::clamp(seq_icp_config_.prior_rotation_reg, 0.0f, 1.0f);
-    seq_icp_config_.max_iterations = std::clamp(seq_icp_config_.max_iterations, 1, 25);
-    seq_icp_config_.min_inliers = std::clamp(seq_icp_config_.min_inliers, 20, 1000);
-    seq_icp_config_.min_well_constrained_dofs = std::clamp(seq_icp_config_.min_well_constrained_dofs, 1, 6);
-    seq_icp_config_.max_rmse_m = std::clamp(seq_icp_config_.max_rmse_m, 0.001f, 0.050f);
-    seq_icp_config_.max_same_gate_rmse_ratio = std::clamp(seq_icp_config_.max_same_gate_rmse_ratio, 0.30f, 1.05f);
-    seq_icp_config_.max_delta_translation_m = std::clamp(seq_icp_config_.max_delta_translation_m, 0.002f, 0.150f);
-    seq_icp_config_.max_delta_rotation_deg = std::clamp(seq_icp_config_.max_delta_rotation_deg, 0.5f, 15.0f);
-    seq_icp_config_.edge_weight = std::clamp(seq_icp_config_.edge_weight, 0.1f, 10.0f);
+    seq_icp_config_.min_cloud_points = std::clamp(
+        seq_icp_config_.min_cloud_points, kMinCloudPointsClamp, kMaxCloudPointsClamp);
+    seq_icp_config_.min_covisibility = std::clamp(
+        seq_icp_config_.min_covisibility, kMinCovisibilityClamp, kMaxCovisibilityClamp);
+    seq_icp_config_.max_correspondence_dist_m = std::clamp(
+        seq_icp_config_.max_correspondence_dist_m, kMinCorrDistMClamp, kMaxCorrDistMClamp);
+    seq_icp_config_.prior_translation_reg = std::clamp(
+        seq_icp_config_.prior_translation_reg, kMinPriorRegClamp, kMaxPriorRegClamp);
+    seq_icp_config_.prior_rotation_reg = std::clamp(
+        seq_icp_config_.prior_rotation_reg, kMinPriorRegClamp, kMaxPriorRegClamp);
+    seq_icp_config_.max_iterations = std::clamp(
+        seq_icp_config_.max_iterations, kMinIterationsClamp, kMaxIterationsClamp);
+    seq_icp_config_.min_inliers = std::clamp(
+        seq_icp_config_.min_inliers, kMinInliersClamp, kMaxInliersClamp);
+    seq_icp_config_.min_well_constrained_dofs = std::clamp(
+        seq_icp_config_.min_well_constrained_dofs, kMinWellConstrainedDofsClamp, kMaxWellConstrainedDofsClamp);
+    seq_icp_config_.max_rmse_m = std::clamp(
+        seq_icp_config_.max_rmse_m, kMinRmseMClamp, kMaxRmseMClamp);
+    seq_icp_config_.max_same_gate_rmse_ratio = std::clamp(
+        seq_icp_config_.max_same_gate_rmse_ratio, kMinSameGateRatioClamp, kMaxSameGateRatioClamp);
+    seq_icp_config_.max_delta_translation_m = std::clamp(
+        seq_icp_config_.max_delta_translation_m, kMinDeltaTransMClamp, kMaxDeltaTransMClamp);
+    seq_icp_config_.max_delta_rotation_deg = std::clamp(
+        seq_icp_config_.max_delta_rotation_deg, kMinDeltaRotDegClamp, kMaxDeltaRotDegClamp);
+    seq_icp_config_.edge_weight = std::clamp(
+        seq_icp_config_.edge_weight, kMinEdgeWeightClamp, kMaxEdgeWeightClamp);
     seq_icp_config_.enable_loop_icp = config.enable_loop_icp;
     seq_icp_config_.enable_depth_term = config.enable_depth_term;
     seq_icp_config_.enable_sift_verified_acceptance = config.enable_sift_verified_acceptance;
-    seq_icp_config_.min_sift_seq_inliers = std::clamp(seq_icp_config_.min_sift_seq_inliers, 6, 200);
-    seq_icp_config_.sift_verified_min_depth_inliers =
-        std::clamp(seq_icp_config_.sift_verified_min_depth_inliers, 20, 500);
-    seq_icp_config_.max_sift_rmse_px = std::clamp(seq_icp_config_.max_sift_rmse_px, 0.5f, 15.0f);
-    seq_icp_config_.min_sift_rmse_drop_px = std::clamp(seq_icp_config_.min_sift_rmse_drop_px, 0.0f, 10.0f);
-    seq_icp_config_.sift_verified_max_depth_ratio =
-        std::clamp(seq_icp_config_.sift_verified_max_depth_ratio, 0.50f, 1.25f);
-    seq_icp_config_.loop_min_sift_inliers = std::clamp(seq_icp_config_.loop_min_sift_inliers, 6, 200);
-    seq_icp_config_.loop_max_sift_rmse_px = std::clamp(seq_icp_config_.loop_max_sift_rmse_px, 0.5f, 15.0f);
-    seq_icp_config_.loop_sift_max_delta_translation_m =
-        std::clamp(seq_icp_config_.loop_sift_max_delta_translation_m, 0.02f, 0.40f);
-    seq_icp_config_.loop_sift_max_delta_rotation_deg =
-        std::clamp(seq_icp_config_.loop_sift_max_delta_rotation_deg, 2.0f, 30.0f);
+    seq_icp_config_.min_sift_seq_inliers = std::clamp(
+        seq_icp_config_.min_sift_seq_inliers, kMinSiftInliersClamp, kMaxSiftInliersClamp);
+    seq_icp_config_.sift_verified_min_depth_inliers = std::clamp(
+        seq_icp_config_.sift_verified_min_depth_inliers,
+        kMinSiftVerifiedDepthInliersClamp, kMaxSiftVerifiedDepthInliersClamp);
+    seq_icp_config_.max_sift_rmse_px = std::clamp(
+        seq_icp_config_.max_sift_rmse_px, kMinSiftRmsePxClamp, kMaxSiftRmsePxClamp);
+    seq_icp_config_.min_sift_rmse_drop_px = std::clamp(
+        seq_icp_config_.min_sift_rmse_drop_px, kMinSiftRmseDropPxClamp, kMaxSiftRmseDropPxClamp);
+    seq_icp_config_.sift_verified_max_depth_ratio = std::clamp(
+        seq_icp_config_.sift_verified_max_depth_ratio,
+        kMinSiftVerifiedDepthRatioClamp, kMaxSiftVerifiedDepthRatioClamp);
+    seq_icp_config_.loop_min_sift_inliers = std::clamp(
+        seq_icp_config_.loop_min_sift_inliers, kMinSiftInliersClamp, kMaxSiftInliersClamp);
+    seq_icp_config_.loop_max_sift_rmse_px = std::clamp(
+        seq_icp_config_.loop_max_sift_rmse_px, kMinSiftRmsePxClamp, kMaxSiftRmsePxClamp);
+    seq_icp_config_.loop_sift_max_delta_translation_m = std::clamp(
+        seq_icp_config_.loop_sift_max_delta_translation_m,
+        kMinLoopSiftDeltaTransMClamp, kMaxLoopSiftDeltaTransMClamp);
+    seq_icp_config_.loop_sift_max_delta_rotation_deg = std::clamp(
+        seq_icp_config_.loop_sift_max_delta_rotation_deg,
+        kMinLoopSiftDeltaRotDegClamp, kMaxLoopSiftDeltaRotDegClamp);
     seq_icp_config_.enable_sift_ransac = config.enable_sift_ransac;
     seq_icp_config_.enable_loop_sift_ransac = config.enable_loop_sift_ransac;
     seq_icp_config_.use_ac_ransac = config.use_ac_ransac;
     seq_icp_config_.use_ceres_solver = config.use_ceres_solver;
     seq_icp_config_.ceres_use_cauchy_loss = config.ceres_use_cauchy_loss;
-    seq_icp_config_.sift_reproj_weight = std::clamp(seq_icp_config_.sift_reproj_weight, 0.0f, 10.0f);
+    seq_icp_config_.sift_reproj_weight = std::clamp(
+        seq_icp_config_.sift_reproj_weight, kMinSiftReprojWeightClamp, kMaxSiftReprojWeightClamp);
 }
 
 SequentialIcpConfig LoopClosureIcpRefiner::GetSequentialIcpConfig() const {
@@ -430,7 +529,7 @@ SequentialIcpConfig LoopClosureIcpRefiner::GetSequentialIcpConfig() const {
 
 void LoopClosureIcpRefiner::SetMinLoopSeparation(size_t min_sep) {
     std::lock_guard<std::mutex> lock(mutex_);
-    min_loop_separation_ = std::max<size_t>(2, min_sep);
+    min_loop_separation_ = std::max(kMinLoopSeparationFloor, min_sep);
 }
 
 size_t LoopClosureIcpRefiner::GetMinLoopSeparation() const {
@@ -440,7 +539,7 @@ size_t LoopClosureIcpRefiner::GetMinLoopSeparation() const {
 
 void LoopClosureIcpRefiner::SetMaxLoopTranslationM(float max_trans_m) {
     std::lock_guard<std::mutex> lock(mutex_);
-    max_loop_translation_m_ = std::max(0.01f, max_trans_m);
+    max_loop_translation_m_ = std::max(kMinLoopTranslationMFloor, max_trans_m);
 }
 
 float LoopClosureIcpRefiner::GetMaxLoopTranslationM() const {
@@ -450,7 +549,7 @@ float LoopClosureIcpRefiner::GetMaxLoopTranslationM() const {
 
 void LoopClosureIcpRefiner::SetMaxLoopAngleDeg(float max_angle_deg) {
     std::lock_guard<std::mutex> lock(mutex_);
-    max_loop_angle_deg_ = std::clamp(max_angle_deg, 1.0f, 180.0f);
+    max_loop_angle_deg_ = std::clamp(max_angle_deg, kMinLoopAngleDegClamp, kMaxLoopAngleDegClamp);
 }
 
 float LoopClosureIcpRefiner::GetMaxLoopAngleDeg() const {
