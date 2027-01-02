@@ -1085,6 +1085,876 @@ void AccumulateSiftReprojectionSystem(
     }
 }
 
+struct IcpPriorContext {
+    Eigen::Matrix4d T_prior_d = Eigen::Matrix4d::Identity();
+    Eigen::Matrix4d T_prior_inv = Eigen::Matrix4d::Identity();
+    double q_prior_inv[4] = {1.0, 0.0, 0.0, 0.0};
+    double t_prior[3] = {0.0, 0.0, 0.0};
+    double max_log_scale = 0.0;
+};
+
+struct IcpPoseState {
+    Eigen::Matrix4d T_ij = Eigen::Matrix4d::Identity();
+    double log_scale = 0.0;
+    double source_scale = 1.0;
+};
+
+struct IcpDepthBaseline {
+    int initial_inliers_coarse = 0;
+    double initial_rmse_coarse = 0.0;
+    int initial_inliers_fine = 0;
+    double initial_rmse_fine = 0.0;
+    bool compare_at_fine_gate = false;
+};
+
+struct IcpSiftBaseline {
+    std::vector<std::pair<size_t, size_t>> matches;
+    int initial_inliers_coarse = 0;
+    double initial_rmse_coarse = 0.0;
+    int initial_inliers_fine = 0;
+    double initial_rmse_fine = 0.0;
+    bool compare_at_fine_gate = false;
+};
+
+struct IcpIterationSystem {
+    Matrix7d H_combined = Matrix7d::Zero();
+    Vector7d b_combined = Vector7d::Zero();
+    Matrix7d H_s_comb = Matrix7d::Zero();
+    Vector7d b_s_comb = Vector7d::Zero();
+    Matrix6d H_s = Matrix6d::Zero();
+    Matrix6d P_total = Matrix6d::Zero();
+    double L = 0.5;
+    Vector7d d_fwd = Vector7d::Ones();
+    Vector7d d_inv = Vector7d::Ones();
+    int depth_inliers = 0;
+    int iter_vis_inliers = 0;
+    double iter_vis_w = 0.0;
+};
+
+enum class IcpStepStatus {
+    kContinue,
+    kConverged,
+    kFailed,
+};
+
+void AccumulateDepthSystem(
+    const OrganizedSurfaceCloud& target_i,
+    const OrganizedSurfaceCloud& source_j,
+    const Eigen::Matrix4d& T,
+    double source_scale,
+    int step,
+    float gate_m,
+    const IcpConfig& config,
+    Matrix7d& out_H,
+    Vector7d& out_b,
+    int& out_inliers,
+    double& out_sum_sq,
+    double& out_range_sq,
+    std::vector<DepthCorrespondence>* out_corrs = nullptr) {
+    if (config.use_plane_to_plane_gicp) {
+        AccumulatePlaneToPlaneGicpSystem(
+            target_i, source_j, T, source_scale, step, gate_m, config,
+            out_H, out_b, out_inliers, out_sum_sq, out_range_sq, out_corrs);
+    } else {
+        AccumulatePointToPlaneSystem(
+            target_i, source_j, T, source_scale, step, gate_m, config,
+            out_H, out_b, out_inliers, out_sum_sq, out_range_sq, out_corrs);
+    }
+}
+
+// Degeneracy-aware eigen-regularization threshold (dimensionless normalized Hessian).
+int ComputeEigenObservability(
+    const Matrix6d& H_raw,
+    int n_inliers,
+    double range_sq_sum,
+    const IcpConfig& config,
+    double& out_L,
+    Matrix6d& out_H_s,
+    Matrix6d& out_P_degen) {
+    out_L = std::clamp(
+        std::sqrt(range_sq_sum / static_cast<double>(std::max(1, n_inliers))),
+        config.min_range_scale_m,
+        config.max_range_scale_m);
+    Vector6d d_inv;
+    d_inv << 1.0, 1.0, 1.0, 1.0 / out_L, 1.0 / out_L, 1.0 / out_L;
+    const double inv_n = 1.0 / static_cast<double>(std::max(1, n_inliers));
+    out_H_s = inv_n * (d_inv.asDiagonal() * H_raw * d_inv.asDiagonal());
+    out_H_s = 0.5 * (out_H_s + out_H_s.transpose());
+
+    Eigen::SelfAdjointEigenSolver<Matrix6d> eig(out_H_s);
+    out_P_degen.setZero();
+    int well_constrained = 0;
+    if (eig.info() != Eigen::Success) {
+        out_P_degen = config.degenerate_prior_weight * Matrix6d::Identity();
+        return 0;
+    }
+    const Vector6d evals = eig.eigenvalues();
+    const Matrix6d evecs = eig.eigenvectors();
+    for (int k = 0; k < 6; ++k) {
+        const double lam = std::max(0.0, evals(k));
+        if (lam >= config.lambda_degenerate) {
+            ++well_constrained;
+        } else {
+            const double obs = lam / config.lambda_degenerate;
+            const double w_d = config.degenerate_prior_weight * (1.0 - obs) * (1.0 - obs);
+            out_P_degen += w_d * (evecs.col(k) * evecs.col(k).transpose());
+        }
+    }
+    return well_constrained;
+}
+
+// Solves a single regularized Gauss-Newton step from a normalized 7x7 system.
+bool SolveIsolatedStep(
+    const Matrix7d& H_raw,
+    const Vector7d& b_raw,
+    int n_inl,
+    double rng_sq,
+    const IcpConfig& config,
+    Vector6d& out_delta_xi) {
+    if (n_inl <= 0) {
+        return false;
+    }
+    double L_iso = 0.5;
+    Matrix6d H_s_iso;
+    Matrix6d P_degen_iso;
+    ComputeEigenObservability(
+        H_raw.topLeftCorner<6, 6>(), n_inl, rng_sq, config, L_iso, H_s_iso, P_degen_iso);
+
+    Vector7d d_inv_iso;
+    d_inv_iso << 1.0, 1.0, 1.0, 1.0 / L_iso, 1.0 / L_iso, 1.0 / L_iso, 1.0 / L_iso;
+    const double inv_n_iso = 1.0 / static_cast<double>(n_inl);
+    Matrix7d H_s7 = inv_n_iso * (d_inv_iso.asDiagonal() * H_raw * d_inv_iso.asDiagonal());
+    Vector7d b_s7 = inv_n_iso * (d_inv_iso.asDiagonal() * b_raw);
+
+    Matrix6d P_tot = P_degen_iso;
+    const double wt_iso = static_cast<double>(config.prior_translation_reg);
+    const double wr_iso = static_cast<double>(config.prior_rotation_reg) / (L_iso * L_iso);
+    for (int k = 0; k < 3; ++k) {
+        P_tot(k, k) += wt_iso;
+        P_tot(k + 3, k + 3) += wr_iso;
+    }
+
+    if (config.enable_relative_depth_scale) {
+        Matrix7d H_sys = 0.5 * (H_s7 + H_s7.transpose());
+        H_sys.topLeftCorner<6, 6>() += P_tot;
+        H_sys(6, 6) += config.prior_scale_reg;
+        H_sys += config.damping_eps * Matrix7d::Identity();
+        const Vector7d sol = H_sys.ldlt().solve(b_s7);
+        if (!sol.allFinite()) {
+            return false;
+        }
+        out_delta_xi = d_inv_iso.head<6>().asDiagonal() * sol.head<6>();
+    } else {
+        Matrix6d H_sys = H_s_iso + P_tot + config.damping_eps * Matrix6d::Identity();
+        const Vector6d sol = H_sys.ldlt().solve(b_s7.head<6>());
+        if (!sol.allFinite()) {
+            return false;
+        }
+        out_delta_xi = d_inv_iso.head<6>().asDiagonal() * sol;
+    }
+    return true;
+}
+
+bool EvaluateDepthBaseline(
+    const OrganizedSurfaceCloud& target_i,
+    const OrganizedSurfaceCloud& source_j,
+    const Eigen::Matrix4d& T_prior_d,
+    float max_corr_dist,
+    float fine_gate,
+    const IcpConfig& config,
+    IcpDepthBaseline& out_baseline,
+    IcpRefinementResult& result) {
+    Matrix7d H;
+    Vector7d b;
+    int inliers = 0;
+    double sum_sq = 0.0;
+    double sum_sq_range = 0.0;
+    AccumulateDepthSystem(
+        target_i, source_j, T_prior_d, 1.0, 1, max_corr_dist, config,
+        H, b, inliers, sum_sq, sum_sq_range);
+    if (inliers < config.min_iter_inliers) {
+        return false;
+    }
+
+    out_baseline.initial_inliers_coarse = inliers;
+    out_baseline.initial_rmse_coarse = std::sqrt(sum_sq / static_cast<double>(inliers));
+    out_baseline.initial_inliers_fine = out_baseline.initial_inliers_coarse;
+    out_baseline.initial_rmse_fine = out_baseline.initial_rmse_coarse;
+
+    if (max_corr_dist > fine_gate + 1e-4f) {
+        Matrix7d H_f;
+        Vector7d b_f;
+        double sum_sq_f = 0.0;
+        double range_f = 0.0;
+        AccumulateDepthSystem(
+            target_i, source_j, T_prior_d, 1.0, 1, fine_gate, config,
+            H_f, b_f, out_baseline.initial_inliers_fine, sum_sq_f, range_f);
+        if (out_baseline.initial_inliers_fine >= config.min_iter_inliers) {
+            out_baseline.initial_rmse_fine =
+                std::sqrt(sum_sq_f / static_cast<double>(out_baseline.initial_inliers_fine));
+        }
+    }
+
+    out_baseline.compare_at_fine_gate =
+        (out_baseline.initial_inliers_fine >= config.min_fine_compare_inliers);
+    result.initial_rmse_m = static_cast<float>(
+        out_baseline.compare_at_fine_gate
+            ? out_baseline.initial_rmse_fine
+            : out_baseline.initial_rmse_coarse);
+    return true;
+}
+
+void InitializeSiftBaseline(
+    const OrganizedSurfaceCloud& target_i,
+    const OrganizedSurfaceCloud& source_j,
+    const Eigen::Matrix4d& T_prior_d,
+    double sift_coarse_gate,
+    double sift_fine_gate,
+    const IcpConfig& config,
+    IcpPoseState& state,
+    IcpSiftBaseline& out_sift,
+    IcpRefinementResult& result) {
+    if (target_i.sift_keypoints.empty() ||
+        source_j.sift_keypoints.empty() ||
+        target_i.sift_intrinsics.fx <= 0.0f ||
+        target_i.sift_intrinsics.fy <= 0.0f) {
+        return;
+    }
+
+    out_sift.matches = MatchSiftFeatures(
+        target_i.sift_keypoints, source_j.sift_keypoints, config.sift_lowe_ratio);
+    result.sift_raw_matches = static_cast<int>(out_sift.matches.size());
+
+    if (config.enable_sift_ransac &&
+        static_cast<int>(out_sift.matches.size()) >= config.sift_min_matches) {
+        const SiftRansacResult ransac =
+            EstimateSiftRansacPose(target_i, source_j, out_sift.matches, T_prior_d, config);
+        if (static_cast<int>(ransac.inlier_matches.size()) >= config.sift_min_matches) {
+            out_sift.matches = ransac.inlier_matches;
+        }
+        if (static_cast<int>(ransac.inlier_matches.size()) >= config.sift_ransac_min_warmstart_inliers &&
+            ransac.improved_over_prior) {
+            state.T_ij = ransac.T_ij;
+        }
+    }
+
+    // Measure baseline SIFT reprojection error at T_prior on the exact active match set
+    // (apples-to-apples with post-optimization SIFT verification).
+    if (out_sift.matches.empty()) {
+        return;
+    }
+
+    Matrix7d H_sc, H_sf;
+    Vector7d b_sc, b_sf;
+    double ssq_sc = 0.0;
+    double ssq_sf = 0.0;
+    AccumulateSiftReprojectionSystem(
+        target_i, source_j, out_sift.matches, T_prior_d, 1.0, sift_coarse_gate, config,
+        H_sc, b_sc, out_sift.initial_inliers_coarse, ssq_sc);
+    if (out_sift.initial_inliers_coarse > 0) {
+        out_sift.initial_rmse_coarse =
+            std::sqrt(ssq_sc / static_cast<double>(out_sift.initial_inliers_coarse));
+    }
+    AccumulateSiftReprojectionSystem(
+        target_i, source_j, out_sift.matches, T_prior_d, 1.0, sift_fine_gate, config,
+        H_sf, b_sf, out_sift.initial_inliers_fine, ssq_sf);
+    if (out_sift.initial_inliers_fine > 0) {
+        out_sift.initial_rmse_fine =
+            std::sqrt(ssq_sf / static_cast<double>(out_sift.initial_inliers_fine));
+    }
+
+    out_sift.compare_at_fine_gate = (out_sift.initial_inliers_fine >= config.sift_min_matches);
+    if (out_sift.compare_at_fine_gate) {
+        result.initial_sift_reproj_rmse_px = static_cast<float>(out_sift.initial_rmse_fine);
+    } else if (out_sift.initial_inliers_coarse >= config.sift_min_matches) {
+        result.initial_sift_reproj_rmse_px = static_cast<float>(out_sift.initial_rmse_coarse);
+    } else {
+        // Prior was outside sift_coarse_gate for most/all active matches.
+        result.initial_sift_reproj_rmse_px = static_cast<float>(sift_coarse_gate);
+    }
+}
+
+bool BuildIterationSystem(
+    const OrganizedSurfaceCloud& target_i,
+    const OrganizedSurfaceCloud& source_j,
+    const std::vector<std::pair<size_t, size_t>>& sift_matches,
+    const IcpPoseState& state,
+    int iter,
+    bool is_coarse,
+    bool use_depth,
+    float max_corr_dist,
+    float fine_gate,
+    double sift_coarse_gate,
+    double sift_fine_gate,
+    const IcpConfig& config,
+    IcpIterationSystem& out_sys,
+    std::vector<DepthCorrespondence>& ceres_depth_corrs,
+    std::vector<SiftResidualObs>& ceres_sift_obs,
+    IcpRefinementResult& result) {
+    const int step = is_coarse ? config.coarse_step : 1;
+    const float dist_gate = is_coarse ? max_corr_dist : fine_gate;
+
+    out_sys = IcpIterationSystem{};
+    ceres_depth_corrs.clear();
+    ceres_sift_obs.clear();
+
+    Matrix7d H_depth;
+    Vector7d b_depth;
+    double sum_sq = 0.0;
+    double sum_sq_range = 0.0;
+    int obs_inliers = 0;
+    double obs_range_sq = 0.0;
+
+    if (use_depth) {
+        AccumulateDepthSystem(
+            target_i, source_j, state.T_ij, state.source_scale, step, dist_gate, config,
+            H_depth, b_depth, out_sys.depth_inliers, sum_sq, sum_sq_range,
+            config.use_ceres_solver ? &ceres_depth_corrs : nullptr);
+        if (out_sys.depth_inliers < config.min_iter_inliers) {
+            return false;
+        }
+        out_sys.L = std::clamp(
+            std::sqrt(sum_sq_range / static_cast<double>(std::max(1, out_sys.depth_inliers))),
+            config.min_range_scale_m,
+            config.max_range_scale_m);
+        out_sys.d_fwd << 1.0, 1.0, 1.0, out_sys.L, out_sys.L, out_sys.L, out_sys.L;
+        out_sys.d_inv << 1.0, 1.0, 1.0, 1.0 / out_sys.L, 1.0 / out_sys.L, 1.0 / out_sys.L, 1.0 / out_sys.L;
+
+        out_sys.H_combined = H_depth;
+        out_sys.b_combined = b_depth;
+        const double inv_n = 1.0 / static_cast<double>(std::max(1, out_sys.depth_inliers));
+        out_sys.H_s_comb = inv_n * (out_sys.d_inv.asDiagonal() * H_depth * out_sys.d_inv.asDiagonal());
+        out_sys.b_s_comb = inv_n * (out_sys.d_inv.asDiagonal() * b_depth);
+        obs_inliers = out_sys.depth_inliers;
+        obs_range_sq = sum_sq_range;
+    }
+
+    if (!sift_matches.empty()) {
+        Matrix7d H_vis;
+        Vector7d b_vis;
+        int vis_inliers = 0;
+        double vis_sum_sq_px = 0.0;
+        double vis_range_sq = 0.0;
+        const double reproj_gate = is_coarse ? sift_coarse_gate : sift_fine_gate;
+        AccumulateSiftReprojectionSystem(
+            target_i, source_j, sift_matches, state.T_ij, state.source_scale, reproj_gate, config,
+            H_vis, b_vis, vis_inliers, vis_sum_sq_px, &vis_range_sq,
+            config.use_ceres_solver ? &ceres_sift_obs : nullptr);
+
+        if (!use_depth) {
+            if (vis_inliers < config.sift_min_matches) {
+                return false;
+            }
+            out_sys.L = std::clamp(
+                std::sqrt(vis_range_sq / static_cast<double>(std::max(1, vis_inliers))),
+                config.min_range_scale_m,
+                config.max_range_scale_m);
+            out_sys.d_fwd << 1.0, 1.0, 1.0, out_sys.L, out_sys.L, out_sys.L, out_sys.L;
+            out_sys.d_inv << 1.0, 1.0, 1.0, 1.0 / out_sys.L, 1.0 / out_sys.L, 1.0 / out_sys.L, 1.0 / out_sys.L;
+
+            const double inv_nv = 1.0 / static_cast<double>(vis_inliers);
+            const double vis_w = (config.sift_reproj_weight > 0.0 ? config.sift_reproj_weight : 1.0) *
+                std::min(1.0, static_cast<double>(vis_inliers) / 30.0);
+            out_sys.H_s_comb = (vis_w * inv_nv) * (out_sys.d_inv.asDiagonal() * H_vis * out_sys.d_inv.asDiagonal());
+            out_sys.b_s_comb = (vis_w * inv_nv) * (out_sys.d_inv.asDiagonal() * b_vis);
+            out_sys.H_combined = vis_w * H_vis;
+            out_sys.b_combined = vis_w * b_vis;
+            obs_inliers = vis_inliers;
+            obs_range_sq = vis_range_sq;
+            out_sys.iter_vis_inliers = vis_inliers;
+            out_sys.iter_vis_w = vis_w;
+        } else if (vis_inliers >= config.sift_min_matches) {
+            // Record first-iteration isolated Depth vs SIFT step agreement diagnostics.
+            if (iter == 0 && !result.has_term_step_comparison) {
+                Vector6d dxi_depth = Vector6d::Zero();
+                Vector6d dxi_sift = Vector6d::Zero();
+                if (SolveIsolatedStep(H_depth, b_depth, out_sys.depth_inliers, sum_sq_range, config, dxi_depth) &&
+                    SolveIsolatedStep(H_vis, b_vis, vis_inliers, vis_range_sq, config, dxi_sift)) {
+                    const Eigen::Vector3d dt_d = dxi_depth.head<3>();
+                    const Eigen::Vector3d dr_d = dxi_depth.tail<3>();
+                    const Eigen::Vector3d dt_s = dxi_sift.head<3>();
+                    const Eigen::Vector3d dr_s = dxi_sift.tail<3>();
+                    result.has_term_step_comparison = true;
+                    result.depth_step_t_mm = static_cast<float>(dt_d.norm() * 1000.0);
+                    result.depth_step_r_deg = static_cast<float>(dr_d.norm() * 180.0 / kPiD);
+                    result.sift_step_t_mm = static_cast<float>(dt_s.norm() * 1000.0);
+                    result.sift_step_r_deg = static_cast<float>(dr_s.norm() * 180.0 / kPiD);
+                    const double nt = dt_d.norm() * dt_s.norm();
+                    const double nr = dr_d.norm() * dr_s.norm();
+                    result.depth_sift_step_t_cos = (nt > 1e-12) ? static_cast<float>(dt_d.dot(dt_s) / nt) : 0.0f;
+                    result.depth_sift_step_r_cos = (nr > 1e-12) ? static_cast<float>(dr_d.dot(dr_s) / nr) : 0.0f;
+                }
+            }
+            const double inv_nv = 1.0 / static_cast<double>(vis_inliers);
+            const double vis_w = config.sift_reproj_weight *
+                std::min(1.0, static_cast<double>(vis_inliers) / 30.0);
+            out_sys.H_s_comb += (vis_w * inv_nv) * (out_sys.d_inv.asDiagonal() * H_vis * out_sys.d_inv.asDiagonal());
+            out_sys.b_s_comb += (vis_w * inv_nv) * (out_sys.d_inv.asDiagonal() * b_vis);
+            out_sys.H_combined += (vis_w * inv_nv * static_cast<double>(out_sys.depth_inliers)) * H_vis;
+            out_sys.b_combined += (vis_w * inv_nv * static_cast<double>(out_sys.depth_inliers)) * b_vis;
+            out_sys.iter_vis_inliers = vis_inliers;
+            out_sys.iter_vis_w = vis_w;
+        }
+    } else if (!use_depth) {
+        return false;
+    }
+
+    double L_unused = out_sys.L;
+    Matrix6d P_degen;
+    ComputeEigenObservability(
+        out_sys.H_combined.topLeftCorner<6, 6>(), obs_inliers, obs_range_sq, config,
+        L_unused, out_sys.H_s, P_degen);
+
+    // Combine base VIO prior regularization with eigen-projected degeneracy lock
+    // so unobservable planar-sliding or symmetry modes stay anchored to VIO prior.
+    out_sys.P_total = P_degen;
+    const double wt = static_cast<double>(config.prior_translation_reg);
+    const double wr_scaled = static_cast<double>(config.prior_rotation_reg) / (out_sys.L * out_sys.L);
+    for (int k = 0; k < 3; ++k) {
+        out_sys.P_total(k, k) += wt;
+        out_sys.P_total(k + 3, k + 3) += wr_scaled;
+    }
+    return true;
+}
+
+IcpStepStatus SolveCeresIteration(
+    const IcpIterationSystem& sys,
+    const IcpPriorContext& prior,
+    const std::vector<DepthCorrespondence>& ceres_depth_corrs,
+    const std::vector<SiftResidualObs>& ceres_sift_obs,
+    int iter,
+    bool is_coarse,
+    bool use_depth,
+    const IcpConfig& config,
+    IcpPoseState& state) {
+    const Eigen::Matrix4d T_old = state.T_ij;
+    const double log_scale_old = state.log_scale;
+
+    Eigen::Quaterniond q_cur(state.T_ij.block<3, 3>(0, 0));
+    q_cur.normalize();
+    double q_param[4] = {q_cur.w(), q_cur.x(), q_cur.y(), q_cur.z()};
+    double t_param[3] = {state.T_ij(0, 3), state.T_ij(1, 3), state.T_ij(2, 3)};
+    double log_s_param = state.log_scale;
+
+    ceres::Problem::Options prob_opts;
+    prob_opts.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    ceres::Problem problem(prob_opts);
+
+    problem.AddParameterBlock(q_param, 4, new ceres::QuaternionManifold());
+    problem.AddParameterBlock(t_param, 3);
+    problem.AddParameterBlock(&log_s_param, 1);
+    if (config.enable_relative_depth_scale) {
+        problem.SetParameterLowerBound(&log_s_param, 0, -prior.max_log_scale);
+        problem.SetParameterUpperBound(&log_s_param, 0, prior.max_log_scale);
+    } else {
+        problem.SetParameterBlockConstant(&log_s_param);
+    }
+
+    // Stack-owned robust loss functions (lifetime exceeds problem).
+    // Use Huber on coarse iterations so large drift (40-90px / 50mm+) keeps a
+    // strong linear pull into the convergence basin, and Cauchy on fine iterations
+    // (when enabled) to aggressively suppress monocular depth and SIFT outliers.
+    const bool use_cauchy_this_iter = config.ceres_use_cauchy_loss && !is_coarse;
+    std::unique_ptr<ceres::LossFunction> depth_base_loss;
+    std::unique_ptr<ceres::ScaledLoss> depth_scaled_loss;
+    if (use_depth && !ceres_depth_corrs.empty()) {
+        if (use_cauchy_this_iter) {
+            depth_base_loss = std::make_unique<ceres::CauchyLoss>(config.huber_delta_m);
+        } else {
+            depth_base_loss = std::make_unique<ceres::HuberLoss>(config.huber_delta_m);
+        }
+        const double w_depth_norm = 1.0 / static_cast<double>(ceres_depth_corrs.size());
+        depth_scaled_loss = std::make_unique<ceres::ScaledLoss>(
+            depth_base_loss.get(), w_depth_norm, ceres::DO_NOT_TAKE_OWNERSHIP);
+
+        for (const auto& corr : ceres_depth_corrs) {
+            if (config.use_plane_to_plane_gicp) {
+                auto* cost = new ceres::AutoDiffCostFunction<GicpCostFunctor, 3, 4, 3, 1>(
+                    new GicpCostFunctor{corr.pj, corr.qi, corr.U_omega});
+                problem.AddResidualBlock(cost, depth_scaled_loss.get(), q_param, t_param, &log_s_param);
+            } else {
+                auto* cost = new ceres::AutoDiffCostFunction<PointToPlaneCostFunctor, 1, 4, 3, 1>(
+                    new PointToPlaneCostFunctor{corr.pj, corr.qi, corr.mi});
+                problem.AddResidualBlock(cost, depth_scaled_loss.get(), q_param, t_param, &log_s_param);
+            }
+        }
+    }
+
+    std::unique_ptr<ceres::LossFunction> sift_base_loss;
+    std::deque<ceres::ScaledLoss> sift_scaled_losses;
+    if (sys.iter_vis_inliers >= config.sift_min_matches && !ceres_sift_obs.empty()) {
+        if (use_cauchy_this_iter) {
+            sift_base_loss = std::make_unique<ceres::CauchyLoss>(config.sift_huber_px);
+        } else {
+            sift_base_loss = std::make_unique<ceres::HuberLoss>(config.sift_huber_px);
+        }
+        const double inv_nv = 1.0 / static_cast<double>(sys.iter_vis_inliers);
+        for (const auto& obs : ceres_sift_obs) {
+            const double w_eff = sys.iter_vis_w * inv_nv * obs.metric_weight;
+            if (w_eff <= 0.0 || !std::isfinite(w_eff)) {
+                continue;
+            }
+            sift_scaled_losses.emplace_back(
+                sift_base_loss.get(), w_eff, ceres::DO_NOT_TAKE_OWNERSHIP);
+            ceres::LossFunction* loss_ptr = &sift_scaled_losses.back();
+            if (obs.is_forward) {
+                auto* cost = new ceres::AutoDiffCostFunction<SiftForwardReprojFunctor, 2, 4, 3, 1>(
+                    new SiftForwardReprojFunctor{
+                        obs.pt_c, obs.u_obs, obs.v_obs, obs.fx, obs.fy, obs.cx, obs.cy});
+                problem.AddResidualBlock(cost, loss_ptr, q_param, t_param, &log_s_param);
+            } else {
+                auto* cost = new ceres::AutoDiffCostFunction<SiftReverseReprojFunctor, 2, 4, 3>(
+                    new SiftReverseReprojFunctor{
+                        obs.pt_c, obs.u_obs, obs.v_obs, obs.fx, obs.fy, obs.cx, obs.cy});
+                problem.AddResidualBlock(cost, loss_ptr, q_param, t_param);
+            }
+        }
+    }
+
+    // VIO prior + per-outer-iteration eigen-projected degeneracy lock.
+    Matrix6d P_reg = 0.5 * (sys.P_total + sys.P_total.transpose()) +
+                     config.damping_eps * Matrix6d::Identity();
+    Matrix6d Q_unscaled = sys.d_fwd.head<6>().asDiagonal() * P_reg * sys.d_fwd.head<6>().asDiagonal();
+    Q_unscaled = 0.5 * (Q_unscaled + Q_unscaled.transpose());
+    Eigen::LLT<Matrix6d> prior_llt(Q_unscaled);
+    if (prior_llt.info() == Eigen::Success) {
+        auto* functor = new Se3PriorDegeneracyFunctor();
+        for (int k = 0; k < 4; ++k) functor->q_prior_inv[k] = prior.q_prior_inv[k];
+        for (int k = 0; k < 3; ++k) functor->t_prior[k] = prior.t_prior[k];
+        functor->U_prior = prior_llt.matrixU();
+        auto* cost = new ceres::AutoDiffCostFunction<Se3PriorDegeneracyFunctor, 6, 4, 3>(functor);
+        problem.AddResidualBlock(cost, nullptr, q_param, t_param);
+    }
+
+    if (config.enable_relative_depth_scale && config.prior_scale_reg > 0.0) {
+        auto* scale_cost = new ceres::AutoDiffCostFunction<ScalePriorFunctor, 1, 1>(
+            new ScalePriorFunctor{std::sqrt(config.prior_scale_reg) * sys.L});
+        problem.AddResidualBlock(scale_cost, nullptr, &log_s_param);
+    }
+
+    ceres::Solver::Options options;
+    options.linear_solver_type = ceres::DENSE_NORMAL_CHOLESKY;
+    options.trust_region_strategy_type = ceres::LEVENBERG_MARQUARDT;
+    options.max_num_iterations = std::max(1, config.ceres_inner_iterations);
+    options.function_tolerance = 1e-7;
+    options.gradient_tolerance = 1e-9;
+    options.parameter_tolerance = 1e-7;
+    options.num_threads = 1;
+    options.minimizer_progress_to_stdout = false;
+    options.logging_type = ceres::SILENT;
+
+    ceres::Solver::Summary summary;
+    ceres::Solve(options, &problem, &summary);
+    if (summary.termination_type == ceres::FAILURE ||
+        !std::isfinite(q_param[0]) || !std::isfinite(q_param[1]) ||
+        !std::isfinite(q_param[2]) || !std::isfinite(q_param[3]) ||
+        !std::isfinite(t_param[0]) || !std::isfinite(t_param[1]) ||
+        !std::isfinite(t_param[2]) || !std::isfinite(log_s_param)) {
+        LOGW("Ceres ICP solve failed at iter %d: %s", iter, summary.message.c_str());
+        return IcpStepStatus::kFailed;
+    }
+
+    Eigen::Quaterniond q_new(q_param[0], q_param[1], q_param[2], q_param[3]);
+    if (q_new.norm() < 1e-6) {
+        return IcpStepStatus::kFailed;
+    }
+    q_new.normalize();
+    state.T_ij.setIdentity();
+    state.T_ij.block<3, 3>(0, 0) = q_new.toRotationMatrix();
+    state.T_ij.block<3, 1>(0, 3) = Eigen::Vector3d(t_param[0], t_param[1], t_param[2]);
+    if (config.enable_relative_depth_scale) {
+        state.log_scale = std::clamp(log_s_param, -prior.max_log_scale, prior.max_log_scale);
+        state.source_scale = std::exp(state.log_scale);
+    }
+
+    const Vector6d outer_delta_xi = LogSe3(state.T_ij * T_old.inverse());
+    const double outer_delta_s = std::abs(state.log_scale - log_scale_old);
+    return (outer_delta_xi.norm() + outer_delta_s < config.convergence_delta_norm)
+        ? IcpStepStatus::kConverged
+        : IcpStepStatus::kContinue;
+}
+
+IcpStepStatus SolveGaussNewtonIteration(
+    const IcpIterationSystem& sys,
+    const IcpPriorContext& prior,
+    const IcpConfig& config,
+    IcpPoseState& state) {
+    const Vector6d xi_err_s =
+        sys.d_fwd.head<6>().asDiagonal() * LogSe3(state.T_ij * prior.T_prior_inv);
+
+    Vector6d delta_xi;
+    double delta_log_scale = 0.0;
+    if (config.enable_relative_depth_scale) {
+        Matrix7d H_total_s7 = 0.5 * (sys.H_s_comb + sys.H_s_comb.transpose());
+        H_total_s7.topLeftCorner<6, 6>() += sys.P_total;
+        H_total_s7(6, 6) += config.prior_scale_reg;
+        H_total_s7 += config.damping_eps * Matrix7d::Identity();
+
+        Vector7d b_total_s7 = sys.b_s_comb;
+        b_total_s7.head<6>() -= sys.P_total * xi_err_s;
+        b_total_s7(6) -= config.prior_scale_reg * (sys.L * state.log_scale);
+
+        const Vector7d delta_xi_s7 = H_total_s7.ldlt().solve(b_total_s7);
+        if (!delta_xi_s7.allFinite()) {
+            return IcpStepStatus::kFailed;
+        }
+        delta_xi = sys.d_inv.head<6>().asDiagonal() * delta_xi_s7.head<6>();
+        delta_log_scale = delta_xi_s7(6) / sys.L;
+    } else {
+        Matrix6d H_total_s = sys.H_s + sys.P_total + config.damping_eps * Matrix6d::Identity();
+        const Vector6d b_total_s = sys.b_s_comb.head<6>() - sys.P_total * xi_err_s;
+
+        const Vector6d delta_xi_s = H_total_s.ldlt().solve(b_total_s);
+        if (!delta_xi_s.allFinite()) {
+            return IcpStepStatus::kFailed;
+        }
+        delta_xi = sys.d_inv.head<6>().asDiagonal() * delta_xi_s;
+    }
+
+    // Cap per-iteration step size to stay inside local linearization basin.
+    if (delta_xi.head<3>().norm() > config.max_step_translation_m ||
+        delta_xi.tail<3>().norm() > config.max_step_rotation_rad) {
+        return IcpStepStatus::kFailed;
+    }
+
+    state.T_ij = ExpSe3(delta_xi) * state.T_ij;
+    if (config.enable_relative_depth_scale) {
+        state.log_scale = std::clamp(
+            state.log_scale + delta_log_scale, -prior.max_log_scale, prior.max_log_scale);
+        state.source_scale = std::exp(state.log_scale);
+    }
+    return (delta_xi.norm() + std::abs(delta_log_scale) < config.convergence_delta_norm)
+        ? IcpStepStatus::kConverged
+        : IcpStepStatus::kContinue;
+}
+
+bool VerifyAndFinalizeIcpResult(
+    const OrganizedSurfaceCloud& target_i,
+    const OrganizedSurfaceCloud& source_j,
+    const Eigen::Matrix4f& clean_prior,
+    const IcpPoseState& state,
+    const IcpDepthBaseline& depth_baseline,
+    const IcpSiftBaseline& sift_baseline,
+    bool use_depth,
+    bool valid_depth_clouds,
+    float max_corr_dist,
+    float fine_gate,
+    double sift_coarse_gate,
+    double sift_fine_gate,
+    const IcpConfig& config,
+    IcpRefinementResult& result) {
+    Matrix7d H;
+    Vector7d b;
+    int inliers = 0;
+    double sum_sq = 0.0;
+    double sum_sq_range = 0.0;
+    double final_rmse = 0.0;
+    int depth_dofs = 0;
+
+    if (use_depth || valid_depth_clouds) {
+        AccumulateDepthSystem(
+            target_i, source_j, state.T_ij, state.source_scale, 1, fine_gate, config,
+            H, b, inliers, sum_sq, sum_sq_range);
+        if (inliers > 0) {
+            final_rmse = std::sqrt(sum_sq / static_cast<double>(inliers));
+            double L_d = 0.5;
+            Matrix6d H_sd, P_dd;
+            depth_dofs = ComputeEigenObservability(
+                H.topLeftCorner<6, 6>(), inliers, sum_sq_range, config, L_d, H_sd, P_dd);
+        }
+    }
+    result.depth_well_constrained_dofs = depth_dofs;
+
+    if (use_depth) {
+        if (inliers < config.min_final_inliers) {
+            return false;
+        }
+        if (!std::isfinite(final_rmse) || final_rmse > config.max_final_rmse_m) {
+            return false;
+        }
+    }
+
+    Matrix6d H_final_comb = use_depth ? Matrix6d(H.topLeftCorner<6, 6>()) : Matrix6d::Zero();
+    int final_sift_inliers = 0;
+    double final_sift_rmse_px = 0.0;
+    double final_sift_range_sq = 0.0;
+    int sift_dofs = 0;
+    double sift_same_gate_ratio = 1.0;
+
+    if (!sift_baseline.matches.empty()) {
+        Matrix7d H_vis_f;
+        Vector7d b_vis_f;
+        double sum_sq_px_f = 0.0;
+        AccumulateSiftReprojectionSystem(
+            target_i, source_j, sift_baseline.matches, state.T_ij, state.source_scale,
+            sift_fine_gate, config, H_vis_f, b_vis_f, final_sift_inliers, sum_sq_px_f,
+            &final_sift_range_sq);
+        if (final_sift_inliers > 0) {
+            final_sift_rmse_px = std::sqrt(sum_sq_px_f / static_cast<double>(final_sift_inliers));
+            if (final_sift_inliers >= config.sift_min_matches) {
+                double L_s = 0.5;
+                Matrix6d H_ss, P_ds;
+                sift_dofs = ComputeEigenObservability(
+                    H_vis_f.topLeftCorner<6, 6>(), final_sift_inliers, final_sift_range_sq,
+                    config, L_s, H_ss, P_ds);
+            }
+        }
+        if (use_depth) {
+            if (final_sift_inliers >= config.sift_min_matches) {
+                const double vis_w = config.sift_reproj_weight *
+                    std::min(1.0, static_cast<double>(final_sift_inliers) / 30.0);
+                H_final_comb += (vis_w * static_cast<double>(inliers) /
+                                 static_cast<double>(final_sift_inliers)) *
+                                H_vis_f.topLeftCorner<6, 6>();
+            }
+        } else {
+            H_final_comb = H_vis_f.topLeftCorner<6, 6>();
+        }
+
+        // Compute apples-to-apples SIFT same-gate RMSE ratio.
+        if (final_sift_inliers > 0) {
+            if (sift_baseline.compare_at_fine_gate && sift_baseline.initial_rmse_fine > 1e-4) {
+                sift_same_gate_ratio = final_sift_rmse_px / sift_baseline.initial_rmse_fine;
+            } else if (sift_baseline.initial_inliers_coarse < config.sift_min_matches &&
+                       final_sift_inliers >= config.sift_min_matches) {
+                // Prior was so far off that matches fell outside the coarse gate,
+                // whereas optimization/RANSAC brought them inside the fine gate.
+                sift_same_gate_ratio = final_sift_rmse_px / std::max(1.0, sift_coarse_gate);
+            } else {
+                sift_same_gate_ratio = 1.0;
+            }
+            if (sift_coarse_gate > sift_fine_gate + 1e-4) {
+                Matrix7d H_sc_f;
+                Vector7d b_sc_f;
+                int inl_sc_f = 0;
+                double ssq_sc_f = 0.0;
+                AccumulateSiftReprojectionSystem(
+                    target_i, source_j, sift_baseline.matches, state.T_ij, state.source_scale,
+                    sift_coarse_gate, config, H_sc_f, b_sc_f, inl_sc_f, ssq_sc_f);
+                const double rmse_sc_f =
+                    (inl_sc_f > 0) ? std::sqrt(ssq_sc_f / static_cast<double>(inl_sc_f)) : 1e6;
+                if (sift_baseline.compare_at_fine_gate && sift_baseline.initial_rmse_coarse > 1e-4) {
+                    const double coarse_ratio = rmse_sc_f / sift_baseline.initial_rmse_coarse;
+                    sift_same_gate_ratio = std::max(sift_same_gate_ratio, coarse_ratio);
+                } else if (sift_baseline.initial_inliers_coarse >= config.sift_min_matches &&
+                           sift_baseline.initial_rmse_coarse > 1e-4) {
+                    sift_same_gate_ratio = rmse_sc_f / sift_baseline.initial_rmse_coarse;
+                }
+                if (!use_depth) {
+                    if (sift_baseline.initial_inliers_coarse >= config.sift_min_matches &&
+                        inl_sc_f < static_cast<int>(config.min_sift_inlier_retention *
+                                                    sift_baseline.initial_inliers_coarse)) {
+                        return false;
+                    }
+                    if (sift_baseline.initial_inliers_coarse >= config.sift_min_matches &&
+                        sift_baseline.initial_rmse_coarse > 1e-4 &&
+                        (!std::isfinite(rmse_sc_f) ||
+                         rmse_sc_f > sift_baseline.initial_rmse_coarse * config.max_sift_coarse_rmse_ratio)) {
+                        return false;
+                    }
+                    if (sift_baseline.compare_at_fine_gate &&
+                        final_sift_inliers < static_cast<int>(config.min_sift_inlier_retention *
+                                                              sift_baseline.initial_inliers_fine)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    result.sift_well_constrained_dofs = sift_dofs;
+    result.sift_same_gate_rmse_ratio = static_cast<float>(sift_same_gate_ratio);
+
+    int well_constrained_dofs = 0;
+    double same_gate_ratio = 1.0;
+
+    if (!use_depth) {
+        if (final_sift_inliers < config.sift_min_matches ||
+            !std::isfinite(final_sift_rmse_px) ||
+            final_sift_rmse_px > config.max_final_sift_rmse_px) {
+            return false;
+        }
+        well_constrained_dofs = sift_dofs;
+        same_gate_ratio = sift_same_gate_ratio;
+    } else {
+        double L_final = 0.5;
+        Matrix6d H_s_final;
+        Matrix6d P_degen_final;
+        well_constrained_dofs = ComputeEigenObservability(
+            H_final_comb, inliers, sum_sq_range, config, L_final, H_s_final, P_degen_final);
+
+        // Apples-to-apples verification at the exact same gate as initial_rmse so ICP
+        // cannot fake lower RMSE by discarding correspondences via a narrower gate.
+        same_gate_ratio = (depth_baseline.initial_rmse_fine > 1e-6)
+            ? (final_rmse / depth_baseline.initial_rmse_fine)
+            : 1.0;
+        if (max_corr_dist > fine_gate + 1e-4f) {
+            Matrix7d H_same;
+            Vector7d b_same;
+            int inliers_same = 0;
+            double sum_sq_same = 0.0;
+            double sum_sq_range_same = 0.0;
+            AccumulateDepthSystem(
+                target_i, source_j, state.T_ij, state.source_scale, 1, max_corr_dist, config,
+                H_same, b_same, inliers_same, sum_sq_same, sum_sq_range_same);
+            const bool sift_strongly_improved =
+                final_sift_inliers >= config.sift_min_matches &&
+                sift_same_gate_ratio < 0.85;
+            const double eff_coarse_inlier_ret = sift_strongly_improved
+                ? (config.min_coarse_inlier_retention * 0.85)
+                : config.min_coarse_inlier_retention;
+            if (inliers_same < static_cast<int>(eff_coarse_inlier_ret * depth_baseline.initial_inliers_coarse)) {
+                return false;
+            }
+            const double rmse_same = std::sqrt(sum_sq_same / static_cast<double>(std::max(1, inliers_same)));
+            const double eff_coarse_rmse_ratio = sift_strongly_improved
+                ? std::max(config.max_coarse_rmse_ratio, 1.25)
+                : config.max_coarse_rmse_ratio;
+            const double max_allowed_coarse_rmse = std::max(
+                depth_baseline.initial_rmse_coarse * eff_coarse_rmse_ratio,
+                depth_baseline.initial_rmse_coarse + 0.0002);
+            if (!std::isfinite(rmse_same) || rmse_same > max_allowed_coarse_rmse) {
+                return false;
+            }
+            if (depth_baseline.compare_at_fine_gate) {
+                // Require genuine improvement at BOTH fine gate and coarse gate.
+                const double coarse_ratio = (depth_baseline.initial_rmse_coarse > 1e-6)
+                    ? (rmse_same / depth_baseline.initial_rmse_coarse)
+                    : 1.0;
+                same_gate_ratio = std::max(same_gate_ratio, coarse_ratio);
+                const double eff_fine_inlier_ret = sift_strongly_improved
+                    ? (config.min_fine_inlier_retention * 0.85)
+                    : config.min_fine_inlier_retention;
+                if (inliers < static_cast<int>(eff_fine_inlier_ret * depth_baseline.initial_inliers_fine)) {
+                    return false;
+                }
+            } else {
+                same_gate_ratio = (depth_baseline.initial_rmse_coarse > 1e-6)
+                    ? (rmse_same / depth_baseline.initial_rmse_coarse)
+                    : 1.0;
+            }
+        }
+    }
+
+    const Eigen::Matrix4f refined_f = OrthonormalizePose(state.T_ij.cast<float>());
+    const Eigen::Matrix4f delta_T = refined_f * clean_prior.inverse();
+    const float delta_t_m = delta_T.block<3, 1>(0, 3).norm();
+    const float trace_val = std::clamp((delta_T.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f);
+    const float delta_rot_deg = std::acos(trace_val) * 180.0f / static_cast<float>(kPiD);
+
+    result.converged = true;
+    result.T_ij = refined_f;
+    result.inlier_count = inliers;
+    result.sift_inlier_count = final_sift_inliers;
+    result.well_constrained_dofs = well_constrained_dofs;
+    result.rmse_m = static_cast<float>(final_rmse);
+    result.sift_reproj_rmse_px = static_cast<float>(final_sift_rmse_px);
+    result.same_gate_rmse_ratio = static_cast<float>(same_gate_ratio);
+    result.delta_translation_m = delta_t_m;
+    result.delta_rotation_deg = delta_rot_deg;
+    result.estimated_source_scale = static_cast<float>(state.source_scale);
+    return true;
+}
+
 }  // namespace
 
 IcpRefinementResult RefineRelativePoseProjectiveIcp(
@@ -1108,6 +1978,7 @@ IcpRefinementResult RefineRelativePoseProjectiveIcp(
     const OrganizedSurfaceCloud& source_j,
     const Eigen::Matrix4f& T_ij_prior,
     const IcpConfig& config) {
+    // Step 1: Validate inputs and active modalities (depth / SIFT).
     IcpRefinementResult result;
     const Eigen::Matrix4f clean_prior = OrthonormalizePose(T_ij_prior);
     result.T_ij = clean_prior;
@@ -1133,749 +2004,86 @@ IcpRefinementResult RefineRelativePoseProjectiveIcp(
         return result;
     }
 
-    Eigen::Matrix4d T_ij = clean_prior.cast<double>();
-    const Eigen::Matrix4d T_prior_d = T_ij;
-    const Eigen::Matrix4d T_prior_inv = T_ij.inverse();
-    const Eigen::Quaterniond q_prior_eig(T_prior_d.block<3, 3>(0, 0));
-    const Eigen::Quaterniond q_prior_inv_eig = q_prior_eig.normalized().conjugate();
-    const double q_prior_inv_arr[4] = {
-        q_prior_inv_eig.w(), q_prior_inv_eig.x(), q_prior_inv_eig.y(), q_prior_inv_eig.z()};
-    const double t_prior_arr[3] = {T_prior_d(0, 3), T_prior_d(1, 3), T_prior_d(2, 3)};
-    double log_scale = 0.0;
-    double source_scale = 1.0;
-    const double max_log_scale = std::log(1.0 + std::clamp(config.max_relative_scale_deviation, 0.01, 0.35));
+    // Step 2: Initialize optimization state and prior context.
+    IcpPoseState state;
+    state.T_ij = clean_prior.cast<double>();
 
-    Matrix7d H;
-    Vector7d b;
-    int inliers = 0;
-    double sum_sq = 0.0;
-    double sum_sq_range = 0.0;
+    IcpPriorContext prior;
+    prior.T_prior_d = state.T_ij;
+    prior.T_prior_inv = state.T_ij.inverse();
+    const Eigen::Quaterniond q_prior_inv_eig =
+        Eigen::Quaterniond(prior.T_prior_d.block<3, 3>(0, 0)).normalized().conjugate();
+    prior.q_prior_inv[0] = q_prior_inv_eig.w();
+    prior.q_prior_inv[1] = q_prior_inv_eig.x();
+    prior.q_prior_inv[2] = q_prior_inv_eig.y();
+    prior.q_prior_inv[3] = q_prior_inv_eig.z();
+    prior.t_prior[0] = prior.T_prior_d(0, 3);
+    prior.t_prior[1] = prior.T_prior_d(1, 3);
+    prior.t_prior[2] = prior.T_prior_d(2, 3);
+    prior.max_log_scale = std::log(1.0 + std::clamp(config.max_relative_scale_deviation, 0.01, 0.35));
 
-    auto accumulate_depth = [&](const Eigen::Matrix4d& T,
-                                double s_scale,
-                                int step,
-                                float gate_m,
-                                Matrix7d& out_H,
-                                Vector7d& out_b,
-                                int& out_inl,
-                                double& out_ssq,
-                                double& out_rng,
-                                std::vector<DepthCorrespondence>* out_corrs = nullptr) {
-        if (config.use_plane_to_plane_gicp) {
-            AccumulatePlaneToPlaneGicpSystem(
-                target_i, source_j, T, s_scale, step, gate_m, config,
-                out_H, out_b, out_inl, out_ssq, out_rng, out_corrs);
-        } else {
-            AccumulatePointToPlaneSystem(
-                target_i, source_j, T, s_scale, step, gate_m, config,
-                out_H, out_b, out_inl, out_ssq, out_rng, out_corrs);
-        }
-    };
-
-    // Degeneracy-aware eigen-regularization threshold (dimensionless normalized Hessian)
-    auto compute_eigen_observability = [&](const Matrix6d& H_raw,
-                                           int n_inliers,
-                                           double range_sq_sum,
-                                           double& out_L,
-                                           Matrix6d& out_H_s,
-                                           Matrix6d& out_P_degen) -> int {
-        out_L = std::clamp(
-            std::sqrt(range_sq_sum / static_cast<double>(std::max(1, n_inliers))),
-            config.min_range_scale_m,
-            config.max_range_scale_m);
-        Vector6d d_inv;
-        d_inv << 1.0, 1.0, 1.0, 1.0 / out_L, 1.0 / out_L, 1.0 / out_L;
-        const double inv_n = 1.0 / static_cast<double>(std::max(1, n_inliers));
-        out_H_s = inv_n * (d_inv.asDiagonal() * H_raw * d_inv.asDiagonal());
-        out_H_s = 0.5 * (out_H_s + out_H_s.transpose());
-
-        Eigen::SelfAdjointEigenSolver<Matrix6d> eig(out_H_s);
-        out_P_degen.setZero();
-        int well_constrained = 0;
-        if (eig.info() != Eigen::Success) {
-            out_P_degen = config.degenerate_prior_weight * Matrix6d::Identity();
-            return 0;
-        }
-        const Vector6d evals = eig.eigenvalues();
-        const Matrix6d evecs = eig.eigenvectors();
-        for (int k = 0; k < 6; ++k) {
-            const double lam = std::max(0.0, evals(k));
-            if (lam >= config.lambda_degenerate) {
-                ++well_constrained;
-            } else {
-                const double obs = lam / config.lambda_degenerate;
-                const double w_d = config.degenerate_prior_weight * (1.0 - obs) * (1.0 - obs);
-                out_P_degen += w_d * (evecs.col(k) * evecs.col(k).transpose());
-            }
-        }
-        return well_constrained;
-    };
-
-    // Helper to solve a single regularized Gauss-Newton step from a normalized 7x7 system
-    auto solve_isolated_step = [&](const Matrix7d& H_raw,
-                                   const Vector7d& b_raw,
-                                   int n_inl,
-                                   double rng_sq,
-                                   Vector6d& out_delta_xi) -> bool {
-        if (n_inl <= 0) {
-            return false;
-        }
-        double L_iso = 0.5;
-        Matrix6d H_s_iso;
-        Matrix6d P_degen_iso;
-        compute_eigen_observability(H_raw.topLeftCorner<6, 6>(), n_inl, rng_sq, L_iso, H_s_iso, P_degen_iso);
-
-        Vector7d d_inv_iso;
-        d_inv_iso << 1.0, 1.0, 1.0, 1.0 / L_iso, 1.0 / L_iso, 1.0 / L_iso, 1.0 / L_iso;
-        const double inv_n_iso = 1.0 / static_cast<double>(n_inl);
-        Matrix7d H_s7 = inv_n_iso * (d_inv_iso.asDiagonal() * H_raw * d_inv_iso.asDiagonal());
-        Vector7d b_s7 = inv_n_iso * (d_inv_iso.asDiagonal() * b_raw);
-
-        Matrix6d P_tot = P_degen_iso;
-        const double wt_iso = static_cast<double>(config.prior_translation_reg);
-        const double wr_iso = static_cast<double>(config.prior_rotation_reg) / (L_iso * L_iso);
-        for (int k = 0; k < 3; ++k) {
-            P_tot(k, k) += wt_iso;
-            P_tot(k + 3, k + 3) += wr_iso;
-        }
-
-        if (config.enable_relative_depth_scale) {
-            Matrix7d H_sys = 0.5 * (H_s7 + H_s7.transpose());
-            H_sys.topLeftCorner<6, 6>() += P_tot;
-            H_sys(6, 6) += config.prior_scale_reg;
-            H_sys += config.damping_eps * Matrix7d::Identity();
-            const Vector7d sol = H_sys.ldlt().solve(b_s7);
-            if (!sol.allFinite()) {
-                return false;
-            }
-            out_delta_xi = d_inv_iso.head<6>().asDiagonal() * sol.head<6>();
-        } else {
-            Matrix6d H_sys = H_s_iso + P_tot + config.damping_eps * Matrix6d::Identity();
-            const Vector6d sol = H_sys.ldlt().solve(b_s7.head<6>());
-            if (!sol.allFinite()) {
-                return false;
-            }
-            out_delta_xi = d_inv_iso.head<6>().asDiagonal() * sol;
-        }
-        return true;
-    };
-
-    // Evaluate baseline prior depth RMSE at both coarse and fine gates before iterations
     const float max_corr_dist = config.max_correspondence_dist_m;
     const float fine_gate = std::min(max_corr_dist, config.fine_gate_m);
-    int initial_inliers_coarse = 0;
-    double initial_rmse_coarse = 0.0;
-    int initial_inliers_fine = 0;
-    double initial_rmse_fine = 0.0;
-    bool compare_at_fine_gate = false;
-    if (use_depth) {
-        accumulate_depth(T_ij, 1.0, 1, max_corr_dist, H, b, inliers, sum_sq, sum_sq_range);
-        if (inliers < config.min_iter_inliers) {
-            return result;
-        }
-        initial_inliers_coarse = inliers;
-        initial_rmse_coarse = std::sqrt(sum_sq / static_cast<double>(inliers));
-
-        initial_inliers_fine = initial_inliers_coarse;
-        initial_rmse_fine = initial_rmse_coarse;
-        if (max_corr_dist > fine_gate + 1e-4f) {
-            Matrix7d H_f;
-            Vector7d b_f;
-            double sum_sq_f = 0.0;
-            double range_f = 0.0;
-            accumulate_depth(T_ij, 1.0, 1, fine_gate, H_f, b_f, initial_inliers_fine, sum_sq_f, range_f);
-            if (initial_inliers_fine >= config.min_iter_inliers) {
-                initial_rmse_fine = std::sqrt(sum_sq_f / static_cast<double>(initial_inliers_fine));
-            }
-        }
-        compare_at_fine_gate = (initial_inliers_fine >= config.min_fine_compare_inliers);
-        result.initial_rmse_m = static_cast<float>(
-            compare_at_fine_gate ? initial_rmse_fine : initial_rmse_coarse);
-    }
-
-    std::vector<std::pair<size_t, size_t>> sift_matches;
-    int initial_sift_inliers_coarse = 0;
-    double initial_sift_rmse_coarse = 0.0;
-    int initial_sift_inliers_fine = 0;
-    double initial_sift_rmse_fine = 0.0;
-    bool compare_sift_at_fine_gate = false;
     const double sift_coarse_gate = std::max(config.sift_coarse_gate_px, config.sift_fine_gate_px);
     const double sift_fine_gate = config.sift_fine_gate_px;
 
-    if (use_sift &&
-        !target_i.sift_keypoints.empty() &&
-        !source_j.sift_keypoints.empty() &&
-        target_i.sift_intrinsics.fx > 0.0f &&
-        target_i.sift_intrinsics.fy > 0.0f) {
-        sift_matches = MatchSiftFeatures(
-            target_i.sift_keypoints, source_j.sift_keypoints, config.sift_lowe_ratio);
-        result.sift_raw_matches = static_cast<int>(sift_matches.size());
-
-        const Eigen::Matrix4d T_prior_d = T_ij;
-        if (config.enable_sift_ransac &&
-            static_cast<int>(sift_matches.size()) >= config.sift_min_matches) {
-            const SiftRansacResult ransac =
-                EstimateSiftRansacPose(target_i, source_j, sift_matches, T_prior_d, config);
-            if (static_cast<int>(ransac.inlier_matches.size()) >= config.sift_min_matches) {
-                sift_matches = ransac.inlier_matches;
-            }
-            if (static_cast<int>(ransac.inlier_matches.size()) >= config.sift_ransac_min_warmstart_inliers &&
-                ransac.improved_over_prior) {
-                T_ij = ransac.T_ij;
-            }
-        }
-
-        // Measure baseline SIFT reprojection error at T_prior on the exact active match set
-        // (apples-to-apples with post-optimization SIFT verification).
-        if (!sift_matches.empty()) {
-            Matrix7d H_sc, H_sf;
-            Vector7d b_sc, b_sf;
-            double ssq_sc = 0.0, ssq_sf = 0.0;
-            AccumulateSiftReprojectionSystem(
-                target_i, source_j, sift_matches, T_prior_d, 1.0, sift_coarse_gate, config,
-                H_sc, b_sc, initial_sift_inliers_coarse, ssq_sc);
-            if (initial_sift_inliers_coarse > 0) {
-                initial_sift_rmse_coarse =
-                    std::sqrt(ssq_sc / static_cast<double>(initial_sift_inliers_coarse));
-            }
-            AccumulateSiftReprojectionSystem(
-                target_i, source_j, sift_matches, T_prior_d, 1.0, sift_fine_gate, config,
-                H_sf, b_sf, initial_sift_inliers_fine, ssq_sf);
-            if (initial_sift_inliers_fine > 0) {
-                initial_sift_rmse_fine =
-                    std::sqrt(ssq_sf / static_cast<double>(initial_sift_inliers_fine));
-            }
-            compare_sift_at_fine_gate = (initial_sift_inliers_fine >= config.sift_min_matches);
-            if (compare_sift_at_fine_gate) {
-                result.initial_sift_reproj_rmse_px = static_cast<float>(initial_sift_rmse_fine);
-            } else if (initial_sift_inliers_coarse >= config.sift_min_matches) {
-                result.initial_sift_reproj_rmse_px = static_cast<float>(initial_sift_rmse_coarse);
-            } else {
-                // Prior was outside sift_coarse_gate for most/all active matches
-                result.initial_sift_reproj_rmse_px = static_cast<float>(sift_coarse_gate);
-            }
-        }
-    }
-
-    if (!use_depth &&
-        static_cast<int>(sift_matches.size()) < config.sift_min_matches) {
+    // Step 3: Evaluate prior depth baseline at coarse and fine gates.
+    IcpDepthBaseline depth_baseline;
+    if (use_depth &&
+        !EvaluateDepthBaseline(
+            target_i, source_j, prior.T_prior_d, max_corr_dist, fine_gate,
+            config, depth_baseline, result)) {
         return result;
     }
 
+    // Step 4: Match SIFT features, optionally warm-start via RANSAC, and measure prior baseline.
+    IcpSiftBaseline sift_baseline;
+    if (use_sift) {
+        InitializeSiftBaseline(
+            target_i, source_j, prior.T_prior_d, sift_coarse_gate, sift_fine_gate,
+            config, state, sift_baseline, result);
+    }
+    if (!use_depth &&
+        static_cast<int>(sift_baseline.matches.size()) < config.sift_min_matches) {
+        return result;
+    }
+
+    // Step 5: Run coarse-to-fine iterative optimization (Ceres or Gauss-Newton LDLT).
     std::vector<DepthCorrespondence> ceres_depth_corrs;
     std::vector<SiftResidualObs> ceres_sift_obs;
+    IcpIterationSystem iter_sys;
 
     for (int iter = 0; iter < config.max_iterations; ++iter) {
         const bool is_coarse =
             (iter < config.coarse_iterations &&
              config.max_iterations >= config.coarse_min_total_iterations);
-        const int step = is_coarse ? config.coarse_step : 1;
-        const float dist_gate = is_coarse ? max_corr_dist : fine_gate;
 
-        Matrix7d H_combined = Matrix7d::Zero();
-        Vector7d b_combined = Vector7d::Zero();
-        Matrix7d H_s_comb = Matrix7d::Zero();
-        Vector7d b_s_comb = Vector7d::Zero();
-        double L = 0.5;
-        Vector7d d_fwd, d_inv;
-        int obs_inliers = 0;
-        double obs_range_sq = 0.0;
-        int iter_vis_inliers = 0;
-        double iter_vis_w = 0.0;
-
-        ceres_depth_corrs.clear();
-        ceres_sift_obs.clear();
-
-        if (use_depth) {
-            accumulate_depth(
-                T_ij, source_scale, step, dist_gate, H, b, inliers, sum_sq, sum_sq_range,
-                config.use_ceres_solver ? &ceres_depth_corrs : nullptr);
-            if (inliers < config.min_iter_inliers) {
-                return result;
-            }
-            L = std::clamp(
-                std::sqrt(sum_sq_range / static_cast<double>(std::max(1, inliers))),
-                config.min_range_scale_m,
-                config.max_range_scale_m);
-            d_fwd << 1.0, 1.0, 1.0, L, L, L, L;
-            d_inv << 1.0, 1.0, 1.0, 1.0 / L, 1.0 / L, 1.0 / L, 1.0 / L;
-
-            H_combined = H;
-            b_combined = b;
-            const double inv_n = 1.0 / static_cast<double>(std::max(1, inliers));
-            H_s_comb = inv_n * (d_inv.asDiagonal() * H * d_inv.asDiagonal());
-            b_s_comb = inv_n * (d_inv.asDiagonal() * b);
-            obs_inliers = inliers;
-            obs_range_sq = sum_sq_range;
-        }
-
-        if (!sift_matches.empty()) {
-            Matrix7d H_vis;
-            Vector7d b_vis;
-            int vis_inliers = 0;
-            double vis_sum_sq_px = 0.0;
-            double vis_range_sq = 0.0;
-            const double reproj_gate = is_coarse ? sift_coarse_gate : sift_fine_gate;
-            AccumulateSiftReprojectionSystem(
-                target_i, source_j, sift_matches, T_ij, source_scale, reproj_gate, config,
-                H_vis, b_vis, vis_inliers, vis_sum_sq_px, &vis_range_sq,
-                config.use_ceres_solver ? &ceres_sift_obs : nullptr);
-
-            if (!use_depth) {
-                if (vis_inliers < config.sift_min_matches) {
-                    return result;
-                }
-                L = std::clamp(
-                    std::sqrt(vis_range_sq / static_cast<double>(std::max(1, vis_inliers))),
-                    config.min_range_scale_m,
-                    config.max_range_scale_m);
-                d_fwd << 1.0, 1.0, 1.0, L, L, L, L;
-                d_inv << 1.0, 1.0, 1.0, 1.0 / L, 1.0 / L, 1.0 / L, 1.0 / L;
-
-                const double inv_nv = 1.0 / static_cast<double>(vis_inliers);
-                const double vis_w = (config.sift_reproj_weight > 0.0 ? config.sift_reproj_weight : 1.0) *
-                    std::min(1.0, static_cast<double>(vis_inliers) / 30.0);
-                H_s_comb = (vis_w * inv_nv) * (d_inv.asDiagonal() * H_vis * d_inv.asDiagonal());
-                b_s_comb = (vis_w * inv_nv) * (d_inv.asDiagonal() * b_vis);
-                H_combined = vis_w * H_vis;
-                b_combined = vis_w * b_vis;
-                obs_inliers = vis_inliers;
-                obs_range_sq = vis_range_sq;
-                iter_vis_inliers = vis_inliers;
-                iter_vis_w = vis_w;
-            } else if (vis_inliers >= config.sift_min_matches) {
-                // Record first-iteration isolated Depth vs SIFT step agreement diagnostics
-                if (iter == 0 && !result.has_term_step_comparison) {
-                    Vector6d dxi_depth = Vector6d::Zero();
-                    Vector6d dxi_sift = Vector6d::Zero();
-                    if (solve_isolated_step(H, b, inliers, sum_sq_range, dxi_depth) &&
-                        solve_isolated_step(H_vis, b_vis, vis_inliers, vis_range_sq, dxi_sift)) {
-                        const Eigen::Vector3d dt_d = dxi_depth.head<3>();
-                        const Eigen::Vector3d dr_d = dxi_depth.tail<3>();
-                        const Eigen::Vector3d dt_s = dxi_sift.head<3>();
-                        const Eigen::Vector3d dr_s = dxi_sift.tail<3>();
-                        result.has_term_step_comparison = true;
-                        result.depth_step_t_mm = static_cast<float>(dt_d.norm() * 1000.0);
-                        result.depth_step_r_deg = static_cast<float>(dr_d.norm() * 180.0 / kPiD);
-                        result.sift_step_t_mm = static_cast<float>(dt_s.norm() * 1000.0);
-                        result.sift_step_r_deg = static_cast<float>(dr_s.norm() * 180.0 / kPiD);
-                        const double nt = dt_d.norm() * dt_s.norm();
-                        const double nr = dr_d.norm() * dr_s.norm();
-                        result.depth_sift_step_t_cos = (nt > 1e-12) ? static_cast<float>(dt_d.dot(dt_s) / nt) : 0.0f;
-                        result.depth_sift_step_r_cos = (nr > 1e-12) ? static_cast<float>(dr_d.dot(dr_s) / nr) : 0.0f;
-                    }
-                }
-                const double inv_nv = 1.0 / static_cast<double>(vis_inliers);
-                const double vis_w = config.sift_reproj_weight *
-                    std::min(1.0, static_cast<double>(vis_inliers) / 30.0);
-                H_s_comb += (vis_w * inv_nv) * (d_inv.asDiagonal() * H_vis * d_inv.asDiagonal());
-                b_s_comb += (vis_w * inv_nv) * (d_inv.asDiagonal() * b_vis);
-                H_combined += (vis_w * inv_nv * static_cast<double>(inliers)) * H_vis;
-                b_combined += (vis_w * inv_nv * static_cast<double>(inliers)) * b_vis;
-                iter_vis_inliers = vis_inliers;
-                iter_vis_w = vis_w;
-            }
-        } else if (!use_depth) {
+        if (!BuildIterationSystem(
+                target_i, source_j, sift_baseline.matches, state, iter, is_coarse, use_depth,
+                max_corr_dist, fine_gate, sift_coarse_gate, sift_fine_gate, config,
+                iter_sys, ceres_depth_corrs, ceres_sift_obs, result)) {
             return result;
         }
 
-        double L_unused = L;
-        Matrix6d H_s;
-        Matrix6d P_degen;
-        compute_eigen_observability(H_combined.topLeftCorner<6, 6>(), obs_inliers, obs_range_sq, L_unused, H_s, P_degen);
+        const IcpStepStatus step_status = config.use_ceres_solver
+            ? SolveCeresIteration(
+                  iter_sys, prior, ceres_depth_corrs, ceres_sift_obs, iter, is_coarse,
+                  use_depth, config, state)
+            : SolveGaussNewtonIteration(iter_sys, prior, config, state);
 
-        // Combine base VIO prior regularization with eigen-projected degeneracy lock
-        // so unobservable planar-sliding or symmetry modes stay anchored to VIO prior.
-        Matrix6d P_total = P_degen;
-        const double wt = static_cast<double>(config.prior_translation_reg);
-        const double wr_scaled = static_cast<double>(config.prior_rotation_reg) / (L * L);
-        for (int k = 0; k < 3; ++k) {
-            P_total(k, k) += wt;
-            P_total(k + 3, k + 3) += wr_scaled;
-        }
-
-        if (config.use_ceres_solver) {
-            const Eigen::Matrix4d T_old = T_ij;
-            const double log_scale_old = log_scale;
-
-            Eigen::Quaterniond q_cur(T_ij.block<3, 3>(0, 0));
-            q_cur.normalize();
-            double q_param[4] = {q_cur.w(), q_cur.x(), q_cur.y(), q_cur.z()};
-            double t_param[3] = {T_ij(0, 3), T_ij(1, 3), T_ij(2, 3)};
-            double log_s_param = log_scale;
-
-            ceres::Problem::Options prob_opts;
-            prob_opts.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
-            ceres::Problem problem(prob_opts);
-
-            problem.AddParameterBlock(q_param, 4, new ceres::QuaternionManifold());
-            problem.AddParameterBlock(t_param, 3);
-            problem.AddParameterBlock(&log_s_param, 1);
-            if (config.enable_relative_depth_scale) {
-                problem.SetParameterLowerBound(&log_s_param, 0, -max_log_scale);
-                problem.SetParameterUpperBound(&log_s_param, 0, max_log_scale);
-            } else {
-                problem.SetParameterBlockConstant(&log_s_param);
-            }
-
-            // Stack-owned robust loss functions (lifetime exceeds problem).
-            // Use Huber on coarse iterations so large drift (40-90px / 50mm+) keeps a
-            // strong linear pull into the convergence basin, and Cauchy on fine iterations
-            // (when enabled) to aggressively suppress monocular depth and SIFT outliers.
-            const bool use_cauchy_this_iter = config.ceres_use_cauchy_loss && !is_coarse;
-            std::unique_ptr<ceres::LossFunction> depth_base_loss;
-            std::unique_ptr<ceres::ScaledLoss> depth_scaled_loss;
-            if (use_depth && !ceres_depth_corrs.empty()) {
-                if (use_cauchy_this_iter) {
-                    depth_base_loss = std::make_unique<ceres::CauchyLoss>(config.huber_delta_m);
-                } else {
-                    depth_base_loss = std::make_unique<ceres::HuberLoss>(config.huber_delta_m);
-                }
-                const double w_depth_norm = 1.0 / static_cast<double>(ceres_depth_corrs.size());
-                depth_scaled_loss = std::make_unique<ceres::ScaledLoss>(
-                    depth_base_loss.get(), w_depth_norm, ceres::DO_NOT_TAKE_OWNERSHIP);
-
-                for (const auto& corr : ceres_depth_corrs) {
-                    if (config.use_plane_to_plane_gicp) {
-                        auto* cost = new ceres::AutoDiffCostFunction<GicpCostFunctor, 3, 4, 3, 1>(
-                            new GicpCostFunctor{corr.pj, corr.qi, corr.U_omega});
-                        problem.AddResidualBlock(cost, depth_scaled_loss.get(), q_param, t_param, &log_s_param);
-                    } else {
-                        auto* cost = new ceres::AutoDiffCostFunction<PointToPlaneCostFunctor, 1, 4, 3, 1>(
-                            new PointToPlaneCostFunctor{corr.pj, corr.qi, corr.mi});
-                        problem.AddResidualBlock(cost, depth_scaled_loss.get(), q_param, t_param, &log_s_param);
-                    }
-                }
-            }
-
-            std::unique_ptr<ceres::LossFunction> sift_base_loss;
-            std::deque<ceres::ScaledLoss> sift_scaled_losses;
-            if (iter_vis_inliers >= config.sift_min_matches && !ceres_sift_obs.empty()) {
-                if (use_cauchy_this_iter) {
-                    sift_base_loss = std::make_unique<ceres::CauchyLoss>(config.sift_huber_px);
-                } else {
-                    sift_base_loss = std::make_unique<ceres::HuberLoss>(config.sift_huber_px);
-                }
-                const double inv_nv = 1.0 / static_cast<double>(iter_vis_inliers);
-                for (const auto& obs : ceres_sift_obs) {
-                    const double w_eff = iter_vis_w * inv_nv * obs.metric_weight;
-                    if (w_eff <= 0.0 || !std::isfinite(w_eff)) {
-                        continue;
-                    }
-                    sift_scaled_losses.emplace_back(
-                        sift_base_loss.get(), w_eff, ceres::DO_NOT_TAKE_OWNERSHIP);
-                    ceres::LossFunction* loss_ptr = &sift_scaled_losses.back();
-                    if (obs.is_forward) {
-                        auto* cost = new ceres::AutoDiffCostFunction<SiftForwardReprojFunctor, 2, 4, 3, 1>(
-                            new SiftForwardReprojFunctor{
-                                obs.pt_c, obs.u_obs, obs.v_obs, obs.fx, obs.fy, obs.cx, obs.cy});
-                        problem.AddResidualBlock(cost, loss_ptr, q_param, t_param, &log_s_param);
-                    } else {
-                        auto* cost = new ceres::AutoDiffCostFunction<SiftReverseReprojFunctor, 2, 4, 3>(
-                            new SiftReverseReprojFunctor{
-                                obs.pt_c, obs.u_obs, obs.v_obs, obs.fx, obs.fy, obs.cx, obs.cy});
-                        problem.AddResidualBlock(cost, loss_ptr, q_param, t_param);
-                    }
-                }
-            }
-
-            // VIO prior + per-outer-iteration eigen-projected degeneracy lock
-            Matrix6d P_reg = 0.5 * (P_total + P_total.transpose()) +
-                             config.damping_eps * Matrix6d::Identity();
-            Matrix6d Q_unscaled = d_fwd.head<6>().asDiagonal() * P_reg * d_fwd.head<6>().asDiagonal();
-            Q_unscaled = 0.5 * (Q_unscaled + Q_unscaled.transpose());
-            Eigen::LLT<Matrix6d> prior_llt(Q_unscaled);
-            if (prior_llt.info() == Eigen::Success) {
-                auto* functor = new Se3PriorDegeneracyFunctor();
-                for (int k = 0; k < 4; ++k) functor->q_prior_inv[k] = q_prior_inv_arr[k];
-                for (int k = 0; k < 3; ++k) functor->t_prior[k] = t_prior_arr[k];
-                functor->U_prior = prior_llt.matrixU();
-                auto* cost = new ceres::AutoDiffCostFunction<Se3PriorDegeneracyFunctor, 6, 4, 3>(functor);
-                problem.AddResidualBlock(cost, nullptr, q_param, t_param);
-            }
-
-            if (config.enable_relative_depth_scale && config.prior_scale_reg > 0.0) {
-                auto* scale_cost = new ceres::AutoDiffCostFunction<ScalePriorFunctor, 1, 1>(
-                    new ScalePriorFunctor{std::sqrt(config.prior_scale_reg) * L});
-                problem.AddResidualBlock(scale_cost, nullptr, &log_s_param);
-            }
-
-            ceres::Solver::Options options;
-            options.linear_solver_type = ceres::DENSE_NORMAL_CHOLESKY;
-            options.trust_region_strategy_type = ceres::LEVENBERG_MARQUARDT;
-            options.max_num_iterations = std::max(1, config.ceres_inner_iterations);
-            options.function_tolerance = 1e-7;
-            options.gradient_tolerance = 1e-9;
-            options.parameter_tolerance = 1e-7;
-            options.num_threads = 1;
-            options.minimizer_progress_to_stdout = false;
-            options.logging_type = ceres::SILENT;
-
-            ceres::Solver::Summary summary;
-            ceres::Solve(options, &problem, &summary);
-            if (summary.termination_type == ceres::FAILURE ||
-                !std::isfinite(q_param[0]) || !std::isfinite(q_param[1]) ||
-                !std::isfinite(q_param[2]) || !std::isfinite(q_param[3]) ||
-                !std::isfinite(t_param[0]) || !std::isfinite(t_param[1]) ||
-                !std::isfinite(t_param[2]) || !std::isfinite(log_s_param)) {
-                LOGW("Ceres ICP solve failed at iter %d: %s", iter, summary.message.c_str());
-                return result;
-            }
-
-            Eigen::Quaterniond q_new(q_param[0], q_param[1], q_param[2], q_param[3]);
-            if (q_new.norm() < 1e-6) {
-                return result;
-            }
-            q_new.normalize();
-            T_ij.setIdentity();
-            T_ij.block<3, 3>(0, 0) = q_new.toRotationMatrix();
-            T_ij.block<3, 1>(0, 3) = Eigen::Vector3d(t_param[0], t_param[1], t_param[2]);
-            if (config.enable_relative_depth_scale) {
-                log_scale = std::clamp(log_s_param, -max_log_scale, max_log_scale);
-                source_scale = std::exp(log_scale);
-            }
-
-            const Vector6d outer_delta_xi = LogSe3(T_ij * T_old.inverse());
-            const double outer_delta_s = std::abs(log_scale - log_scale_old);
-            if (outer_delta_xi.norm() + outer_delta_s < config.convergence_delta_norm) {
-                break;
-            }
-        } else {
-            const Vector6d xi_err_s = d_fwd.head<6>().asDiagonal() * LogSe3(T_ij * T_prior_inv);
-
-            Vector6d delta_xi;
-            double delta_log_scale = 0.0;
-            if (config.enable_relative_depth_scale) {
-                Matrix7d H_total_s7 = 0.5 * (H_s_comb + H_s_comb.transpose());
-                H_total_s7.topLeftCorner<6, 6>() += P_total;
-                H_total_s7(6, 6) += config.prior_scale_reg;
-                H_total_s7 += config.damping_eps * Matrix7d::Identity();
-
-                Vector7d b_total_s7 = b_s_comb;
-                b_total_s7.head<6>() -= P_total * xi_err_s;
-                b_total_s7(6) -= config.prior_scale_reg * (L * log_scale);
-
-                const Vector7d delta_xi_s7 = H_total_s7.ldlt().solve(b_total_s7);
-                if (!delta_xi_s7.allFinite()) {
-                    return result;
-                }
-                delta_xi = d_inv.head<6>().asDiagonal() * delta_xi_s7.head<6>();
-                delta_log_scale = delta_xi_s7(6) / L;
-            } else {
-                Matrix6d H_total_s = H_s + P_total + config.damping_eps * Matrix6d::Identity();
-                const Vector6d b_total_s = b_s_comb.head<6>() - P_total * xi_err_s;
-
-                const Vector6d delta_xi_s = H_total_s.ldlt().solve(b_total_s);
-                if (!delta_xi_s.allFinite()) {
-                    return result;
-                }
-                delta_xi = d_inv.head<6>().asDiagonal() * delta_xi_s;
-            }
-
-            // Cap per-iteration step size to stay inside local linearization basin
-            if (delta_xi.head<3>().norm() > config.max_step_translation_m ||
-                delta_xi.tail<3>().norm() > config.max_step_rotation_rad) {
-                return result;
-            }
-
-            T_ij = ExpSe3(delta_xi) * T_ij;
-            if (config.enable_relative_depth_scale) {
-                log_scale = std::clamp(log_scale + delta_log_scale, -max_log_scale, max_log_scale);
-                source_scale = std::exp(log_scale);
-            }
-            if (delta_xi.norm() + std::abs(delta_log_scale) < config.convergence_delta_norm) {
-                break;
-            }
-        }
-    }
-
-    double final_rmse = 0.0;
-    int depth_dofs = 0;
-    if (use_depth || valid_depth_clouds) {
-        accumulate_depth(T_ij, source_scale, 1, fine_gate, H, b, inliers, sum_sq, sum_sq_range);
-        if (inliers > 0) {
-            final_rmse = std::sqrt(sum_sq / static_cast<double>(inliers));
-            double L_d = 0.5;
-            Matrix6d H_sd, P_dd;
-            depth_dofs = compute_eigen_observability(H.topLeftCorner<6, 6>(), inliers, sum_sq_range, L_d, H_sd, P_dd);
-        }
-    }
-    result.depth_well_constrained_dofs = depth_dofs;
-
-    if (use_depth) {
-        if (inliers < config.min_final_inliers) {
+        if (step_status == IcpStepStatus::kFailed) {
             return result;
         }
-        if (!std::isfinite(final_rmse) || final_rmse > config.max_final_rmse_m) {
-            return result;
+        if (step_status == IcpStepStatus::kConverged) {
+            break;
         }
     }
 
-    Matrix6d H_final_comb = use_depth ? Matrix6d(H.topLeftCorner<6, 6>()) : Matrix6d::Zero();
-    int final_sift_inliers = 0;
-    double final_sift_rmse_px = 0.0;
-    double final_sift_range_sq = 0.0;
-    int sift_dofs = 0;
-    double sift_same_gate_ratio = 1.0;
-
-    if (!sift_matches.empty()) {
-        Matrix7d H_vis_f;
-        Vector7d b_vis_f;
-        double sum_sq_px_f = 0.0;
-        AccumulateSiftReprojectionSystem(
-            target_i, source_j, sift_matches, T_ij, source_scale, sift_fine_gate, config,
-            H_vis_f, b_vis_f, final_sift_inliers, sum_sq_px_f, &final_sift_range_sq);
-        if (final_sift_inliers > 0) {
-            final_sift_rmse_px = std::sqrt(sum_sq_px_f / static_cast<double>(final_sift_inliers));
-            if (final_sift_inliers >= config.sift_min_matches) {
-                double L_s = 0.5;
-                Matrix6d H_ss, P_ds;
-                sift_dofs = compute_eigen_observability(
-                    H_vis_f.topLeftCorner<6, 6>(), final_sift_inliers, final_sift_range_sq, L_s, H_ss, P_ds);
-            }
-        }
-        if (use_depth) {
-            if (final_sift_inliers >= config.sift_min_matches) {
-                const double vis_w = config.sift_reproj_weight *
-                    std::min(1.0, static_cast<double>(final_sift_inliers) / 30.0);
-                H_final_comb += (vis_w * static_cast<double>(inliers) / static_cast<double>(final_sift_inliers)) * H_vis_f.topLeftCorner<6, 6>();
-            }
-        } else {
-            H_final_comb = H_vis_f.topLeftCorner<6, 6>();
-        }
-
-        // Compute apples-to-apples SIFT same-gate RMSE ratio
-        if (final_sift_inliers > 0) {
-            if (compare_sift_at_fine_gate && initial_sift_rmse_fine > 1e-4) {
-                sift_same_gate_ratio = final_sift_rmse_px / initial_sift_rmse_fine;
-            } else if (initial_sift_inliers_coarse < config.sift_min_matches &&
-                       final_sift_inliers >= config.sift_min_matches) {
-                // Prior was so far off that matches fell outside the coarse gate,
-                // whereas optimization/RANSAC brought them inside the fine gate.
-                sift_same_gate_ratio = final_sift_rmse_px / std::max(1.0, sift_coarse_gate);
-            } else {
-                sift_same_gate_ratio = 1.0;
-            }
-            if (sift_coarse_gate > sift_fine_gate + 1e-4) {
-                Matrix7d H_sc_f;
-                Vector7d b_sc_f;
-                int inl_sc_f = 0;
-                double ssq_sc_f = 0.0;
-                AccumulateSiftReprojectionSystem(
-                    target_i, source_j, sift_matches, T_ij, source_scale, sift_coarse_gate, config,
-                    H_sc_f, b_sc_f, inl_sc_f, ssq_sc_f);
-                const double rmse_sc_f =
-                    (inl_sc_f > 0) ? std::sqrt(ssq_sc_f / static_cast<double>(inl_sc_f)) : 1e6;
-                if (compare_sift_at_fine_gate && initial_sift_rmse_coarse > 1e-4) {
-                    const double coarse_ratio = rmse_sc_f / initial_sift_rmse_coarse;
-                    sift_same_gate_ratio = std::max(sift_same_gate_ratio, coarse_ratio);
-                } else if (initial_sift_inliers_coarse >= config.sift_min_matches &&
-                           initial_sift_rmse_coarse > 1e-4) {
-                    sift_same_gate_ratio = rmse_sc_f / initial_sift_rmse_coarse;
-                }
-                if (!use_depth) {
-                    if (initial_sift_inliers_coarse >= config.sift_min_matches &&
-                        inl_sc_f < static_cast<int>(config.min_sift_inlier_retention * initial_sift_inliers_coarse)) {
-                        return result;
-                    }
-                    if (initial_sift_inliers_coarse >= config.sift_min_matches &&
-                        initial_sift_rmse_coarse > 1e-4 &&
-                        (!std::isfinite(rmse_sc_f) || rmse_sc_f > initial_sift_rmse_coarse * config.max_sift_coarse_rmse_ratio)) {
-                        return result;
-                    }
-                    if (compare_sift_at_fine_gate &&
-                        final_sift_inliers < static_cast<int>(config.min_sift_inlier_retention * initial_sift_inliers_fine)) {
-                        return result;
-                    }
-                }
-            }
-        }
-    }
-    result.sift_well_constrained_dofs = sift_dofs;
-    result.sift_same_gate_rmse_ratio = static_cast<float>(sift_same_gate_ratio);
-
-    int well_constrained_dofs = 0;
-    double same_gate_ratio = 1.0;
-
-    if (!use_depth) {
-        if (final_sift_inliers < config.sift_min_matches ||
-            !std::isfinite(final_sift_rmse_px) ||
-            final_sift_rmse_px > config.max_final_sift_rmse_px) {
-            return result;
-        }
-        well_constrained_dofs = sift_dofs;
-        same_gate_ratio = sift_same_gate_ratio;
-    } else {
-        double L_final = 0.5;
-        Matrix6d H_s_final;
-        Matrix6d P_degen_final;
-        well_constrained_dofs =
-            compute_eigen_observability(H_final_comb, inliers, sum_sq_range, L_final, H_s_final, P_degen_final);
-
-        // Apples-to-apples verification at the exact same gate as initial_rmse so ICP
-        // cannot fake lower RMSE by discarding correspondences via a narrower gate.
-        same_gate_ratio = (initial_rmse_fine > 1e-6) ? (final_rmse / initial_rmse_fine) : 1.0;
-        if (max_corr_dist > fine_gate + 1e-4f) {
-            Matrix7d H_same;
-            Vector7d b_same;
-            int inliers_same = 0;
-            double sum_sq_same = 0.0;
-            double sum_sq_range_same = 0.0;
-            accumulate_depth(T_ij, source_scale, 1, max_corr_dist, H_same, b_same, inliers_same, sum_sq_same, sum_sq_range_same);
-            const bool sift_strongly_improved =
-                final_sift_inliers >= config.sift_min_matches &&
-                sift_same_gate_ratio < 0.85;
-            const double eff_coarse_inlier_ret = sift_strongly_improved
-                ? (config.min_coarse_inlier_retention * 0.85)
-                : config.min_coarse_inlier_retention;
-            if (inliers_same < static_cast<int>(eff_coarse_inlier_ret * initial_inliers_coarse)) {
-                return result;
-            }
-            const double rmse_same = std::sqrt(sum_sq_same / static_cast<double>(std::max(1, inliers_same)));
-            const double eff_coarse_rmse_ratio = sift_strongly_improved
-                ? std::max(config.max_coarse_rmse_ratio, 1.25)
-                : config.max_coarse_rmse_ratio;
-            const double max_allowed_coarse_rmse = std::max(
-                initial_rmse_coarse * eff_coarse_rmse_ratio,
-                initial_rmse_coarse + 0.0002);
-            if (!std::isfinite(rmse_same) || rmse_same > max_allowed_coarse_rmse) {
-                return result;
-            }
-            if (compare_at_fine_gate) {
-                // Require genuine improvement at BOTH fine gate and coarse gate
-                const double coarse_ratio =
-                    (initial_rmse_coarse > 1e-6) ? (rmse_same / initial_rmse_coarse) : 1.0;
-                same_gate_ratio = std::max(same_gate_ratio, coarse_ratio);
-                const double eff_fine_inlier_ret = sift_strongly_improved
-                    ? (config.min_fine_inlier_retention * 0.85)
-                    : config.min_fine_inlier_retention;
-                if (inliers < static_cast<int>(eff_fine_inlier_ret * initial_inliers_fine)) {
-                    return result;
-                }
-            } else {
-                same_gate_ratio =
-                    (initial_rmse_coarse > 1e-6) ? (rmse_same / initial_rmse_coarse) : 1.0;
-            }
-        }
-    }
-
-    const Eigen::Matrix4f refined_f = OrthonormalizePose(T_ij.cast<float>());
-    const Eigen::Matrix4f delta_T = refined_f * clean_prior.inverse();
-    const float delta_t_m = delta_T.block<3, 1>(0, 3).norm();
-    const float trace_val = std::clamp((delta_T.block<3, 3>(0, 0).trace() - 1.0f) * 0.5f, -1.0f, 1.0f);
-    const float delta_rot_deg = std::acos(trace_val) * 180.0f / static_cast<float>(kPiD);
-
-    result.converged = true;
-    result.T_ij = refined_f;
-    result.inlier_count = inliers;
-    result.sift_inlier_count = final_sift_inliers;
-    result.well_constrained_dofs = well_constrained_dofs;
-    result.rmse_m = static_cast<float>(final_rmse);
-    result.sift_reproj_rmse_px = static_cast<float>(final_sift_rmse_px);
-    result.same_gate_rmse_ratio = static_cast<float>(same_gate_ratio);
-    result.delta_translation_m = delta_t_m;
-    result.delta_rotation_deg = delta_rot_deg;
-    result.estimated_source_scale = static_cast<float>(source_scale);
+    // Step 6: Verify refined pose at fine/coarse gates and populate result diagnostics.
+    VerifyAndFinalizeIcpResult(
+        target_i, source_j, clean_prior, state, depth_baseline, sift_baseline,
+        use_depth, valid_depth_clouds, max_corr_dist, fine_gate,
+        sift_coarse_gate, sift_fine_gate, config, result);
     return result;
 }
 
