@@ -34,24 +34,6 @@ if [ ! -f "${ASSETS_MODELS_DIR}/moge_2_vits_normal.tflite" ]; then
         -o "${ASSETS_MODELS_DIR}/moge_2_vits_normal.tflite"
 fi
 
-if [ ! -f "${ASSETS_MODELS_DIR}/distill_any_depth_small_fp16.tflite" ]; then
-    echo "==> Exporting Distill-Any-Depth Small (518px GPU-friendly FP32) TFLite model..."
-    uv run --with litert-torch --with litert-quantizer --with torch --with transformers --with ai-edge-litert \
-        python3 "${ROOT_DIR}/scripts/quantize_depth_models.py" \
-        --targets distill_518 \
-        --mode fp32 \
-        --output-dir "${ASSETS_MODELS_DIR}"
-fi
-
-if [ ! -f "${ASSETS_MODELS_DIR}/depth_pro_2_small_512.tflite" ]; then
-    echo "==> Exporting Apple Depth Pro 2 Small (512px, apple-amlr research license) TFLite model..."
-    uv run --with "depth_pro_2 @ git+https://github.com/apple-aiml-research/ml-depth-pro-2.git" \
-        --with litert-torch --with torch --with timm --with ai-edge-litert --with safetensors \
-        python3 "${ROOT_DIR}/scripts/export_depth_pro_2.py" \
-        --size 512 \
-        --output "${ASSETS_MODELS_DIR}/depth_pro_2_small_512.tflite"
-fi
-
 if [ ! -f "${ASSETS_MODELS_DIR}/da3_small_504.tflite" ]; then
     echo "==> Exporting Depth Anything 3 Small (504px, Apache 2.0) TFLite model..."
     uv run --with "depth-anything-3 @ git+https://github.com/ByteDance-Seed/Depth-Anything-3.git" \

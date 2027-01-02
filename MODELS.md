@@ -11,15 +11,13 @@ Inspected directly with `ai_edge_litert.interpreter.Interpreter`:
 | File | Size | `DepthModelType` | Input Tensor | Output Tensor(s) | Ops (unique) | Tensor Precision | Source / Generation |
 | :--- | :---: | :--- | :--- | :--- | :---: | :--- | :--- |
 | `depth_anything_v2_small_fp16.tflite` | 94.34 MiB | `DEPTH_ANYTHING_V2_SMALL` *(default)* | `image` `[1, 518, 518, 3]` `float32` (NHWC) | `depth_estimates` `[1, 518, 518, 1]` `float32` | 599 (19) | **FP32** (814 `float32` + 20 `int32`) | Downloaded by `scripts/setup_native_deps.sh` (Qualcomm AI Hub v0.65.0) or exported via `scripts/quantize_depth_models.py --targets da2_518` |
-| `distill_any_depth_small_fp16.tflite` | 94.78 MiB | `DISTILL_ANY_DEPTH_SMALL` | `serving_default_args_0` `[1, 518, 518, 3]` `float32` (NHWC) | `serving_default_output_0_output` `[1, 518, 518, 1]` `float32` | 752 (18) | **FP32** (992 `float32` + 24 `int32`) | Exported from `xingyang1/Distill-Any-Depth-Small-hf` via `scripts/quantize_depth_models.py --targets distill_518` |
 | `moge_2_vits_normal.tflite` | 129.98 MiB | `MOGE_2_VITS` | `serving_default_args_0:0` `[1, 3, 448, 448]` `float32` (NCHW) | `StatefulPartitionedCall:0` `[1, 448, 448, 3]` (points), `:1` `[1, 448, 448, 3]` (normals), `:2` `[1, 448, 448, 1]` (mask), `:3` `[1, 1, 1, 1]` (scale) | 836 (23) | **FP32** (1158 `float32` + 32 `int32`) | Downloaded by `scripts/setup_native_deps.sh` (`litert-community/MoGe-2-LiteRT`) |
-| `depth_pro_2_small_512.tflite` | 92.88 MiB | `DEPTH_PRO_2_SMALL` | `serving_default_x_nhwc` `[1, 512, 512, 3]` `float32` (NHWC) | `StatefulPartitionedCall` `[1, 512, 512, 1]` `float32` | 1043 (21) | **FP32** | Exported from `apple/DepthPro2-S` (`apple-amlr` non-commercial) via `scripts/export_depth_pro_2.py --size 512` |
 | `da3_small_504.tflite` | 131.21 MiB | `DEPTH_ANYTHING_3_SMALL` | `serving_default_args_0` `[1, 504, 504, 3]` `float32` (NHWC) | `serving_default_output_0_output` `[1, 504, 504, 1]` `float32` (direct depth) | 1412 (20) | **FP32** (1652 `float32` + 44 `int32`) | Exported from `depth-anything/DA3-SMALL` (Apache 2.0) via `scripts/export_da3.py --size 504` |
 
 > [!NOTE]
-> **Filename vs. actual precision:** Despite the `_fp16` suffix used in filenames, `depth_anything_v2_small_fp16.tflite` and `distill_any_depth_small_fp16.tflite` currently on disk store **FP32** weights (no `float16` tensors) for Mali / LiteRT GPU compatibility.
+> **Filename vs. actual precision:** Despite the `_fp16` suffix used in the filename, `depth_anything_v2_small_fp16.tflite` currently on disk stores **FP32** weights (no `float16` tensors) for Mali / LiteRT GPU compatibility.
 
-All 5 models have **0** GPU-hostile ops (`SELECT_V2`, `GATHER_ND`, `BROADCAST_TO`) in their current on-disk graphs.
+All 3 models have **0** GPU-hostile ops (`SELECT_V2`, `GATHER_ND`, `BROADCAST_TO`) in their current on-disk graphs.
 
 ---
 
@@ -47,8 +45,6 @@ All 5 models have **0** GPU-hostile ops (`SELECT_V2`, `GATHER_ND`, `BROADCAST_TO
 | :--- | :--- |
 | `depth_anything_v2_small_fp16.tflite` | `https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/depth_anything_v2/releases/v0.65.0/depth_anything_v2-tflite-float.zip` |
 | `moge_2_vits_normal.tflite` | `https://huggingface.co/litert-community/MoGe-2-LiteRT/resolve/main/moge.tflite` |
-| `distill_any_depth_small_fp16.tflite` | Calls `scripts/quantize_depth_models.py --targets distill_518 --mode fp32` |
-| `depth_pro_2_small_512.tflite` | Calls `scripts/export_depth_pro_2.py --size 512` (`apple-amlr` non-commercial) |
 | `da3_small_504.tflite` | Calls `scripts/export_da3.py --size 504` (Apache 2.0, direct depth, 0 GPU-hostile ops) |
 
 Run:
@@ -59,31 +55,13 @@ Run:
 
 ---
 
-### B. Exporting Distill-Any-Depth Small (`scripts/export_distill_any_depth.py`)
+### B. GPU-Friendly Export & Optional INT8 Quantization (`scripts/quantize_depth_models.py`)
 
-[`scripts/export_distill_any_depth.py`](file:///home/kiddos/projects/android/PocketScan/scripts/export_distill_any_depth.py) exports `xingyang1/Distill-Any-Depth-Small-hf` via `litert-torch`:
-
-1. Wraps `AutoModelForDepthEstimation` in `DistillAnyDepthNhwcWrapper`, which permutes `[1, H, W, 3]` NHWC → NCHW, applies baked-in ImageNet normalization, runs `predicted_depth`, and unsqueezes to `[1, H, W, 1]`.
-2. Converts with `litert_torch.convert(wrapper, (sample_input,))` and exports the `.tflite` FlatBuffer (`--size` must be a multiple of 14; default `518`).
-3. Runs a numerical check against the PyTorch reference with `ai_edge_litert.interpreter.Interpreter` (reports correlation, `max_abs_diff`, and 4-thread CPU latency).
-
-```bash
-uv run --with litert-torch --with torch --with transformers --with ai-edge-litert \
-    python3 scripts/export_distill_any_depth.py \
-    --size 518 \
-    --output app/src/main/assets/models/distill_any_depth_small_fp16.tflite
-```
-
----
-
-### C. GPU-Friendly Export & Optional INT8 Quantization (`scripts/quantize_depth_models.py`)
-
-[`scripts/quantize_depth_models.py`](file:///home/kiddos/projects/android/PocketScan/scripts/quantize_depth_models.py) exports and optionally quantizes two Hugging Face targets:
+[`scripts/quantize_depth_models.py`](file:///home/kiddos/projects/android/PocketScan/scripts/quantize_depth_models.py) exports and optionally quantizes Depth Anything V2 Small:
 
 | Target Key | Hugging Face Repo ID | Resolution | Output Filename |
 | :--- | :--- | :---: | :--- |
 | `da2_518` | `depth-anything/Depth-Anything-V2-Small-hf` | 518×518 | `depth_anything_v2_small_fp16.tflite` |
-| `distill_518` | `xingyang1/Distill-Any-Depth-Small-hf` | 518×518 | `distill_any_depth_small_fp16.tflite` |
 
 To keep exported graphs compatible with **LiteRT 2.x GPU / Mali OpenCL FP16**, the script applies three graph patches before calling `litert_torch.convert`:
 
@@ -109,7 +87,7 @@ uv run --with litert-torch --with litert-quantizer --with torch --with transform
 # Subset / dynamic INT8 quantization
 uv run --with litert-torch --with litert-quantizer --with torch --with transformers --with ai-edge-litert \
     python3 scripts/quantize_depth_models.py \
-    --targets da2_518 distill_518 \
+    --targets da2_518 \
     --mode dynamic_int8 \
     --output-dir build-host/quantized_models
 ```

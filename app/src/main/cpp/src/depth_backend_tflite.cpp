@@ -285,8 +285,7 @@ private:
         }
 
         if (options.skip_vit_gpu_nnapi &&
-            (model_token_.find("depth_anything") != std::string::npos ||
-             model_token_.find("distill_any_depth") != std::string::npos)) {
+            model_token_.find("depth_anything") != std::string::npos) {
             LOGI("DINOv2 ViT depth model detected: skipping GPU delegate (skip_vit_gpu_nnapi=1).");
             if (out_status) *out_status = "skipped(vit)";
             return false;
@@ -421,8 +420,7 @@ private:
         }
 
         if (options.skip_vit_gpu_nnapi &&
-            (model_token_.find("depth_anything") != std::string::npos ||
-             model_token_.find("distill_any_depth") != std::string::npos)) {
+            model_token_.find("depth_anything") != std::string::npos) {
             LOGI("DINOv2 ViT depth model detected: skipping NNAPI delegate (skip_vit_gpu_nnapi=1).");
             if (out_status) *out_status = "skipped(vit)";
             return false;

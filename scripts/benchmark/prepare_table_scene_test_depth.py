@@ -187,7 +187,6 @@ def main():
 
     model_specs = [
         ("da2_518", "depth_anything_v2_small_fp16.tflite", da2_indices),
-        ("distill_any_depth_518", "distill_any_depth_small_fp16.tflite", multi_model_indices),
         ("moge_2_vits", "moge_2_vits_normal.tflite", multi_model_indices),
     ]
 

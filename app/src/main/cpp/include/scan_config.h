@@ -29,11 +29,9 @@ enum class VoxelQualityPreset : int {
  */
 enum class DepthModelType : int {
     kDepthAnythingV2Small = 0,
-    kDistillAnyDepthSmall = 1,
-    kMoGe2VitS = 2,
-    kDepthPro2Small = 3,
-    kDepthAnything3Small = 4,
-    kArcoreHardwareDepth = 5,
+    kMoGe2VitS = 1,
+    kDepthAnything3Small = 2,
+    kArcoreHardwareDepth = 3,
 };
 
 struct ScanConfigSpec {
@@ -71,12 +69,8 @@ struct ScanConfigSpec {
         switch (model) {
             case DepthModelType::kDepthAnythingV2Small:
                 return "models/depth_anything_v2_small_fp16.tflite";
-            case DepthModelType::kDistillAnyDepthSmall:
-                return "models/distill_any_depth_small_fp16.tflite";
             case DepthModelType::kMoGe2VitS:
                 return "models/moge_2_vits_normal.tflite";
-            case DepthModelType::kDepthPro2Small:
-                return "models/depth_pro_2_small_512.tflite";
             case DepthModelType::kDepthAnything3Small:
                 return "models/da3_small_504.tflite";
             case DepthModelType::kArcoreHardwareDepth:

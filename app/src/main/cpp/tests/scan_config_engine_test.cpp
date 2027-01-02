@@ -338,14 +338,8 @@ TEST(ScanConfigEngineTest, ScanConfigPresetsAndModelSelectionContract) {
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small),
         "models/depth_anything_v2_small_fp16.tflite");
     EXPECT_STREQ(
-        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDistillAnyDepthSmall),
-        "models/distill_any_depth_small_fp16.tflite");
-    EXPECT_STREQ(
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kMoGe2VitS),
         "models/moge_2_vits_normal.tflite");
-    EXPECT_STREQ(
-        ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthPro2Small),
-        "models/depth_pro_2_small_512.tflite");
     EXPECT_STREQ(
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnything3Small),
         "models/da3_small_504.tflite");
@@ -365,9 +359,7 @@ TEST(ScanConfigEngineTest, ScanConfigPresetsAndModelSelectionContract) {
     };
     const DepthModelType models[] = {
         DepthModelType::kDepthAnythingV2Small,
-        DepthModelType::kDistillAnyDepthSmall,
         DepthModelType::kMoGe2VitS,
-        DepthModelType::kDepthPro2Small,
         DepthModelType::kDepthAnything3Small,
     };
 

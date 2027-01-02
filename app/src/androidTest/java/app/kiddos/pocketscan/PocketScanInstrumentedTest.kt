@@ -74,15 +74,6 @@ class PocketScanInstrumentedTest {
             depthModelFd.length > 10_000_000
         )
         depthModelFd.close()
-
-        // 2. Verify Distill-Any-Depth Small FP16 model
-        val dadModelFd = assetManager.openFd("models/distill_any_depth_small_fp16.tflite")
-        assertNotNull("Distill-Any-Depth model AssetFileDescriptor must not be null", dadModelFd)
-        assertTrue(
-            "Distill-Any-Depth model size must be > 10MB, was: ${dadModelFd.length}",
-            dadModelFd.length > 10_000_000
-        )
-        dadModelFd.close()
     }
 
     @Test

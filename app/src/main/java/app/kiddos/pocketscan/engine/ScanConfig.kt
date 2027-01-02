@@ -56,20 +56,10 @@ enum class DepthModelType(
         assetPath = "models/depth_anything_v2_small_fp16.tflite",
         inputResolution = 518
     ),
-    DISTILL_ANY_DEPTH_SMALL(
-        displayName = "Distill-Any-Depth Small (Sharp, 518px)",
-        assetPath = "models/distill_any_depth_small_fp16.tflite",
-        inputResolution = 518
-    ),
     MOGE_2_VITS(
         displayName = "MoGe-2 ViT-S (Metric Geometry, 448px)",
         assetPath = "models/moge_2_vits_normal.tflite",
         inputResolution = 448
-    ),
-    DEPTH_PRO_2_SMALL(
-        displayName = "Depth Pro 2 Small (512px, Research)",
-        assetPath = "models/depth_pro_2_small_512.tflite",
-        inputResolution = 512
     ),
     DEPTH_ANYTHING_3_SMALL(
         displayName = "Depth Anything 3 Small (504px, Direct Depth)",

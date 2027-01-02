@@ -406,18 +406,7 @@ TEST(ReconstructionQualityTest, DetectsBuiltinImageNetNormAndUsesNeutralMeanLett
     const auto models_dir = GetModelsDir();
     ASSERT_FALSE(models_dir.empty());
 
-    // 1. Both shipped TFLite models embed ImageNet SUB+MUL ops internally
-    {
-        DepthEstimator dad;
-        ASSERT_TRUE(dad.InitializeFromFile(
-            (models_dir / "distill_any_depth_small_fp16.tflite").string()));
-        EXPECT_TRUE(dad.HasBuiltinImageNetNormalization());
-
-        int out_w = 0, out_h = 0;
-        dad.ComputeAspectPreservingOutputSize(1080, 1920, out_w, out_h);
-        EXPECT_EQ(out_w, 292);
-        EXPECT_EQ(out_h, 518);
-    }
+    // 1. Shipped TFLite model embeds ImageNet SUB+MUL ops internally
     {
         DepthEstimator da2;
         ASSERT_TRUE(da2.InitializeFromFile(

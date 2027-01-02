@@ -22,7 +22,7 @@ ctest --test-dir build-host --output-on-failure
 ```
 
 ## 3. Run Benchmarks & Visualizations
-Run all 6 datasets (`phone`, `piano`, `table2`, `office`, `office2`, `office3`) with `da2_518`, `moge_2_vits`, `depth_pro_2_s`, and `da3_small`:
+Run all 6 datasets (`phone`, `piano`, `table2`, `office`, `office2`, `office3`) with `da2_518`, `moge_2_vits`, and `da3_small`:
 ```bash
 uv run python scripts/benchmark/run_all_datasets.py
 ```

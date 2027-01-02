@@ -177,7 +177,7 @@ class ScanConfigRepositoryTest {
         repo.update {
             it.copy(
                 qualityPreset = VoxelQualityPreset.FAST,
-                depthModel = DepthModelType.DEPTH_PRO_2_SMALL,
+                depthModel = DepthModelType.MOGE_2_VITS,
                 showDepthPip = false,
                 showMeshPreview = false,
                 baSettings = it.baSettings.copy(enabled = false, globalIterations = 29),
@@ -296,7 +296,7 @@ class ScanConfigRepositoryTest {
         // Changing Depth Model or HUD toggles does NOT mark the profile as modified.
         val withPrefs = repo.update {
             it.copy(
-                depthModel = DepthModelType.DEPTH_PRO_2_SMALL,
+                depthModel = DepthModelType.MOGE_2_VITS,
                 showDepthPip = false,
                 showMeshPreview = false
             )
@@ -312,7 +312,7 @@ class ScanConfigRepositoryTest {
         assertFalse(restored.isProfileModified)
         assertEquals(ScanProfile.SINGLE_ROOM, restored.activeProfile)
         assertEquals(4.5f, restored.maxDepthMeters, 1e-5f)
-        assertEquals(DepthModelType.DEPTH_PRO_2_SMALL, restored.depthModel)
+        assertEquals(DepthModelType.MOGE_2_VITS, restored.depthModel)
         assertFalse(restored.showDepthPip)
         assertFalse(restored.showMeshPreview)
     }

@@ -167,73 +167,10 @@ void RecordBenchmarkResult(const BenchmarkStats& s) {
     ofs << "\n## 2. Key Architecture Takeaways\n\n";
     ofs << "- **Native ARCore Hardware Depth:** Achieves sub-millisecond per-frame extraction and silhouette filtering with **0 neural compute overhead**, making it ideal for 30–60 FPS mobile scanning.\n";
     ofs << "- **Depth Anything V2 Small (518x518 FP16):** 25M-parameter Vision Transformer providing high-fidelity relative depth (default neural model).\n";
-    ofs << "- **Distill-Any-Depth Small (518x518):** Distilled Vision Transformer with sharp object boundaries at 518x518 resolution.\n";
 }
 
 // ----------------------------------------------------------------------------
-// Benchmark 1: Distill-Any-Depth Small (518x518) Latency and Throughput
-// ----------------------------------------------------------------------------
-TEST(DepthEstimatorBenchmarkTest, BenchmarkDistillAnyDepthSmallLatencyAndThroughput) {
-    const auto models_dir = GetModelsDir();
-    ASSERT_FALSE(models_dir.empty()) << "app/src/main/assets/models directory not found";
-
-    const std::string dad_path =
-        (models_dir / "distill_any_depth_small_fp16.tflite").string();
-    DepthEstimator estimator;
-    ASSERT_TRUE(estimator.InitializeFromFile(dad_path, "/tmp/pocketscan_shader_cache"));
-    ASSERT_TRUE(estimator.IsInitialized());
-    EXPECT_EQ(estimator.GetInputWidth(), 518);
-    EXPECT_EQ(estimator.GetInputHeight(), 518);
-
-    const int w = estimator.GetInputWidth();
-    const int h = estimator.GetInputHeight();
-    const size_t input_size = static_cast<size_t>(w * h * 3);
-    const size_t output_size = static_cast<size_t>(w * h);
-
-    std::vector<float> input_tensor(input_size);
-    for (size_t i = 0; i < input_size; ++i) {
-        input_tensor[i] = static_cast<float>((i * 7) % 256) / 255.0f;
-    }
-    std::vector<float> out_disparity(output_size, 0.0f);
-
-    // Warmup (2 iterations) to trigger GPU compilation/tensors allocation
-    for (int i = 0; i < 2; ++i) {
-        ASSERT_TRUE(estimator.PredictDisparity(input_tensor.data(), out_disparity.data()));
-    }
-
-    // Benchmark 10 iterations
-    constexpr int kIterations = 10;
-    std::vector<double> timings_ms;
-    timings_ms.reserve(kIterations);
-
-    for (int iter = 0; iter < kIterations; ++iter) {
-        const auto t0 = std::chrono::high_resolution_clock::now();
-        const bool ok = estimator.PredictDisparity(input_tensor.data(), out_disparity.data());
-        const auto t1 = std::chrono::high_resolution_clock::now();
-        ASSERT_TRUE(ok);
-
-        const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        timings_ms.push_back(ms);
-    }
-
-    // Verify output disparity sanity
-    for (size_t i = 0; i < std::min<size_t>(output_size, 100); ++i) {
-        EXPECT_TRUE(std::isfinite(out_disparity[i]));
-        EXPECT_GT(out_disparity[i], 0.0f);
-    }
-
-    const BenchmarkStats stats = ComputeBenchmarkStats(
-        "Distill-Any-Depth Small (518x518)",
-        timings_ms,
-        "Distilled ViT architecture (518px)");
-    RecordBenchmarkResult(stats);
-
-    EXPECT_GT(stats.mean_ms, 0.0);
-    EXPECT_GT(stats.fps, 0.0);
-}
-
-// ----------------------------------------------------------------------------
-// Benchmark 2: Depth Anything V2 Small (518x518 FP16) Latency and Throughput
+// Benchmark 1: Depth Anything V2 Small (518x518 FP16) Latency and Throughput
 // ----------------------------------------------------------------------------
 TEST(DepthEstimatorBenchmarkTest, BenchmarkDepthAnythingV2SmallLatencyAndThroughput) {
     const auto models_dir = GetModelsDir();

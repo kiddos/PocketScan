@@ -586,9 +586,7 @@ class ArScanFragment : Fragment() {
             scanConfig.qualityPreset.displayName,
             when (scanConfig.depthModel) {
                 DepthModelType.DEPTH_ANYTHING_V2_SMALL -> "Depth Anything V2 (518px)"
-                DepthModelType.DISTILL_ANY_DEPTH_SMALL -> "Distill-Any-Depth (518px)"
                 DepthModelType.MOGE_2_VITS -> "MoGe-2 ViT-S (448px)"
-                DepthModelType.DEPTH_PRO_2_SMALL -> "Depth Pro 2 (512px)"
                 DepthModelType.DEPTH_ANYTHING_3_SMALL -> "Depth Anything 3 (504px)"
                 DepthModelType.ARCORE_HARDWARE_DEPTH -> "ARCore Hardware Depth (30 FPS)"
             }

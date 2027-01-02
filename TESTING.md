@@ -14,7 +14,7 @@ This document describes how to run all native C++, Python benchmark, and Android
    (Installs `ai-edge-litert`, `numpy`, `Pillow`, `matplotlib`, etc. into `.venv/`.)
 3. **Local Assets (gitignored)**:
    - Depth models in `app/src/main/assets/models/`:
-     `depth_anything_v2_small_fp16.tflite`, `distill_any_depth_small_fp16.tflite`, `moge_2_vits_normal.tflite`, `depth_pro_2_small_512.tflite`, `da3_small_504.tflite`.
+     `depth_anything_v2_small_fp16.tflite`, `moge_2_vits_normal.tflite`, `da3_small_504.tflite`.
    - Datasets in `data/`: `phone`, `piano`, `table2`, `table_scene`, `office`, `office2`, `office3`.
 4. **Android SDK & NDK**: Required for Gradle JVM unit tests, APK builds, and on-device instrumented tests (`./gradlew`).
 
@@ -64,7 +64,7 @@ ctest --test-dir build-host -R TableSceneIntegrationTest --output-on-failure
 
 ## 3. End-to-End Multi-Dataset Benchmark & Evaluation
 
-Runs `pocketscan_pipeline_runner`, Python `ai_edge_litert` inference (`run_tflite_batch.py`), and quantitative SfM evaluation + multi-view renders (`eval_dataset_result.py`) across `phone`, `piano`, `table2`, `office`, `office2`, and `office3` for `da2_518`, `moge_2_vits`, `depth_pro_2_s`, and `da3_small`:
+Runs `pocketscan_pipeline_runner`, Python `ai_edge_litert` inference (`run_tflite_batch.py`), and quantitative SfM evaluation + multi-view renders (`eval_dataset_result.py`) across `phone`, `piano`, `table2`, `office`, `office2`, and `office3` for `da2_518`, `moge_2_vits`, and `da3_small`:
 
 ```bash
 uv run python scripts/benchmark/run_all_datasets.py

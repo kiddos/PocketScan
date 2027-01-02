@@ -57,32 +57,7 @@ TEST(DepthEstimatorTest, LoadsDepthModelsWithGpuDelegateOptions) {
         EXPECT_GT(out_384[0], 0.0f);
     }
 
-    // 2. Test Distill-Any-Depth Small FP16 (518x518 NHWC)
-    {
-        DepthEstimator estimator;
-        const std::string dad_path =
-            (models_dir / "distill_any_depth_small_fp16.tflite").string();
-        ASSERT_TRUE(estimator.InitializeFromFile(dad_path, "/tmp/pocketscan_shader_cache"));
-        EXPECT_TRUE(estimator.IsInitialized());
-        EXPECT_FALSE(estimator.IsInputNchw());
-        EXPECT_FALSE(estimator.IsMogeMultiOutput());
-        EXPECT_TRUE(estimator.HasBuiltinImageNetNormalization());
-        EXPECT_EQ(estimator.GetInputWidth(), 518);
-        EXPECT_EQ(estimator.GetInputHeight(), 518);
-        EXPECT_EQ(estimator.GetInputChannels(), 3);
-        EXPECT_EQ(estimator.GetOutputWidth(), 518);
-        EXPECT_EQ(estimator.GetOutputHeight(), 518);
-
-        std::vector<float> input_518(518u * 518u * 3u, 0.25f);
-        std::vector<float> out_518(518u * 518u, 0.0f);
-        ASSERT_TRUE(estimator.PredictDisparity(input_518.data(), out_518.data()));
-        for (float d : out_518) {
-            ASSERT_TRUE(std::isfinite(d));
-            EXPECT_GT(d, 0.0f);
-        }
-    }
-
-    // 4. Test MoGe-2 ViT-S LiteRT (448x448 NCHW, 4-output metric geometry graph)
+    // 2. Test MoGe-2 ViT-S LiteRT (448x448 NCHW, 4-output metric geometry graph)
     {
         DepthEstimator estimator;
         const std::string moge_path =
@@ -107,32 +82,7 @@ TEST(DepthEstimatorTest, LoadsDepthModelsWithGpuDelegateOptions) {
         }
     }
 
-    // 4. Test Depth Pro 2 Small (512x512 NHWC)
-    {
-        DepthEstimator estimator;
-        const std::string dp2_path =
-            (models_dir / "depth_pro_2_small_512.tflite").string();
-        ASSERT_TRUE(estimator.InitializeFromFile(dp2_path, "/tmp/pocketscan_shader_cache"));
-        EXPECT_TRUE(estimator.IsInitialized());
-        EXPECT_FALSE(estimator.IsInputNchw());
-        EXPECT_FALSE(estimator.IsMogeMultiOutput());
-        EXPECT_TRUE(estimator.HasBuiltinImageNetNormalization());
-        EXPECT_EQ(estimator.GetInputWidth(), 512);
-        EXPECT_EQ(estimator.GetInputHeight(), 512);
-        EXPECT_EQ(estimator.GetInputChannels(), 3);
-        EXPECT_EQ(estimator.GetOutputWidth(), 512);
-        EXPECT_EQ(estimator.GetOutputHeight(), 512);
-
-        std::vector<float> input_512(512u * 512u * 3u, 0.25f);
-        std::vector<float> out_512(512u * 512u, 0.0f);
-        ASSERT_TRUE(estimator.PredictDisparity(input_512.data(), out_512.data()));
-        for (float d : out_512) {
-            ASSERT_TRUE(std::isfinite(d));
-            EXPECT_GT(d, 0.0f);
-        }
-    }
-
-    // 5. Test Depth Anything 3 Small (504x504 NHWC, direct depth -> disparity)
+    // 3. Test Depth Anything 3 Small (504x504 NHWC, direct depth -> disparity)
     {
         DepthEstimator estimator;
         const std::string da3_path =
@@ -233,13 +183,6 @@ TEST(DepthEstimatorTest, LoadsTableSceneImagesAndOutputsDepthPredictionVisualiza
     ASSERT_TRUE(da2_estimator.InitializeFromFile(da2_path, "/tmp/pocketscan_shader_cache"));
     EXPECT_TRUE(da2_estimator.IsInitialized());
 
-    // Also initialize Distill-Any-Depth Small (518px) for comparison
-    DepthEstimator dad_estimator;
-    const std::string dad_path =
-        (models_dir / "distill_any_depth_small_fp16.tflite").string();
-    ASSERT_TRUE(dad_estimator.InitializeFromFile(dad_path, "/tmp/pocketscan_shader_cache"));
-    EXPECT_TRUE(dad_estimator.IsInitialized());
-
     for (size_t i = 0; i < manifest.size(); ++i) {
         const auto& entry = manifest[i];
         const std::filesystem::path img_path = scene_dir / entry.relative_rgb_path;
@@ -305,30 +248,16 @@ TEST(DepthEstimatorTest, LoadsTableSceneImagesAndOutputsDepthPredictionVisualiza
                 static_cast<size_t>(src_w * 3));
         }
 
-        // 4. Also predict with Distill-Any-Depth Small (518px) for comparison
-        std::vector<float> dad_disparity;
-        ASSERT_TRUE(dad_estimator.PreprocessAndPredictDisparity(
-            src_rgb.data(),
-            src_w,
-            src_h,
-            dad_disparity,
-            src_w,
-            src_h));
-        std::vector<uint8_t> dad_depth_rgb;
-        ColorizeDisparityTurbo(dad_disparity.data(), src_w, src_h, dad_depth_rgb);
-
         // Save output images
         const std::filesystem::path out_depth = output_dir / (stem + "_depth.png");
         const std::filesystem::path out_depth_gray = output_dir / (stem + "_depth_gray.png");
         const std::filesystem::path out_comparison = output_dir / (stem + "_comparison.png");
         const std::filesystem::path out_direct = output_dir / (stem + ".png");
-        const std::filesystem::path out_dad = output_dir / (stem + "_distill_depth.png");
 
         EXPECT_TRUE(SavePngRgb888(out_depth, src_w, src_h, depth_rgb));
         EXPECT_TRUE(SavePngGrayscale8(out_depth_gray, src_w, src_h, depth_gray));
         EXPECT_TRUE(SavePngRgb888(out_comparison, comp_w, src_h, side_by_side));
         EXPECT_TRUE(SavePngRgb888(out_direct, src_w, src_h, depth_rgb));
-        EXPECT_TRUE(SavePngRgb888(out_dad, src_w, src_h, dad_depth_rgb));
 
         EXPECT_TRUE(std::filesystem::exists(out_depth));
         EXPECT_GT(std::filesystem::file_size(out_depth), 0u);
@@ -338,15 +267,12 @@ TEST(DepthEstimatorTest, LoadsTableSceneImagesAndOutputsDepthPredictionVisualiza
         EXPECT_GT(std::filesystem::file_size(out_comparison), 0u);
         EXPECT_TRUE(std::filesystem::exists(out_direct));
         EXPECT_GT(std::filesystem::file_size(out_direct), 0u);
-        EXPECT_TRUE(std::filesystem::exists(out_dad));
-        EXPECT_GT(std::filesystem::file_size(out_dad), 0u);
 
         if (cwd_output_dir != output_dir) {
             SavePngRgb888(cwd_output_dir / (stem + "_depth.png"), src_w, src_h, depth_rgb);
             SavePngGrayscale8(cwd_output_dir / (stem + "_depth_gray.png"), src_w, src_h, depth_gray);
             SavePngRgb888(cwd_output_dir / (stem + "_comparison.png"), comp_w, src_h, side_by_side);
             SavePngRgb888(cwd_output_dir / (stem + ".png"), src_w, src_h, depth_rgb);
-            SavePngRgb888(cwd_output_dir / (stem + "_distill_depth.png"), src_w, src_h, dad_depth_rgb);
         }
     }
 }

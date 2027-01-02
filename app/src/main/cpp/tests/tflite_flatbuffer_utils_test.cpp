@@ -41,9 +41,7 @@ TEST(TfliteFlatBufferUtilsTest, ParsesRealModelsAndDetectsBuiltinNorm) {
 
     const std::vector<ModelExpectation> cases = {
         {"depth_anything_v2_small_fp16.tflite", {1, 518, 518, 3}, 1, false, false},
-        {"distill_any_depth_small_fp16.tflite", {1, 518, 518, 3}, 1, true, true},
         {"moge_2_vits_normal.tflite", {1, 3, 448, 448}, 2, false, false},
-        {"depth_pro_2_small_512.tflite", {1, 512, 512, 3}, 1, true, true},
         {"da3_small_504.tflite", {1, 504, 504, 3}, 1, true, true},
     };
 

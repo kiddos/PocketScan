@@ -891,7 +891,6 @@ TEST(TableSceneIntegrationTest, MultiModelLiteRtInferenceAndAlignmentConsistency
 
     const std::vector<const char*> model_keys = {
         "da2_518",
-        "distill_any_depth_518",
         "moge_2_vits",
     };
     const std::vector<size_t> frame_indices = {0, 40, 80};
