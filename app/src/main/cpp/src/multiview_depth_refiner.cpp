@@ -164,9 +164,17 @@ void RefineKeyframesMultiView(
 
     size_t total_valid = 0;
     size_t rej_fsv = 0;
+    size_t rej_fsv_multi = 0;
+    size_t rej_fsv_strong1 = 0;
     size_t rej_seethrough = 0;
     size_t rej_unsup = 0;
     size_t fused_px = 0;
+    size_t valid_near = 0;
+    size_t rej_near = 0;
+    size_t valid_far = 0;
+    size_t rej_far = 0;
+    double max_kf_rej_pct = 0.0;
+    size_t max_kf_rej_idx = 0;
     size_t kfs_done = 0;
 
     for (size_t k = 0; k < n; ++k) {
@@ -251,11 +259,17 @@ void RefineKeyframesMultiView(
 
         size_t kf_valid = 0;
         size_t kf_rej_fsv = 0;
+        size_t kf_rej_fsv_multi = 0;
+        size_t kf_rej_fsv_strong1 = 0;
         size_t kf_rej_st = 0;
         size_t kf_rej_unsup = 0;
         size_t kf_fused = 0;
+        size_t kf_valid_near = 0;
+        size_t kf_rej_near = 0;
+        size_t kf_valid_far = 0;
+        size_t kf_rej_far = 0;
 
-#pragma omp parallel for schedule(static) reduction(+:kf_valid, kf_rej_fsv, kf_rej_st, kf_rej_unsup, kf_fused)
+#pragma omp parallel for schedule(static) reduction(+:kf_valid, kf_rej_fsv, kf_rej_fsv_multi, kf_rej_fsv_strong1, kf_rej_st, kf_rej_unsup, kf_fused, kf_valid_near, kf_rej_near, kf_valid_far, kf_rej_far)
         for (int v = 0; v < h; ++v) {
             for (int u = 0; u < w; ++u) {
                 const int idx = v * w + u;
@@ -265,6 +279,9 @@ void RefineKeyframesMultiView(
                     continue;
                 }
                 ++kf_valid;
+                const bool is_far = (z_k >= 1.5f);
+                if (is_far) ++kf_valid_far;
+                else ++kf_valid_near;
 
                 const Eigen::Vector3f p_c(
                     (static_cast<float>(u) - cur.K.cx) * z_k * inv_fx,
@@ -389,16 +406,24 @@ void RefineKeyframesMultiView(
                     (strong_fsv >= 1 && consistent_views == 0)) {
                     d_out[idx] = 0.0f;
                     ++kf_rej_fsv;
+                    if (fsv_views >= cfg.min_fsv_reject_views) ++kf_rej_fsv_multi;
+                    else ++kf_rej_fsv_strong1;
+                    if (is_far) ++kf_rej_far;
+                    else ++kf_rej_near;
                     continue;
                 }
                 if (seethrough_conflicts >= 2 && consistent_views == 0) {
                     d_out[idx] = 0.0f;
                     ++kf_rej_st;
+                    if (is_far) ++kf_rej_far;
+                    else ++kf_rej_near;
                     continue;
                 }
                 if (observing_views >= cfg.min_unsupported_obs_views && consistent_views == 0) {
                     d_out[idx] = 0.0f;
                     ++kf_rej_unsup;
+                    if (is_far) ++kf_rej_far;
+                    else ++kf_rej_near;
                     continue;
                 }
 
@@ -417,9 +442,24 @@ void RefineKeyframesMultiView(
 
         total_valid += kf_valid;
         rej_fsv += kf_rej_fsv;
+        rej_fsv_multi += kf_rej_fsv_multi;
+        rej_fsv_strong1 += kf_rej_fsv_strong1;
         rej_seethrough += kf_rej_st;
         rej_unsup += kf_rej_unsup;
         fused_px += kf_fused;
+        valid_near += kf_valid_near;
+        rej_near += kf_rej_near;
+        valid_far += kf_valid_far;
+        rej_far += kf_rej_far;
+        if (kf_valid > 0) {
+            const double kf_rej_pct =
+                100.0 * static_cast<double>(kf_rej_fsv + kf_rej_st + kf_rej_unsup) /
+                static_cast<double>(kf_valid);
+            if (kf_rej_pct > max_kf_rej_pct) {
+                max_kf_rej_pct = kf_rej_pct;
+                max_kf_rej_idx = k;
+            }
+        }
         ++kfs_done;
     }
 
@@ -434,11 +474,21 @@ void RefineKeyframesMultiView(
 
     if (total_valid > 0) {
         const double inv = 100.0 / static_cast<double>(total_valid);
-        LOGI("RefineKeyframesMultiView: kfs=%zu, rej_fsv=%.1f%%, rej_st=%.1f%%, rej_unsup=%.1f%%, fused=%.1f%%, %.1fms",
+        const double near_pct = valid_near > 0
+            ? (100.0 * static_cast<double>(rej_near) / static_cast<double>(valid_near))
+            : 0.0;
+        const double far_pct = valid_far > 0
+            ? (100.0 * static_cast<double>(rej_far) / static_cast<double>(valid_far))
+            : 0.0;
+        LOGI("RefineKeyframesMultiView: kfs=%zu, rej_fsv=%.1f%%(multi=%.1f%%,strong1=%.1f%%), rej_st=%.1f%%, rej_unsup=%.1f%%, "
+             "rej_near=%.1f%%, rej_far=%.1f%%, max_kf=#%zu(%.1f%%), fused=%.1f%%, %.1fms",
              kfs_done,
              static_cast<double>(rej_fsv) * inv,
+             static_cast<double>(rej_fsv_multi) * inv,
+             static_cast<double>(rej_fsv_strong1) * inv,
              static_cast<double>(rej_seethrough) * inv,
              static_cast<double>(rej_unsup) * inv,
+             near_pct, far_pct, max_kf_rej_idx, max_kf_rej_pct,
              static_cast<double>(fused_px) * inv,
              stats.elapsed_ms);
     }

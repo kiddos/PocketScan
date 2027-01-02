@@ -163,6 +163,24 @@ public:
         return blocks_.size() * BytesPerBlockEstimate();
     }
 
+    struct IntegrationDiag {
+        size_t valid_depth_px = 0;
+        size_t low_weight_px = 0;          // w_obs < 0.15
+        size_t far_depth_px = 0;           // d >= 2.0m
+        size_t carved_touched_voxels = 0;  // sdf > trunc_eff on weight_q > 0
+        size_t carved_erased_voxels = 0;   // old_tsdf < 0 -> new_tsdf >= 0
+    };
+
+    struct ExtractionDiag {
+        float min_voxel_weight = 0.0f;
+        size_t voxels_above_min_weight = 0;
+        size_t voxels_below_min_weight = 0;  // 0 < weight < min_voxel_weight
+        size_t surface_cells_skipped_low_weight = 0;
+    };
+
+    const IntegrationDiag& LastIntegrationDiag() const noexcept { return last_integration_diag_; }
+    const ExtractionDiag& LastExtractionDiag() const noexcept { return last_extraction_diag_; }
+
     bool QueryVoxelAtWorldPoint(
         const Eigen::Vector3d& p_w,
         float& out_tsdf,
@@ -278,6 +296,8 @@ private:
     size_t next_block_slot_ = 0;
     std::deque<std::vector<Voxel>> block_slabs_;
     std::unordered_map<BlockCoord, uint32_t, BlockCoordHash> blocks_;
+    IntegrationDiag last_integration_diag_{};
+    ExtractionDiag last_extraction_diag_{};
 };
 
 } // namespace integration

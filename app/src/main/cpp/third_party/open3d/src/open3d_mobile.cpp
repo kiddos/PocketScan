@@ -738,6 +738,9 @@ void ScalableTSDFVolume::Integrate(
     // grazing incidence theta > 60 deg, steep depth edges, and outer image borders
     // attenuated smoothly to suppress monocular border bowing and frustum seams).
     std::vector<float> weight_map(static_cast<size_t>(width) * static_cast<size_t>(height), 0.25f);
+    size_t diag_valid_px = 0;
+    size_t diag_low_w_px = 0;
+    size_t diag_far_px = 0;
     const double inv_fx = (intrinsic.fx_ > 1e-6) ? (1.0 / intrinsic.fx_) : 0.0;
     const double inv_fy = (intrinsic.fy_ > 1e-6) ? (1.0 / intrinsic.fy_) : 0.0;
     const float half_w = 0.5f * static_cast<float>(width);
@@ -821,7 +824,11 @@ void ScalableTSDFVolume::Integrate(
             // observations relative to close-range ones (full weight at <= 0.85 m).
             const float z_ratio = 0.85f / d;
             w_obs *= std::clamp(z_ratio * z_ratio, 0.12f, 1.0f);
-            weight_map[idx] = std::max(0.02f, w_obs * fw);
+            const float final_w = std::max(0.02f, w_obs * fw);
+            weight_map[idx] = final_w;
+            ++diag_valid_px;
+            if (final_w < 0.15f) ++diag_low_w_px;
+            if (d >= 2.0f) ++diag_far_px;
         }
     }
 
@@ -863,7 +870,10 @@ void ScalableTSDFVolume::Integrate(
         active_blocks.emplace_back(bc, GetBlockPtr(kv.second));
     }
 
-#pragma omp parallel for schedule(dynamic)
+    size_t diag_carved_touched = 0;
+    size_t diag_carved_erased = 0;
+
+#pragma omp parallel for schedule(dynamic) reduction(+:diag_carved_touched, diag_carved_erased)
     for (int b_idx = 0; b_idx < static_cast<int>(active_blocks.size()); ++b_idx) {
         const BlockCoord bc = active_blocks[static_cast<size_t>(b_idx)].first;
         Voxel* voxels = active_blocks[static_cast<size_t>(b_idx)].second;
@@ -936,7 +946,14 @@ void ScalableTSDFVolume::Integrate(
                     const float old_w = vox.Weight();
                     const float old_tsdf = vox.Tsdf();
                     const float w_new = std::min(old_w + w_eff, 100.0f);
-                    vox.SetTsdf((old_tsdf * old_w + tsdf_val * w_eff) / (old_w + w_eff));
+                    const float new_tsdf = (old_tsdf * old_w + tsdf_val * w_eff) / (old_w + w_eff);
+                    if (sdf > trunc_eff) {
+                        ++diag_carved_touched;
+                        if (old_tsdf < 0.0f && new_tsdf >= 0.0f) {
+                            ++diag_carved_erased;
+                        }
+                    }
+                    vox.SetTsdf(new_tsdf);
                     const double color_trunc = std::min(trunc_eff, 2.0 * sdf_trunc_);
                     if (color_data && color_type_ == TSDFVolumeColorType::RGB8 &&
                         std::abs(sdf) <= color_trunc) {
@@ -977,6 +994,12 @@ void ScalableTSDFVolume::Integrate(
             }
         }
     }
+
+    last_integration_diag_.valid_depth_px = diag_valid_px;
+    last_integration_diag_.low_weight_px = diag_low_w_px;
+    last_integration_diag_.far_depth_px = diag_far_px;
+    last_integration_diag_.carved_touched_voxels = diag_carved_touched;
+    last_integration_diag_.carved_erased_voxels = diag_carved_erased;
 }
 
 bool ScalableTSDFVolume::QueryVoxelAtWorldPoint(
@@ -1333,6 +1356,8 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
     };
 
     const float kMinExtractVoxelWeight = min_voxel_weight;
+    ExtractionDiag extract_diag{};
+    extract_diag.min_voxel_weight = kMinExtractVoxelWeight;
     auto get_voxel = [&](int gx, int gy, int gz) -> const Voxel* {
         const int bx = floor_div(gx, res);
         const int by = floor_div(gy, res);
@@ -1391,7 +1416,12 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                 for (int vy = 0; vy < res; ++vy) {
                     for (int vx = 0; vx < res; ++vx) {
                         const Voxel& v0 = voxels[static_cast<size_t>((vz * res + vy) * res + vx)];
-                        if (v0.Weight() < kMinExtractVoxelWeight) continue;
+                        if (v0.weight_q == 0) continue;
+                        if (v0.Weight() < kMinExtractVoxelWeight) {
+                            ++extract_diag.voxels_below_min_weight;
+                            continue;
+                        }
+                        ++extract_diag.voxels_above_min_weight;
 
                         const int gx = base_gx + vx;
                         const int gy = base_gy + vy;
@@ -1418,7 +1448,12 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                                 break;
                             }
                         }
-                        if (!all_valid) continue;
+                        if (!all_valid) {
+                            if (std::abs(v0.Tsdf()) < 0.6f) {
+                                ++extract_diag.surface_cells_skipped_low_weight;
+                            }
+                            continue;
+                        }
 
                         int cube_index = 0;
                         for (int c = 0; c < 8; ++c) {
@@ -1498,6 +1533,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
             }
         }
 
+        last_extraction_diag_ = extract_diag;
         mesh->ComputeVertexNormals();
         return mesh;
     }
@@ -1536,7 +1572,12 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
             for (int vy = 0; vy < res; vy += stride) {
                 for (int vx = 0; vx < res; vx += stride) {
                     const Voxel& v0 = voxels[static_cast<size_t>((vz * res + vy) * res + vx)];
-                    if (v0.Weight() < kMinExtractVoxelWeight) continue;
+                    if (v0.weight_q == 0) continue;
+                    if (v0.Weight() < kMinExtractVoxelWeight) {
+                        ++extract_diag.voxels_below_min_weight;
+                        continue;
+                    }
+                    ++extract_diag.voxels_above_min_weight;
 
                     const int gx = base_gx + vx;
                     const int gy = base_gy + vy;
@@ -1562,7 +1603,12 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
                         } else {
                             v1_ptr = get_voxel(ngx, ngy, ngz);
                         }
-                        if (v1_ptr == nullptr) continue;
+                        if (v1_ptr == nullptr) {
+                            if (std::abs(v0.Tsdf()) < 0.6f) {
+                                ++extract_diag.surface_cells_skipped_low_weight;
+                            }
+                            continue;
+                        }
                         const Voxel& v1 = *v1_ptr;
 
                         if ((v0.tsdf_q < 0 && v1.tsdf_q >= 0) ||
@@ -1653,6 +1699,7 @@ std::shared_ptr<geometry::TriangleMesh> ScalableTSDFVolume::ExtractTriangleMesh(
         }
     }
 
+    last_extraction_diag_ = extract_diag;
     mesh->ComputeVertexNormals();
     return mesh;
 }

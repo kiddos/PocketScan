@@ -661,12 +661,22 @@ void TsdfVolumeManager::IntegrateKeyframe(
     const float cons_rej_pct = total_px > 0
         ? (100.0f * static_cast<float>(consistency_rejected) / static_cast<float>(total_px))
         : 0.0f;
-    LOGI("Integrate #%d: w=%.2f, %dx%d, roi_acc=%zu, cons_rej=%zu(%.1f%%), refs=%zu(seq=%zu,bank=%zu/%zu), blocks=%zu(%.1fMB), %.1fms",
+    const auto& int_diag = volume_->LastIntegrationDiag();
+    const float low_w_pct = int_diag.valid_depth_px > 0
+        ? (100.0f * static_cast<float>(int_diag.low_weight_px) / static_cast<float>(int_diag.valid_depth_px))
+        : 0.0f;
+    const float far_pct = int_diag.valid_depth_px > 0
+        ? (100.0f * static_cast<float>(int_diag.far_depth_px) / static_cast<float>(int_diag.valid_depth_px))
+        : 0.0f;
+    LOGI("Integrate #%d: w=%.2f, %dx%d, roi_acc=%zu, cons_rej=%zu(%.1f%%), refs=%zu(seq=%zu,bank=%zu/%zu), "
+         "blocks=%zu(%.1fMB), carved=%zu(erased=%zu), low_w_px=%.1f%%, far_2m_px=%.1f%%, %.1fms",
          integrated_keyframe_count_ - 1, frame_weight, width, height,
          roi_accepted, consistency_rejected, cons_rej_pct,
          ref_ptrs.size(), seq_ref_count, bank_ref_used, spatial_ref_bank_.size(),
          volume_->AllocatedBlockCount(),
          static_cast<double>(volume_->AllocatedBytesEstimate()) / (1024.0 * 1024.0),
+         int_diag.carved_touched_voxels, int_diag.carved_erased_voxels,
+         low_w_pct, far_pct,
          last_integration_latency_ms_);
 }
 
@@ -712,6 +722,24 @@ float ComputeAdaptiveMinExtractWeight(int integrated_keyframe_count) {
     if (integrated_keyframe_count < 20) return 0.25f;
     if (integrated_keyframe_count < 60) return 0.35f;
     return 0.45f;
+}
+
+double ComputeMeshSurfaceAreaM2(const open3d::geometry::TriangleMesh& mesh) {
+    double area = 0.0;
+    const size_t nv = mesh.vertices_.size();
+    for (const auto& t : mesh.triangles_) {
+        if (t.x() < 0 || t.y() < 0 || t.z() < 0 ||
+            static_cast<size_t>(t.x()) >= nv ||
+            static_cast<size_t>(t.y()) >= nv ||
+            static_cast<size_t>(t.z()) >= nv) {
+            continue;
+        }
+        const auto& v0 = mesh.vertices_[static_cast<size_t>(t.x())];
+        const auto& v1 = mesh.vertices_[static_cast<size_t>(t.y())];
+        const auto& v2 = mesh.vertices_[static_cast<size_t>(t.z())];
+        area += 0.5 * (v1 - v0).cross(v2 - v0).norm();
+    }
+    return area;
 }
 }  // namespace
 
@@ -786,8 +814,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
     const auto t_pp_start = std::chrono::steady_clock::now();
     const size_t raw_verts = mesh->vertices_.size();
     const size_t raw_tris = mesh->triangles_.size();
-    LOGI("PostProcessMesh start: raw=(%zu verts, %zu tris), export_mode=%d, smooth_mode=%d, max_tris=%zu, kfs=%zu, cached_env=%d, roi=%d, rss=%.1fMB",
-         raw_verts, raw_tris,
+    const double raw_area_m2 = ComputeMeshSurfaceAreaM2(*mesh);
+    LOGI("PostProcessMesh start: raw=(%zu verts, %zu tris, area=%.2fm2), export_mode=%d, smooth_mode=%d, max_tris=%zu, kfs=%zu, cached_env=%d, roi=%d, rss=%.1fMB",
+         raw_verts, raw_tris, raw_area_m2,
          static_cast<int>(config.export_options.mode),
          static_cast<int>(config.smoothing_mode),
          config.max_mesh_triangles,
@@ -817,12 +846,29 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
 
     size_t removed_island_tris = 0;
     size_t min_cluster_triangles = 0;
+    size_t removed_med_clusters = 0;
+    size_t removed_med_tris = 0;
+    double removed_med_area_m2 = 0.0;
+    double removed_total_area_m2 = 0.0;
     if (!cluster_n_triangles.empty()) {
         const size_t max_tri = *std::max_element(cluster_n_triangles.begin(), cluster_n_triangles.end());
         // Remove tiny floating debris while preserving real multi-thousand-triangle sub-structures
         // (e.g. piano bench) on large 150k+ triangle meshes.
         min_cluster_triangles =
             std::min<size_t>(2500, std::max<size_t>(50, max_tri / 10));
+
+        for (size_t cid = 0; cid < cluster_n_triangles.size(); ++cid) {
+            const size_t c_tris = cluster_n_triangles[cid];
+            if (c_tris < min_cluster_triangles) {
+                const double c_area = (cid < cluster_area.size()) ? cluster_area[cid] : 0.0;
+                removed_total_area_m2 += c_area;
+                if (c_tris >= 500) {
+                    ++removed_med_clusters;
+                    removed_med_tris += c_tris;
+                    removed_med_area_m2 += c_area;
+                }
+            }
+        }
 
         std::vector<size_t> triangles_to_remove;
         for (size_t i = 0; i < cluster_indices.size(); ++i) {
@@ -839,9 +885,14 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
     }
     const double island_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_island_start).count();
-    LOGI("PostProcessMesh stage2 islands: (%zu verts, %zu tris), clusters=%zu, min_cluster_tris=%zu, removed_tris=%zu in %.1fms",
-         mesh->vertices_.size(), mesh->triangles_.size(),
-         cluster_n_triangles.size(), min_cluster_triangles, removed_island_tris, island_ms);
+    const double s2_area_m2 = ComputeMeshSurfaceAreaM2(*mesh);
+    LOGI("PostProcessMesh stage2 islands: (%zu verts, %zu tris, area=%.2fm2), clusters=%zu, min_cluster_tris=%zu, "
+         "removed_tris=%zu(area=%.2fm2, med_500_to_min=%zu clusters/%zu tris/%.2fm2) in %.1fms",
+         mesh->vertices_.size(), mesh->triangles_.size(), s2_area_m2,
+         cluster_n_triangles.size(), min_cluster_triangles,
+         removed_island_tris, removed_total_area_m2,
+         removed_med_clusters, removed_med_tris, removed_med_area_m2,
+         island_ms);
     if (mesh->vertices_.empty() || mesh->triangles_.empty()) {
         LOGW("PostProcessMesh: empty after island removal");
         return mesh;
@@ -880,11 +931,14 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
     mesh = MeshReconstructorRegistry::Default().Reconstruct(std::move(mesh), ctx);
     const MeshWatertightStats final_topo =
         mesh ? InspectMeshTopology(*mesh) : MeshWatertightStats{};
-    LOGI("PostProcessMesh done (%s) in %.1fms: (%zu verts, %zu tris), watertight=%d, boundary=%zu, non_manifold=%zu, rss=%.1fMB",
+    const double final_area_m2 = mesh ? ComputeMeshSurfaceAreaM2(*mesh) : 0.0;
+    LOGI("PostProcessMesh done (%s) in %.1fms: (%zu verts, %zu tris, area=%.2fm2 [%.1f%% of raw]), watertight=%d, boundary=%zu, non_manifold=%zu, rss=%.1fMB",
          mode_name,
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pp_start).count(),
          mesh ? mesh->vertices_.size() : 0u,
          mesh ? mesh->triangles_.size() : 0u,
+         final_area_m2,
+         raw_area_m2 > 1e-6 ? (100.0 * final_area_m2 / raw_area_m2) : 0.0,
          final_topo.is_watertight ? 1 : 0,
          final_topo.boundary_edge_count,
          final_topo.non_manifold_edge_count,
@@ -1054,6 +1108,7 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
     TsdfPostProcessConfig cfg;
     bool roi_enabled_snap = false;
     Eigen::AlignedBox3f roi_box_snap;
+    open3d::pipelines::integration::ScalableTSDFVolume::ExtractionDiag extract_diag{};
     const auto t_extract_start = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(volume_mutex_);
@@ -1064,8 +1119,10 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
         cfg = post_process_config_;
         roi_enabled_snap = roi_clipping_enabled_;
         roi_box_snap = roi_box_world_;
-        LOGI("ExtractTriangleMesh start: extractor=%d, blocks=%zu, alloc_mb=%.1f, integrated_kfs=%d, roi=%d, kfs_for_export=%zu, rss=%.1fMB",
+        const float min_extract_w = ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_);
+        LOGI("ExtractTriangleMesh start: extractor=%d, min_w=%.2f, blocks=%zu, alloc_mb=%.1f, integrated_kfs=%d, roi=%d, kfs_for_export=%zu, rss=%.1fMB",
              static_cast<int>(extraction_method_),
+             min_extract_w,
              volume_->AllocatedBlockCount(),
              static_cast<double>(volume_->AllocatedBytesEstimate()) / (1024.0 * 1024.0),
              integrated_keyframe_count_,
@@ -1074,7 +1131,8 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
              pocketscan::log::GetProcessRssMb());
         raw_mesh = volume_->ExtractTriangleMesh(
             extraction_method_,
-            ComputeAdaptiveMinExtractWeight(integrated_keyframe_count_));
+            min_extract_w);
+        extract_diag = volume_->LastExtractionDiag();
     }
     const double extract_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_extract_start).count();
@@ -1082,8 +1140,18 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
         LOGW("ExtractTriangleMesh: empty TSDF volume (%.1fms)", extract_ms);
         return {false, 0, 0, "Empty TSDF volume", false, 0};
     }
-    LOGI("ExtractTriangleMesh: raw_verts=%zu, raw_tris=%zu, %.1fms",
-         raw_mesh->vertices_.size(), raw_mesh->triangles_.size(), extract_ms);
+    const size_t total_obs_vox =
+        extract_diag.voxels_above_min_weight + extract_diag.voxels_below_min_weight;
+    const double below_min_pct = total_obs_vox > 0
+        ? (100.0 * static_cast<double>(extract_diag.voxels_below_min_weight) / static_cast<double>(total_obs_vox))
+        : 0.0;
+    LOGI("ExtractTriangleMesh: raw_verts=%zu, raw_tris=%zu, min_w=%.2f, vox_ok=%zu, vox_below_min_w=%zu(%.1f%%), skipped_surface_cells=%zu, %.1fms",
+         raw_mesh->vertices_.size(), raw_mesh->triangles_.size(),
+         extract_diag.min_voxel_weight,
+         extract_diag.voxels_above_min_weight,
+         extract_diag.voxels_below_min_weight, below_min_pct,
+         extract_diag.surface_cells_skipped_low_weight,
+         extract_ms);
     bool raw_saved = false;
     if (!raw_mesh_cache_path.empty()) {
         const std::filesystem::path p(raw_mesh_cache_path);
