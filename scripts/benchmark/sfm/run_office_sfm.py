@@ -79,7 +79,7 @@ def run_office_video_sfm(
     high_sensitivity_sift: bool = False,
     use_sequential_plus_loop_matching: bool = False,
 ) -> int:
-    root = Path("data") / dataset_name
+    root = Path("data/video") / dataset_name
     video_path = root / video_filename
     rgb_dir = root / "rgb"
     sfm_dir = Path("build-host") / f"{dataset_name}_sfm"

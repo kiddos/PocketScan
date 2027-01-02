@@ -201,7 +201,7 @@ def main() -> None:
     _patch_dino_for_static_export(hf_model.model, size=args.size)
     wrapper = Da3NhwcWrapper(hf_model.model).eval()
 
-    phone_imgs = sorted(Path("data/phone/rgb").glob("*.png"))
+    phone_imgs = sorted(Path("data/video/phone/rgb").glob("*.png"))
     if phone_imgs:
         img = Image.open(phone_imgs[0]).convert("RGB").resize((args.size, args.size), Image.Resampling.BILINEAR)
         sample_np = (np.asarray(img, dtype=np.float32) / 255.0)[None]

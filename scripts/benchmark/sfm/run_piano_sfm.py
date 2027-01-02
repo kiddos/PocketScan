@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pycolmap
 
-ROOT = Path("data/piano")
+ROOT = Path("data/video/piano")
 VIDEO_PATH = ROOT / "piano.mp4"
 RGB_DIR = ROOT / "rgb"
 SFM_DIR = Path("build-host/piano_sfm")
@@ -346,7 +346,7 @@ def main() -> int:
     print(f"Loop endpoints ({sorted_names[0]} -> {sorted_names[-1]}): dist={loop_dist*100:.1f} cm, angle={loop_deg:.1f} deg")
 
     # 5. Export calibration, poses, sparse points, global SfM cloud, and ROI box
-    print("[5/5] Exporting data/piano/ files...")
+    print("[5/5] Exporting data/video/piano/ files...")
     with open(ROOT / "calibration.txt", "w") as f:
         f.write(f"{fx_full:.6f} {fy_full:.6f} {cx_full:.6f} {cy_full:.6f}\n")
 

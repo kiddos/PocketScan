@@ -35,12 +35,12 @@ MODEL_PATH = REPO_ROOT / "app/src/main/assets/models/depth_anything_v2_small_fp1
 MODEL_KEY = "da2_518"
 
 DATASETS = [
-    {"name": "phone",       "data_dir": "data/phone",       "voxel": "0.004", "trunc": "0.016"},
-    {"name": "piano",       "data_dir": "data/piano",       "voxel": "0.006", "trunc": "0.030"},
-    {"name": "table2",      "data_dir": "data/table2",      "voxel": "0.004", "trunc": "0.016"},
-    {"name": "office",      "data_dir": "data/office",      "voxel": "0.006", "trunc": "0.030"},
-    {"name": "office2",     "data_dir": "data/office2",     "voxel": "0.006", "trunc": "0.030"},
-    {"name": "office3",     "data_dir": "data/office3",     "voxel": "0.006", "trunc": "0.030"},
+    {"name": "phone",       "data_dir": "data/video/phone",       "voxel": "0.004", "trunc": "0.016"},
+    {"name": "piano",       "data_dir": "data/video/piano",       "voxel": "0.006", "trunc": "0.030"},
+    {"name": "table2",      "data_dir": "data/video/table2",      "voxel": "0.004", "trunc": "0.016"},
+    {"name": "office",      "data_dir": "data/video/office",      "voxel": "0.006", "trunc": "0.030"},
+    {"name": "office2",     "data_dir": "data/video/office2",     "voxel": "0.006", "trunc": "0.030"},
+    {"name": "office3",     "data_dir": "data/video/office3",     "voxel": "0.006", "trunc": "0.030"},
 ]
 
 E2E_VARIANTS = [

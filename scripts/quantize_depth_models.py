@@ -215,7 +215,7 @@ def main() -> None:
             hf_model.eval()
 
             wrapper = DepthNhwcWrapper(hf_model, size=size).eval()
-            real_img_path = Path("data/office/rgb/frame_0001.png")
+            real_img_path = Path("data/video/office/rgb/frame_0001.png")
             if real_img_path.exists():
                 from PIL import Image
                 img = Image.open(real_img_path).convert("RGB").resize((size, size))

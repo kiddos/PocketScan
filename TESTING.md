@@ -178,13 +178,13 @@ The scripts in `scripts/benchmark/sfm/` run COLMAP via `pycolmap` (no system `co
 
 | Script | Dataset Input | COLMAP Workspace | Generated Ground Truth (`data/<dataset>/`) | Diagnostic Visualizations |
 | :--- | :--- | :--- | :--- | :--- |
-| `scripts/benchmark/sfm/run_phone_sfm.py` | `data/phone/table.mp4` + `data/phone/rgb/frame_*.png` | `build-host/phone_sfm/` | `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/phone_table/sfm/` |
-| `scripts/benchmark/sfm/run_piano_sfm.py` | `data/piano/piano.mp4` | `build-host/piano_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/piano/sfm/` |
-| `scripts/benchmark/sfm/run_table2_sfm.py` | `data/table2/table2.mp4` | `build-host/table2_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/table2/sfm/` |
+| `scripts/benchmark/sfm/run_phone_sfm.py` | `data/video/phone/table.mp4` + `data/video/phone/rgb/frame_*.png` | `build-host/phone_sfm/` | `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/phone_table/sfm/` |
+| `scripts/benchmark/sfm/run_piano_sfm.py` | `data/video/piano/piano.mp4` | `build-host/piano_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/piano/sfm/` |
+| `scripts/benchmark/sfm/run_table2_sfm.py` | `data/video/table2/table2.mp4` | `build-host/table2_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/table2/sfm/` |
 | `scripts/benchmark/sfm/run_table_scene_sfm.py` | `data/table_scene/rgb.txt`, `calibration.txt`, `rgb/` | `build-host/table_scene_sfm/` | `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/table_scene/sfm/` |
-| `scripts/benchmark/sfm/run_office_sfm.py` | `data/office/office.mp4` | `build-host/office_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/office/sfm/` |
-| `scripts/benchmark/sfm/run_office2_sfm.py` | `data/office2/office2.mp4` | `build-host/office2_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/office2/sfm/` |
-| `scripts/benchmark/sfm/run_office3_sfm.py` | `data/office3/office3.mp4` | `build-host/office3_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/office3/sfm/` |
+| `scripts/benchmark/sfm/run_office_sfm.py` | `data/video/office/office.mp4` | `build-host/office_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/office/sfm/` |
+| `scripts/benchmark/sfm/run_office2_sfm.py` | `data/video/office2/office2.mp4` | `build-host/office2_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/office2/sfm/` |
+| `scripts/benchmark/sfm/run_office3_sfm.py` | `data/video/office3/office3.mp4` | `build-host/office3_sfm/` | `rgb/`, `rgb.txt`, `calibration.txt`, `poses.txt`, `roi_box.txt`, `sfm_points_metric.npy`, `sparse_points/` | `test-result/office3/sfm/` |
 
 ### Running
 Run any script from the repository root:

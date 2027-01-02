@@ -12,14 +12,14 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-ROOT = Path("data/phone")
+ROOT = Path("data/video/phone")
 RGB_DIR = ROOT / "rgb"
 SFM_DIR = Path("build-host/phone_sfm")
 OUT_VIS = Path("test-result/phone_table/sfm")
 OUT_VIS.mkdir(parents=True, exist_ok=True)
 
-# 1. Extract exact packet PTS timestamps and write data/phone/rgb.txt
-print("[1/5] Extracting exact frame timestamps -> data/phone/rgb.txt ...")
+# 1. Extract exact packet PTS timestamps and write data/video/phone/rgb.txt
+print("[1/5] Extracting exact frame timestamps -> data/video/phone/rgb.txt ...")
 pts_out = subprocess.check_output([
     "ffprobe", "-v", "error", "-select_streams", "v:0",
     "-show_entries", "packet=pts_time", "-of", "csv=p=0",

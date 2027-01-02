@@ -12,7 +12,7 @@ import numpy as np
 import pycolmap
 from scipy.spatial import cKDTree
 
-ROOT = Path("data/table2")
+ROOT = Path("data/video/table2")
 VIDEO_PATH = ROOT / "table2.mp4"
 RGB_DIR = ROOT / "rgb"
 SFM_DIR = Path("build-host/table2_sfm")
@@ -326,7 +326,7 @@ def main() -> int:
     print(f"Loop endpoints ({sorted_names[0]} -> {sorted_names[-1]}): dist={loop_dist*100:.1f} cm, angle={loop_deg:.1f} deg")
 
     # 5. Export calibration, poses, sparse points, global SfM cloud, and ROI box
-    print("[5/5] Exporting data/table2/ files...")
+    print("[5/5] Exporting data/video/table2/ files...")
     with open(ROOT / "calibration.txt", "w") as f:
         f.write(f"{fx_full:.6f} {fy_full:.6f} {cx_full:.6f} {cy_full:.6f}\n")
 

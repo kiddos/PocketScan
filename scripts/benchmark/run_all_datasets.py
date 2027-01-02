@@ -18,37 +18,37 @@ BENCHMARK_DIR = Path(__file__).resolve().parent
 DATASETS = [
     {
         "name": "phone",
-        "data_dir": "data/phone",
+        "data_dir": "data/video/phone",
         "voxel": "0.004",
         "trunc": "0.016",
     },
     {
         "name": "piano",
-        "data_dir": "data/piano",
+        "data_dir": "data/video/piano",
         "voxel": "0.006",
         "trunc": "0.030",
     },
     {
         "name": "table2",
-        "data_dir": "data/table2",
+        "data_dir": "data/video/table2",
         "voxel": "0.004",
         "trunc": "0.016",
     },
     {
         "name": "office",
-        "data_dir": "data/office",
+        "data_dir": "data/video/office",
         "voxel": "0.006",
         "trunc": "0.030",
     },
     {
         "name": "office2",
-        "data_dir": "data/office2",
+        "data_dir": "data/video/office2",
         "voxel": "0.006",
         "trunc": "0.030",
     },
     {
         "name": "office3",
-        "data_dir": "data/office3",
+        "data_dir": "data/video/office3",
         "voxel": "0.006",
         "trunc": "0.030",
     },
