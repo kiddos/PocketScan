@@ -99,6 +99,15 @@ object ScanConfigPrefsCodec {
     private const val KEY_BA_LOOP_SURFACE_MIN_ANCHORS = "ba.loop_surface_min_anchors"
     private const val KEY_BA_MIN_AFFINE_SCALE = "ba.min_affine_scale"
     private const val KEY_BA_MIN_INV_DEPTH_M = "ba.min_inv_depth_m"
+    private const val KEY_BA_MAX_AFFINE_SCALE = "ba.max_affine_scale"
+    private const val KEY_BA_METRIC_ANCHOR_SIGMA = "ba.metric_anchor_sigma"
+    private const val KEY_BA_SURFACE_PLANE_SIGMA_M = "ba.surface_plane_sigma_m"
+    private const val KEY_BA_SURFACE_INV_DEPTH_SIGMA = "ba.surface_inv_depth_sigma"
+    private const val KEY_BA_SURFACE_HUBER_DELTA = "ba.surface_huber_delta"
+    private const val KEY_BA_SURFACE_LOOP_DCS_DELTA = "ba.surface_loop_dcs_delta"
+    private const val KEY_BA_SURFACE_MIN_NORMAL_COS = "ba.surface_min_normal_cos"
+    private const val KEY_BA_LOCAL_SURFACE_MIN_COVIS = "ba.local_surface_min_covis"
+    private const val KEY_BA_NON_ADJ_SURFACE_MIN_COVIS = "ba.non_adj_surface_min_covis"
 
     // SequentialIcpSettings (18 fields)
     private const val KEY_ICP_ENABLED = "icp.enabled"
@@ -177,7 +186,16 @@ object ScanConfigPrefsCodec {
             loopSurfaceMinCovisibility = storage.getFloat(KEY_BA_LOOP_SURFACE_MIN_COVIS, dBa.loopSurfaceMinCovisibility).coerceIn(0.10f, 0.80f),
             loopSurfaceMinAnchors = storage.getInt(KEY_BA_LOOP_SURFACE_MIN_ANCHORS, dBa.loopSurfaceMinAnchors).coerceIn(4, 50),
             minAffineScale = storage.getFloat(KEY_BA_MIN_AFFINE_SCALE, dBa.minAffineScale).coerceIn(0.10f, 0.80f),
-            minInvDepthM = storage.getFloat(KEY_BA_MIN_INV_DEPTH_M, dBa.minInvDepthM).coerceIn(0.05f, 0.50f)
+            minInvDepthM = storage.getFloat(KEY_BA_MIN_INV_DEPTH_M, dBa.minInvDepthM).coerceIn(0.05f, 0.50f),
+            maxAffineScale = storage.getFloat(KEY_BA_MAX_AFFINE_SCALE, dBa.maxAffineScale).coerceIn(1.0f, 4.0f),
+            metricAnchorSigma = storage.getFloat(KEY_BA_METRIC_ANCHOR_SIGMA, dBa.metricAnchorSigma).coerceIn(0.01f, 0.25f),
+            surfacePlaneSigmaM = storage.getFloat(KEY_BA_SURFACE_PLANE_SIGMA_M, dBa.surfacePlaneSigmaM).coerceIn(0.01f, 0.20f),
+            surfaceInvDepthSigma = storage.getFloat(KEY_BA_SURFACE_INV_DEPTH_SIGMA, dBa.surfaceInvDepthSigma).coerceIn(0.01f, 0.25f),
+            surfaceHuberDelta = storage.getFloat(KEY_BA_SURFACE_HUBER_DELTA, dBa.surfaceHuberDelta).coerceIn(0.01f, 0.30f),
+            surfaceLoopDcsDelta = storage.getFloat(KEY_BA_SURFACE_LOOP_DCS_DELTA, dBa.surfaceLoopDcsDelta).coerceIn(0.01f, 0.40f),
+            surfaceMinNormalCos = storage.getFloat(KEY_BA_SURFACE_MIN_NORMAL_COS, dBa.surfaceMinNormalCos).coerceIn(0.10f, 0.95f),
+            localSurfaceMinCovisibility = storage.getFloat(KEY_BA_LOCAL_SURFACE_MIN_COVIS, dBa.localSurfaceMinCovisibility).coerceIn(0.05f, 0.80f),
+            nonAdjacentSurfaceMinCovisibility = storage.getFloat(KEY_BA_NON_ADJ_SURFACE_MIN_COVIS, dBa.nonAdjacentSurfaceMinCovisibility).coerceIn(0.10f, 0.85f)
         )
 
         val icp = SequentialIcpSettings(
@@ -308,6 +326,15 @@ object ScanConfigPrefsCodec {
             putInt(KEY_BA_LOOP_SURFACE_MIN_ANCHORS, ba.loopSurfaceMinAnchors)
             putFloat(KEY_BA_MIN_AFFINE_SCALE, ba.minAffineScale)
             putFloat(KEY_BA_MIN_INV_DEPTH_M, ba.minInvDepthM)
+            putFloat(KEY_BA_MAX_AFFINE_SCALE, ba.maxAffineScale)
+            putFloat(KEY_BA_METRIC_ANCHOR_SIGMA, ba.metricAnchorSigma)
+            putFloat(KEY_BA_SURFACE_PLANE_SIGMA_M, ba.surfacePlaneSigmaM)
+            putFloat(KEY_BA_SURFACE_INV_DEPTH_SIGMA, ba.surfaceInvDepthSigma)
+            putFloat(KEY_BA_SURFACE_HUBER_DELTA, ba.surfaceHuberDelta)
+            putFloat(KEY_BA_SURFACE_LOOP_DCS_DELTA, ba.surfaceLoopDcsDelta)
+            putFloat(KEY_BA_SURFACE_MIN_NORMAL_COS, ba.surfaceMinNormalCos)
+            putFloat(KEY_BA_LOCAL_SURFACE_MIN_COVIS, ba.localSurfaceMinCovisibility)
+            putFloat(KEY_BA_NON_ADJ_SURFACE_MIN_COVIS, ba.nonAdjacentSurfaceMinCovisibility)
 
             putBoolean(KEY_ICP_ENABLED, icp.enabled)
             putBoolean(KEY_ICP_USE_GICP, icp.usePlaneToPlaneGicp)

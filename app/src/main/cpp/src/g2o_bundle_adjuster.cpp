@@ -27,6 +27,41 @@ namespace pocketscan {
 namespace {
 
 constexpr double kPiD = 3.14159265358979323846;
+constexpr double kDefaultMinAffineScale = 0.4;
+constexpr double kDefaultMaxAffineScale = 2.5;
+constexpr double kDefaultMaxAffineShift = 1.5;
+
+// Internal numerical floors and scaling constants
+constexpr double kAnchorInvDepthScaleFloor = 0.20;
+constexpr double kMinSurfaceZScaleM = 0.25;
+constexpr double kMinProjectedDepthM = 0.10;
+constexpr double kMinSurfaceInvDepthScale = 0.20;
+constexpr double kLockedShiftPriorInfo = 1e4;
+constexpr float kMinSurfacePointZM = 0.10f;
+constexpr float kMinValidNormalSqNorm = 0.5f;
+constexpr double kCostConvergenceEps = 1e-6;
+constexpr float kMetersToMillimeters = 1000.0f;
+constexpr float kFractionToPercent = 100.0f;
+constexpr float kInitialMinAffineSentinel = 10.0f;
+
+// SetBaConfig clamping bounds
+constexpr int kMinLocalBaGraphDistance = 0;
+constexpr int kMaxLocalBaGraphDistance = 3;
+constexpr float kMinLocalBaCovisibility = 0.05f;
+constexpr float kMaxLocalBaCovisibility = 0.90f;
+constexpr float kMaxScaleDeviationLimit = 0.60f;
+constexpr float kMinSurfaceWeightScale = 0.05f;
+constexpr float kMaxSurfaceWeightScale = 10.0f;
+constexpr float kMinVioPriorScale = 0.1f;
+constexpr float kMaxVioPriorScale = 10.0f;
+constexpr int kMinSlidingWindowInterval = 0;
+constexpr int kMaxSlidingWindowInterval = 60;
+constexpr int kMinSlidingWindowSize = 4;
+constexpr int kMaxSlidingWindowSize = 30;
+constexpr int kMinGlobalIterations = 1;
+constexpr int kMaxGlobalIterations = 50;
+constexpr size_t kMinLoopSeparationFloor = 2;
+constexpr float kMinLoopTranslationMFloor = 0.01f;
 
 g2o::SE3Quat Matrix4fToSe3Quat(const Eigen::Matrix4f& T) {
     Eigen::Matrix3d R = T.block<3, 3>(0, 0).cast<double>();
@@ -52,8 +87,12 @@ class VertexAffineInvDepth : public g2o::BaseVertex<2, Eigen::Vector2d> {
 public:
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
-    VertexAffineInvDepth(double min_a = 0.4, double max_a = 2.5, bool lock_shift = false)
-        : min_a_(min_a), max_a_(max_a), lock_shift_(lock_shift) {
+    VertexAffineInvDepth(
+        double min_a = kDefaultMinAffineScale,
+        double max_a = kDefaultMaxAffineScale,
+        double max_b = kDefaultMaxAffineShift,
+        bool lock_shift = false)
+        : min_a_(min_a), max_a_(max_a), max_b_(max_b), lock_shift_(lock_shift) {
         setToOriginImpl();
     }
 
@@ -67,13 +106,14 @@ public:
         if (lock_shift_) {
             _estimate[1] = 0.0;
         } else {
-            _estimate[1] = std::clamp(_estimate[1] + update[1], -1.5, 1.5);
+            _estimate[1] = std::clamp(_estimate[1] + update[1], -max_b_, max_b_);
         }
     }
 
 private:
     double min_a_;
     double max_a_;
+    double max_b_;
     bool lock_shift_;
 };
 
@@ -107,12 +147,12 @@ public:
 
     void computeError() override {
         const auto* v = static_cast<const VertexAffineInvDepth*>(_vertices[0]);
-        const double inv_scale = 1.0 / std::max(0.20, _measurement);
+        const double inv_scale = 1.0 / std::max(kAnchorInvDepthScaleFloor, _measurement);
         _error[0] = ((v->estimate()[0] * d_kf_ + v->estimate()[1]) - _measurement) * inv_scale;
     }
 
     void linearizeOplus() override {
-        const double inv_scale = 1.0 / std::max(0.20, _measurement);
+        const double inv_scale = 1.0 / std::max(kAnchorInvDepthScaleFloor, _measurement);
         _jacobianOplusXi(0, 0) = d_kf_ * inv_scale;
         _jacobianOplusXi(0, 1) = inv_scale;
     }
@@ -181,10 +221,10 @@ public:
         const g2o::SE3Quat& T_cw_j = v_pose_j->estimate();
         const Eigen::Vector3d p_in_j = T_cw_j.map(T_wc_i.map(p_i_c));
 
-        const double z_scale = std::max(0.25, 0.5 * (p_i_c.z() + p_j_c.z()));
+        const double z_scale = std::max(kMinSurfaceZScaleM, 0.5 * (p_i_c.z() + p_j_c.z()));
         _error[0] = normal_j_.dot(p_in_j - p_j_c) / z_scale;
-        const double d_in_j = 1.0 / std::max(p_in_j.z(), 0.10);
-        const double d_scale = std::max(0.20, 0.5 * (d_in_j + d_j_corr));
+        const double d_in_j = 1.0 / std::max(p_in_j.z(), kMinProjectedDepthM);
+        const double d_scale = std::max(kMinSurfaceInvDepthScale, 0.5 * (d_in_j + d_j_corr));
         _error[1] = (d_in_j - d_j_corr) / d_scale;
     }
 
@@ -217,20 +257,21 @@ void AddAffineAnchorAndPriorEdges(
     g2o::SparseOptimizer& optimizer,
     VertexAffineInvDepth* v_aff,
     const PoseGraphNode& node,
-    bool lock_depth_shift,
+    const BaConfig& cfg,
     size_t* metric_anchor_edges_added) {
     if (!node.metric_anchors.empty()) {
+        const double anchor_var = cfg.metric_anchor_sigma * cfg.metric_anchor_sigma;
         const double anchor_norm =
-            (1.0 / static_cast<double>(node.metric_anchors.size())) * (1.0 / (0.05 * 0.05));
+            (1.0 / static_cast<double>(node.metric_anchors.size())) * (1.0 / anchor_var);
         for (const auto& a : node.metric_anchors) {
             auto* anchor_edge = new EdgeMetricDepthAnchor(1.0 / static_cast<double>(a.z_kf_m));
             anchor_edge->setVertex(0, v_aff);
             anchor_edge->setMeasurement(1.0 / static_cast<double>(a.z_arcore_m));
             Eigen::Matrix<double, 1, 1> info;
-            info(0, 0) = anchor_norm * std::max(0.2, static_cast<double>(a.weight));
+            info(0, 0) = anchor_norm * std::max(cfg.min_metric_anchor_weight, static_cast<double>(a.weight));
             anchor_edge->setInformation(info);
             auto* rk = new g2o::RobustKernelHuber();
-            rk->setDelta(0.08);
+            rk->setDelta(cfg.metric_anchor_huber_delta);
             anchor_edge->setRobustKernel(rk);
             optimizer.addEdge(anchor_edge);
             if (metric_anchor_edges_added != nullptr) {
@@ -243,12 +284,14 @@ void AddAffineAnchorAndPriorEdges(
     prior_edge->setVertex(0, v_aff);
     prior_edge->setMeasurement(Eigen::Vector2d(1.0, 0.0));
     const double anchor_w =
-        !node.metric_anchors.empty() ? 25.0
-        : (node.arcore_anchor_count >= 12 ? 25.0
-           : (node.arcore_anchor_count > 0 ? 6.0 : 1.5));
+        !node.metric_anchors.empty() ? cfg.affine_prior_strong_weight
+        : (node.arcore_anchor_count >= cfg.affine_prior_strong_anchor_count
+               ? cfg.affine_prior_strong_weight
+               : (node.arcore_anchor_count > 0 ? cfg.affine_prior_weak_weight
+                                               : cfg.affine_prior_unanchored_weight));
     Eigen::Matrix2d prior_info = Eigen::Matrix2d::Zero();
     prior_info(0, 0) = anchor_w;
-    prior_info(1, 1) = lock_depth_shift ? 1e4 : (anchor_w * 0.5);
+    prior_info(1, 1) = cfg.lock_depth_shift ? kLockedShiftPriorInfo : (anchor_w * 0.5);
     prior_edge->setInformation(prior_info);
     optimizer.addEdge(prior_edge);
 }
@@ -260,6 +303,7 @@ size_t AddSe3Edges(
     const std::vector<int>& node_to_local,
     const std::vector<G2oBundleAdjuster::NodeBaState>& node_states,
     const std::vector<g2o::VertexSE3Expmap*>& pose_vertices,
+    const BaConfig& cfg,
     double vio_scale) {
     size_t pose_edges_added = 0;
     for (const auto& e : edges) {
@@ -278,12 +322,12 @@ size_t AddSe3Edges(
         Eigen::Matrix<double, 6, 6> info = Eigen::Matrix<double, 6, 6>::Zero();
         const double w = static_cast<double>(e.weight) * vio_scale;
         // SE3Quat::log() ordering: [0..2] = omega (rot), [3..5] = upsilon (trans)
-        info.block<3, 3>(0, 0) = (1500.0 * w) * Eigen::Matrix3d::Identity();
-        info.block<3, 3>(3, 3) = (4400.0 * w) * Eigen::Matrix3d::Identity();
+        info.block<3, 3>(0, 0) = (cfg.se3_edge_rot_info * w) * Eigen::Matrix3d::Identity();
+        info.block<3, 3>(3, 3) = (cfg.se3_edge_trans_info * w) * Eigen::Matrix3d::Identity();
         se3_edge->setInformation(info);
 
         auto* rk = new g2o::RobustKernelHuber();
-        rk->setDelta(e.is_loop_closure ? 2.0 : 0.5);
+        rk->setDelta(e.is_loop_closure ? cfg.se3_loop_huber_delta : cfg.se3_odom_huber_delta);
         se3_edge->setRobustKernel(rk);
         optimizer.addEdge(se3_edge);
         ++pose_edges_added;
@@ -313,7 +357,8 @@ void AddSurfaceFactors(
     }
     const PoseGraphNode& ni = nodes[idx_i];
     const PoseGraphNode& nj = nodes[idx_j];
-    if (ni.icp_cloud.valid_count < 60 || nj.icp_cloud.valid_count < 60) {
+    if (ni.icp_cloud.valid_count < cfg.surface_min_cloud_points ||
+        nj.icp_cloud.valid_count < cfg.surface_min_cloud_points) {
         return;
     }
     if (ni.icp_cloud.intrinsics.width <= 0 || nj.icp_cloud.intrinsics.width <= 0) {
@@ -335,8 +380,8 @@ void AddSurfaceFactors(
     const size_t li = static_cast<size_t>(node_to_local[idx_i]);
     const size_t lj = static_cast<size_t>(node_to_local[idx_j]);
 
-    const int step = std::max(1, std::min(wi, hi) / 10);
-    constexpr size_t kMaxFactorsPerPair = 24;
+    const int step = std::max(1, std::min(wi, hi) / std::max(1, cfg.surface_grid_divisions));
+    const size_t max_factors_per_pair = cfg.surface_max_factors_per_pair;
     struct SurfaceCorr {
         Eigen::Vector3d ray_i;
         double d_i;
@@ -345,14 +390,14 @@ void AddSurfaceFactors(
         Eigen::Vector3d normal_j;
     };
     std::vector<SurfaceCorr> pair_corrs;
-    pair_corrs.reserve(kMaxFactorsPerPair);
+    pair_corrs.reserve(max_factors_per_pair);
 
-    for (int v = step / 2; v < hi && pair_corrs.size() < kMaxFactorsPerPair; v += step) {
-        for (int u = step / 2; u < wi && pair_corrs.size() < kMaxFactorsPerPair; u += step) {
+    for (int v = step / 2; v < hi && pair_corrs.size() < max_factors_per_pair; v += step) {
+        for (int u = step / 2; u < wi && pair_corrs.size() < max_factors_per_pair; u += step) {
             const size_t idx_src = static_cast<size_t>(v * wi + u);
             const Eigen::Vector3f& p_i = ni.icp_cloud.points_c[idx_src];
             const Eigen::Vector3f& n_i = ni.icp_cloud.normals_c[idx_src];
-            if (p_i.z() <= 0.10f || n_i.squaredNorm() < 0.5f) {
+            if (p_i.z() <= kMinSurfacePointZM || n_i.squaredNorm() < kMinValidNormalSqNorm) {
                 continue;
             }
 
@@ -371,7 +416,7 @@ void AddSurfaceFactors(
             const size_t idx_dst = static_cast<size_t>(vj * wj + uj);
             const Eigen::Vector3f& p_j = nj.icp_cloud.points_c[idx_dst];
             const Eigen::Vector3f& n_j = nj.icp_cloud.normals_c[idx_dst];
-            if (p_j.z() <= 0.10f || n_j.squaredNorm() < 0.5f) {
+            if (p_j.z() <= kMinSurfacePointZM || n_j.squaredNorm() < kMinValidNormalSqNorm) {
                 continue;
             }
 
@@ -382,7 +427,7 @@ void AddSurfaceFactors(
                 continue;
             }
             const Eigen::Vector3f n_i_in_j = R_ji * n_i;
-            if (n_i_in_j.dot(n_j) < 0.5f) {
+            if (n_i_in_j.dot(n_j) < cfg.surface_min_normal_cos) {
                 continue;
             }
 
@@ -398,11 +443,11 @@ void AddSurfaceFactors(
     if (!pair_corrs.empty()) {
         const double pair_conf = std::clamp(
             static_cast<double>(std::min(ni.alignment_confidence, nj.alignment_confidence)),
-            0.05, 1.0);
+            cfg.surface_min_pair_confidence, 1.0);
         const double pair_norm = (surface_scale * pair_conf) / static_cast<double>(pair_corrs.size());
         Eigen::Matrix2d info = Eigen::Matrix2d::Zero();
-        info(0, 0) = pair_norm * (1.0 / (0.04 * 0.04));
-        info(1, 1) = pair_norm * (1.0 / (0.06 * 0.06));
+        info(0, 0) = pair_norm * (1.0 / (cfg.surface_plane_sigma_m * cfg.surface_plane_sigma_m));
+        info(1, 1) = pair_norm * (1.0 / (cfg.surface_inv_depth_sigma * cfg.surface_inv_depth_sigma));
 
         for (const auto& c : pair_corrs) {
             const double z_mean = 0.5 * ((1.0 / std::max(cfg.min_inv_depth_m, c.d_i)) +
@@ -420,11 +465,11 @@ void AddSurfaceFactors(
 
             if (is_loop) {
                 auto* rk = new g2o::RobustKernelDCS();
-                rk->setDelta(0.08);
+                rk->setDelta(cfg.surface_loop_dcs_delta);
                 surf_edge->setRobustKernel(rk);
             } else {
                 auto* rk = new g2o::RobustKernelHuber();
-                rk->setDelta(0.05);
+                rk->setDelta(cfg.surface_huber_delta);
                 surf_edge->setRobustKernel(rk);
             }
             optimizer.addEdge(surf_edge);
@@ -450,33 +495,35 @@ void AddNonAdjacentCovisibleSurfacePairs(
     float min_valid_depth_m,
     float max_valid_depth_m) {
     const size_t total_n = nodes.size();
+    const size_t min_non_adj_gap = cfg.local_surface_neighbor_span + 1;
     for (size_t i = 0; i < total_n; ++i) {
-        if (node_to_local[i] < 0 || nodes[i].icp_cloud.valid_count < 60) {
+        if (node_to_local[i] < 0 || nodes[i].icp_cloud.valid_count < cfg.surface_min_cloud_points) {
             continue;
         }
         const Eigen::Vector3f fwd_i = nodes[i].T_wc.block<3, 1>(0, 2).normalized();
         std::vector<std::pair<float, size_t>> partners;
         for (size_t j = 0; j < i; ++j) {
-            if (i < j + 4 || node_to_local[j] < 0 || nodes[j].icp_cloud.valid_count < 60) {
+            if (i < j + min_non_adj_gap || node_to_local[j] < 0 ||
+                nodes[j].icp_cloud.valid_count < cfg.surface_min_cloud_points) {
                 continue;
             }
             if (!PairTouchesRefinedAndActive(j, i, total_n, node_to_local, node_states)) {
                 continue;
             }
             const Eigen::Vector3f fwd_j = nodes[j].T_wc.block<3, 1>(0, 2).normalized();
-            if (fwd_i.dot(fwd_j) < 0.50f) {
+            if (fwd_i.dot(fwd_j) < cfg.non_adjacent_surface_min_dir_cos) {
                 continue;
             }
             const float covis = 0.5f * (
                 PoseGraph::ComputeCovisibilityRatio(nodes[j], nodes[i], min_valid_depth_m, max_valid_depth_m) +
                 PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j], min_valid_depth_m, max_valid_depth_m));
-            if (covis >= 0.35f) {
+            if (covis >= cfg.non_adjacent_surface_min_covisibility) {
                 partners.emplace_back(covis, j);
             }
         }
         std::sort(partners.begin(), partners.end(),
                   [](const auto& a, const auto& b) { return a.first > b.first; });
-        const size_t n_add = std::min<size_t>(4, partners.size());
+        const size_t n_add = std::min(cfg.non_adjacent_surface_max_partners, partners.size());
         for (size_t p = 0; p < n_add; ++p) {
             AddSurfaceFactors(
                 optimizer, nodes, node_to_local, node_states,
@@ -498,14 +545,22 @@ void G2oBundleAdjuster::Reset() {
 void G2oBundleAdjuster::SetBaConfig(const BaConfig& config) {
     std::lock_guard<std::mutex> lock(mutex_);
     ba_config_ = config;
-    ba_config_.local_ba_graph_distance = std::clamp(ba_config_.local_ba_graph_distance, 0, 3);
-    ba_config_.local_ba_min_covisibility = std::clamp(ba_config_.local_ba_min_covisibility, 0.05f, 0.90f);
-    ba_config_.max_scale_deviation = std::clamp(ba_config_.max_scale_deviation, 0.0f, 0.60f);
-    ba_config_.surface_weight_scale = std::clamp(ba_config_.surface_weight_scale, 0.05f, 10.0f);
-    ba_config_.vio_prior_scale = std::clamp(ba_config_.vio_prior_scale, 0.1f, 10.0f);
-    ba_config_.sliding_window_interval = std::clamp(ba_config_.sliding_window_interval, 0, 60);
-    ba_config_.sliding_window_size = std::clamp(ba_config_.sliding_window_size, 4, 30);
-    ba_config_.global_iterations = std::clamp(ba_config_.global_iterations, 1, 50);
+    ba_config_.local_ba_graph_distance = std::clamp(
+        ba_config_.local_ba_graph_distance, kMinLocalBaGraphDistance, kMaxLocalBaGraphDistance);
+    ba_config_.local_ba_min_covisibility = std::clamp(
+        ba_config_.local_ba_min_covisibility, kMinLocalBaCovisibility, kMaxLocalBaCovisibility);
+    ba_config_.max_scale_deviation = std::clamp(
+        ba_config_.max_scale_deviation, 0.0f, kMaxScaleDeviationLimit);
+    ba_config_.surface_weight_scale = std::clamp(
+        ba_config_.surface_weight_scale, kMinSurfaceWeightScale, kMaxSurfaceWeightScale);
+    ba_config_.vio_prior_scale = std::clamp(
+        ba_config_.vio_prior_scale, kMinVioPriorScale, kMaxVioPriorScale);
+    ba_config_.sliding_window_interval = std::clamp(
+        ba_config_.sliding_window_interval, kMinSlidingWindowInterval, kMaxSlidingWindowInterval);
+    ba_config_.sliding_window_size = std::clamp(
+        ba_config_.sliding_window_size, kMinSlidingWindowSize, kMaxSlidingWindowSize);
+    ba_config_.global_iterations = std::clamp(
+        ba_config_.global_iterations, kMinGlobalIterations, kMaxGlobalIterations);
 }
 
 BaConfig G2oBundleAdjuster::GetBaConfig() const {
@@ -515,12 +570,12 @@ BaConfig G2oBundleAdjuster::GetBaConfig() const {
 
 void G2oBundleAdjuster::SetMinLoopSeparation(size_t min_sep) {
     std::lock_guard<std::mutex> lock(mutex_);
-    min_loop_separation_ = std::max<size_t>(2, min_sep);
+    min_loop_separation_ = std::max(kMinLoopSeparationFloor, min_sep);
 }
 
 void G2oBundleAdjuster::SetMaxLoopTranslationM(float max_trans_m) {
     std::lock_guard<std::mutex> lock(mutex_);
-    max_loop_translation_m_ = std::max(0.01f, max_trans_m);
+    max_loop_translation_m_ = std::max(kMinLoopTranslationMFloor, max_trans_m);
 }
 
 std::vector<G2oBundleAdjuster::NodeBaState> G2oBundleAdjuster::ComputeCovisibilityLocalBaStates(
@@ -721,11 +776,18 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
         return result;
     }
 
-    const double scale_dev = std::clamp(static_cast<double>(cfg.max_scale_deviation), 0.0, 0.60);
-    const double min_a_bound = std::clamp(1.0 - scale_dev, 0.4, 1.0);
-    const double max_a_bound = std::clamp(1.0 + scale_dev, 1.0, 2.5);
-    const double surface_scale = std::clamp(static_cast<double>(cfg.surface_weight_scale), 0.05, 10.0);
-    const double vio_scale = std::clamp(static_cast<double>(cfg.vio_prior_scale), 0.1, 10.0);
+    const double scale_dev = std::clamp(
+        static_cast<double>(cfg.max_scale_deviation), 0.0, static_cast<double>(kMaxScaleDeviationLimit));
+    const double min_a_bound = std::clamp(1.0 - scale_dev, static_cast<double>(cfg.min_affine_scale), 1.0);
+    const double max_a_bound = std::clamp(1.0 + scale_dev, 1.0, static_cast<double>(cfg.max_affine_scale));
+    const double surface_scale = std::clamp(
+        static_cast<double>(cfg.surface_weight_scale),
+        static_cast<double>(kMinSurfaceWeightScale),
+        static_cast<double>(kMaxSurfaceWeightScale));
+    const double vio_scale = std::clamp(
+        static_cast<double>(cfg.vio_prior_scale),
+        static_cast<double>(kMinVioPriorScale),
+        static_cast<double>(kMaxVioPriorScale));
 
     bool subset_has_verified_pose_edges = false;
     for (const auto& e : edges) {
@@ -778,7 +840,7 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
             }
 
             pose_edges_added = AddSe3Edges(
-                p1_opt, edges, total_n, node_to_local, node_states, p1_poses, vio_scale);
+                p1_opt, edges, total_n, node_to_local, node_states, p1_poses, cfg, vio_scale);
 
             if (pose_edges_added > 0) {
                 if (!p1_opt.initializeOptimization()) {
@@ -790,7 +852,7 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
                 p1_iters = std::max(0, p1_opt.optimize(std::max(1, max_iterations)));
                 p1_opt.computeActiveErrors();
                 p1_final_cost = p1_opt.activeRobustChi2();
-                p1_converged = (p1_final_cost <= p1_initial_cost + 1e-6);
+                p1_converged = (p1_final_cost <= p1_initial_cost + kCostConvergenceEps);
 
                 for (size_t k = 0; k < active_n; ++k) {
                     const size_t gi = active_indices[k];
@@ -838,12 +900,13 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
             p2_opt.addVertex(v_pose);
             p2_poses[k] = v_pose;
 
-            auto* v_aff = new VertexAffineInvDepth(min_a_bound, max_a_bound, cfg.lock_depth_shift);
+            auto* v_aff = new VertexAffineInvDepth(
+                min_a_bound, max_a_bound, cfg.max_affine_shift, cfg.lock_depth_shift);
             v_aff->setId(static_cast<int>(2 * k + 1));
             const double init_a = std::clamp(static_cast<double>(node.affine_a), min_a_bound, max_a_bound);
             const double init_b = cfg.lock_depth_shift ? 0.0 : static_cast<double>(node.affine_b);
             v_aff->setEstimate(Eigen::Vector2d(init_a, init_b));
-            if (is_constant || (gi == 0 && node.arcore_anchor_count >= 12)) {
+            if (is_constant || (gi == 0 && node.arcore_anchor_count >= cfg.affine_prior_strong_anchor_count)) {
                 v_aff->setFixed(true);
             }
             p2_opt.addVertex(v_aff);
@@ -852,23 +915,24 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
             if (is_constant) {
                 continue;
             }
-            AddAffineAnchorAndPriorEdges(p2_opt, v_aff, node, cfg.lock_depth_shift, &metric_anchor_edges_added);
+            AddAffineAnchorAndPriorEdges(p2_opt, v_aff, node, cfg, &metric_anchor_edges_added);
         }
 
         size_t surface_edges_added = 0;
         size_t loop_surface_pairs = 0;
 
-        // Local covisible surface pairs (i -> i+1..i+3)
+        // Local covisible surface pairs (i -> i+1..i+span)
         const float min_valid_depth_m = graph.GetMinValidDepthM();
         const float max_valid_depth_m = graph.GetMaxValidDepthM();
         for (size_t i = 0; i < total_n; ++i) {
             if (node_to_local[i] < 0) {
                 continue;
             }
-            const size_t max_j = std::min(total_n, i + 4);
+            const size_t max_j = std::min(total_n, i + cfg.local_surface_neighbor_span + 1);
             for (size_t j = i + 1; j < max_j; ++j) {
                 if (PairTouchesRefinedAndActive(i, j, total_n, node_to_local, node_states) &&
-                    PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j], min_valid_depth_m, max_valid_depth_m) >= 0.25f) {
+                    PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j], min_valid_depth_m, max_valid_depth_m) >=
+                        cfg.local_surface_min_covisibility) {
                     AddSurfaceFactors(
                         p2_opt, nodes, node_to_local, node_states,
                         p2_poses, p2_affines, surface_scale,
@@ -903,7 +967,7 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
         int p2_iters = 0;
         bool p2_converged = true;
         float max_scale_corr_pct = 0.0f;
-        float min_a_opt = 10.0f;
+        float min_a_opt = kInitialMinAffineSentinel;
         float max_a_opt = 0.0f;
         float max_abs_b = 0.0f;
 
@@ -918,7 +982,7 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
             p2_iters = std::max(0, p2_opt.optimize(std::max(1, max_iterations)));
             p2_opt.computeActiveErrors();
             p2_final_cost = p2_opt.activeRobustChi2();
-            p2_converged = (p2_final_cost <= p2_initial_cost + 1e-6);
+            p2_converged = (p2_final_cost <= p2_initial_cost + kCostConvergenceEps);
 
             for (size_t k = 0; k < active_n; ++k) {
                 const size_t gi = active_indices[k];
@@ -930,7 +994,7 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
                 min_a_opt = std::min(min_a_opt, new_a);
                 max_a_opt = std::max(max_a_opt, new_a);
                 max_abs_b = std::max(max_abs_b, std::abs(new_b));
-                max_scale_corr_pct = std::max(max_scale_corr_pct, std::abs(new_a - 1.0f) * 100.0f);
+                max_scale_corr_pct = std::max(max_scale_corr_pct, std::abs(new_a - 1.0f) * kFractionToPercent);
                 NodeOptimizationUpdate u;
                 u.node_idx = gi;
                 u.update_affine = true;
@@ -960,7 +1024,7 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
              "lock_b=%d, time=%.1fms",
              mode_label, num_refined, num_constant,
              pose_edges_added, subset_has_verified_pose_edges ? 1 : 0, p1_iters, p1_initial_cost, p1_final_cost,
-             result.max_pose_correction_m * 1000.0f,
+             result.max_pose_correction_m * kMetersToMillimeters,
              surface_edges_added, loop_surface_pairs, metric_anchor_edges_added, p2_iters, p2_initial_cost, p2_final_cost,
              min_a_opt, max_a_opt, max_abs_b, result.max_scale_correction_pct,
              cfg.lock_depth_shift ? 1 : 0, result.solve_time_ms);
@@ -1001,12 +1065,13 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
         optimizer.addVertex(v_pose);
         pose_vertices[k] = v_pose;
 
-        auto* v_aff = new VertexAffineInvDepth(min_a_bound, max_a_bound, cfg.lock_depth_shift);
+        auto* v_aff = new VertexAffineInvDepth(
+            min_a_bound, max_a_bound, cfg.max_affine_shift, cfg.lock_depth_shift);
         v_aff->setId(static_cast<int>(2 * k + 1));
         const double init_a = std::clamp(static_cast<double>(node.affine_a), min_a_bound, max_a_bound);
         const double init_b = cfg.lock_depth_shift ? 0.0 : static_cast<double>(node.affine_b);
         v_aff->setEstimate(Eigen::Vector2d(init_a, init_b));
-        if (is_constant || (gi == 0 && node.arcore_anchor_count >= 12)) {
+        if (is_constant || (gi == 0 && node.arcore_anchor_count >= cfg.affine_prior_strong_anchor_count)) {
             v_aff->setFixed(true);
         }
         optimizer.addVertex(v_aff);
@@ -1015,27 +1080,28 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
         if (is_constant) {
             continue;
         }
-        AddAffineAnchorAndPriorEdges(optimizer, v_aff, node, cfg.lock_depth_shift, nullptr);
+        AddAffineAnchorAndPriorEdges(optimizer, v_aff, node, cfg, nullptr);
     }
 
     // 2. Add sequential VIO odometry & loop-closure SE(3) constraints touching REFINED nodes
     const size_t pose_edges_added = AddSe3Edges(
-        optimizer, edges, total_n, node_to_local, node_states, pose_vertices, vio_scale);
+        optimizer, edges, total_n, node_to_local, node_states, pose_vertices, cfg, vio_scale);
 
     size_t surface_edges_added = 0;
     size_t loop_surface_pairs = 0;
 
-    // 3. Local covisible surface pairs (i -> i+1..i+3) touching REFINED nodes
+    // 3. Local covisible surface pairs (i -> i+1..i+span) touching REFINED nodes
     const float min_valid_depth_m = graph.GetMinValidDepthM();
     const float max_valid_depth_m = graph.GetMaxValidDepthM();
     for (size_t i = 0; i < total_n; ++i) {
         if (node_to_local[i] < 0) {
             continue;
         }
-        const size_t max_j = std::min(total_n, i + 4);
+        const size_t max_j = std::min(total_n, i + cfg.local_surface_neighbor_span + 1);
         for (size_t j = i + 1; j < max_j; ++j) {
             if (PairTouchesRefinedAndActive(i, j, total_n, node_to_local, node_states) &&
-                PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j], min_valid_depth_m, max_valid_depth_m) >= 0.25f) {
+                PoseGraph::ComputeCovisibilityRatio(nodes[i], nodes[j], min_valid_depth_m, max_valid_depth_m) >=
+                    cfg.local_surface_min_covisibility) {
                 AddSurfaceFactors(
                     optimizer, nodes, node_to_local, node_states,
                     pose_vertices, affine_vertices, surface_scale,
@@ -1113,8 +1179,8 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
     // Soft per-node ARCore VIO pose prior on REFINED nodes when surface edges are present
     if (!lock_poses_to_vio && surface_edges_added > 0) {
         Eigen::Matrix<double, 6, 6> prior_pose_info = Eigen::Matrix<double, 6, 6>::Zero();
-        prior_pose_info.block<3, 3>(0, 0) = (100.0 * vio_scale) * Eigen::Matrix3d::Identity();
-        prior_pose_info.block<3, 3>(3, 3) = (400.0 * vio_scale) * Eigen::Matrix3d::Identity();
+        prior_pose_info.block<3, 3>(0, 0) = (cfg.vio_pose_prior_rot_info * vio_scale) * Eigen::Matrix3d::Identity();
+        prior_pose_info.block<3, 3>(3, 3) = (cfg.vio_pose_prior_trans_info * vio_scale) * Eigen::Matrix3d::Identity();
         for (size_t k = 0; k < active_n; ++k) {
             const size_t gi = active_indices[k];
             if (node_states[gi] != NodeBaState::kRefined || pose_vertices[k]->fixed()) {
@@ -1145,7 +1211,7 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
 
     float max_pose_corr = 0.0f;
     float max_scale_corr_pct = 0.0f;
-    float min_a_opt = 10.0f;
+    float min_a_opt = kInitialMinAffineSentinel;
     float max_a_opt = 0.0f;
     float max_abs_b = 0.0f;
     std::vector<NodeOptimizationUpdate> updates;
@@ -1167,7 +1233,7 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
         min_a_opt = std::min(min_a_opt, new_a);
         max_a_opt = std::max(max_a_opt, new_a);
         max_abs_b = std::max(max_abs_b, std::abs(new_b));
-        max_scale_corr_pct = std::max(max_scale_corr_pct, std::abs(new_a - 1.0f) * 100.0f);
+        max_scale_corr_pct = std::max(max_scale_corr_pct, std::abs(new_a - 1.0f) * kFractionToPercent);
 
         NodeOptimizationUpdate u;
         u.node_idx = gi;
@@ -1183,7 +1249,7 @@ PoseGraphOptimizationResult G2oBundleAdjuster::OptimizeSubsetG2o(
 
     result.max_pose_correction_m = max_pose_corr;
     result.max_scale_correction_pct = max_scale_corr_pct;
-    result.converged = (result.final_cost <= result.initial_cost + 1e-6);
+    result.converged = (result.final_cost <= result.initial_cost + kCostConvergenceEps);
     result.solve_time_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
 

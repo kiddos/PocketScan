@@ -457,7 +457,16 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     jfloat loop_surface_min_covisibility = 0.38f,
     jint loop_surface_min_anchors = 12,
     jfloat min_affine_scale = 0.4f,
-    jfloat min_inv_depth_m = 0.18f);
+    jfloat min_inv_depth_m = 0.18f,
+    jfloat max_affine_scale = 2.5f,
+    jfloat metric_anchor_sigma = 0.05f,
+    jfloat surface_plane_sigma_m = 0.04f,
+    jfloat surface_inv_depth_sigma = 0.06f,
+    jfloat surface_huber_delta = 0.05f,
+    jfloat surface_loop_dcs_delta = 0.08f,
+    jfloat surface_min_normal_cos = 0.5f,
+    jfloat local_surface_min_covisibility = 0.25f,
+    jfloat non_adjacent_surface_min_covisibility = 0.35f);
 
 JNIEXPORT void JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMultiViewRefinementConfig(

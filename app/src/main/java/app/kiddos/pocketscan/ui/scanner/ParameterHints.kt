@@ -597,6 +597,69 @@ object ParameterHints {
         howToChange = "Drag the slider in Settings → Bundle Adj. Lower slightly for very distant scenes; raise to suppress far-field leverage."
     )
 
+    val baMaxAffineScale = ParameterHint(
+        title = "BA Max Affine Scale",
+        defaultAndRange = "Default: 2.50 • Range: 1.00 – 4.00 (0.05 step)",
+        significance = "Upper clamp on each keyframe's affine inverse-depth scale factor in Bundle Adjustment.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Keep moderate to prevent runaway depth scaling on weakly anchored keyframes."
+    )
+
+    val baMetricAnchorSigma = ParameterHint(
+        title = "BA Metric Anchor Sigma",
+        defaultAndRange = "Default: 0.05 m • Range: 0.01 – 0.25 m (0.01 step)",
+        significance = "Standard deviation assigned to sparse ARCore metric depth anchors; smaller values pin keyframe depth scales more tightly to ARCore points.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Lower to trust ARCore points more; raise to let multi-view surface consistency dominate."
+    )
+
+    val baSurfacePlaneSigmaM = ParameterHint(
+        title = "BA Surface Plane Sigma",
+        defaultAndRange = "Default: 0.04 m • Range: 0.01 – 0.20 m (0.01 step)",
+        significance = "Point-to-plane residual standard deviation for multi-view surface consistency factors.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Lower to weight surface alignment more strongly."
+    )
+
+    val baSurfaceInvDepthSigma = ParameterHint(
+        title = "BA Surface Inv-Depth Sigma",
+        defaultAndRange = "Default: 0.06 • Range: 0.01 – 0.25 (0.01 step)",
+        significance = "Inverse-depth consistency residual standard deviation between covisible keyframes.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Lower to enforce tighter inter-frame inverse-depth agreement."
+    )
+
+    val baSurfaceHuberDelta = ParameterHint(
+        title = "BA Surface Huber Delta",
+        defaultAndRange = "Default: 0.05 • Range: 0.01 – 0.30 (0.01 step)",
+        significance = "Huber robust kernel transition threshold for local (non-loop) multi-view surface factors.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Lower to downweight outlier surface matches more aggressively."
+    )
+
+    val baSurfaceLoopDcsDelta = ParameterHint(
+        title = "BA Loop Surface DCS Delta",
+        defaultAndRange = "Default: 0.08 • Range: 0.01 – 0.40 (0.01 step)",
+        significance = "Dynamic Covariance Scaling (DCS) robust kernel threshold for loop-closure surface factors.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Lower to reject inconsistent loop surface matches more strictly."
+    )
+
+    val baSurfaceMinNormalCos = ParameterHint(
+        title = "BA Surface Min Normal Cosine",
+        defaultAndRange = "Default: 0.50 • Range: 0.10 – 0.95 (0.05 step)",
+        significance = "Minimum cosine similarity between transformed surface normals required to accept a BA surface correspondence (0.50 ≈ 60°).",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Raise for stricter planar agreement; lower for curved or noisy surfaces."
+    )
+
+    val baLocalSurfaceMinCovisibility = ParameterHint(
+        title = "BA Local Surface Min Covisibility",
+        defaultAndRange = "Default: 0.25 • Range: 0.05 – 0.80 (0.05 step)",
+        significance = "Minimum covisibility ratio required between neighboring keyframes to add local surface consistency factors.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Lower to connect sparse viewpoints; raise to keep only strongly overlapping pairs."
+    )
+
+    val baNonAdjSurfaceMinCovisibility = ParameterHint(
+        title = "BA Non-Adjacent Min Covisibility",
+        defaultAndRange = "Default: 0.35 • Range: 0.10 – 0.85 (0.05 step)",
+        significance = "Minimum symmetric covisibility ratio required to link non-adjacent keyframes with long-baseline surface factors.",
+        howToChange = "Drag the slider in Settings → Bundle Adj. Raise to avoid false cross-view constraints in repetitive scenes."
+    )
+
     val seqIcpMinDepthM = ParameterHint(
         title = "ICP Min Valid Depth",
         defaultAndRange = "Default: 0.08 m • Range: 0.02 m – 0.50 m (0.01 m step)",

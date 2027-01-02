@@ -481,7 +481,16 @@ class NativeReconstructionEngine {
                     settings.loopSurfaceMinCovisibility,
                     settings.loopSurfaceMinAnchors,
                     settings.minAffineScale,
-                    settings.minInvDepthM
+                    settings.minInvDepthM,
+                    settings.maxAffineScale,
+                    settings.metricAnchorSigma,
+                    settings.surfacePlaneSigmaM,
+                    settings.surfaceInvDepthSigma,
+                    settings.surfaceHuberDelta,
+                    settings.surfaceLoopDcsDelta,
+                    settings.surfaceMinNormalCos,
+                    settings.localSurfaceMinCovisibility,
+                    settings.nonAdjacentSurfaceMinCovisibility
                 )
             }
         }
@@ -671,7 +680,16 @@ class NativeReconstructionEngine {
         loopSurfaceMinCovisibility: Float,
         loopSurfaceMinAnchors: Int,
         minAffineScale: Float,
-        minInvDepthM: Float
+        minInvDepthM: Float,
+        maxAffineScale: Float,
+        metricAnchorSigma: Float,
+        surfacePlaneSigmaM: Float,
+        surfaceInvDepthSigma: Float,
+        surfaceHuberDelta: Float,
+        surfaceLoopDcsDelta: Float,
+        surfaceMinNormalCos: Float,
+        localSurfaceMinCovisibility: Float,
+        nonAdjacentSurfaceMinCovisibility: Float
     )
 
     external fun nativeSetExportMultiViewRefinementConfig(

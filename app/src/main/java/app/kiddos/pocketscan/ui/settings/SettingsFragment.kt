@@ -569,6 +569,107 @@ class SettingsFragment : Fragment() {
         ) { p ->
             repository.update { it.copy(baSettings = it.baSettings.copy(minInvDepthM = 0.05f + p * 0.01f)) }
         }
+
+        addDivider()
+
+        addSlider(
+            label = "Max Affine Scale",
+            maxProgress = 60,
+            initialProgress = ((ba.maxAffineScale - 1.0f) * 20f).roundToInt().coerceIn(0, 60),
+            valueColor = "#34D399",
+            hint = ParameterHints.baMaxAffineScale,
+            formatValue = { p -> String.format(Locale.US, "%.2f", 1.0f + p * 0.05f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(maxAffineScale = 1.0f + p * 0.05f)) }
+        }
+
+        addSlider(
+            label = "Metric Anchor Sigma",
+            maxProgress = 24,
+            initialProgress = ((ba.metricAnchorSigma - 0.01f) * 100f).roundToInt().coerceIn(0, 24),
+            valueColor = "#FBBF24",
+            hint = ParameterHints.baMetricAnchorSigma,
+            formatValue = { p -> String.format(Locale.US, "%.2f m", 0.01f + p * 0.01f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(metricAnchorSigma = 0.01f + p * 0.01f)) }
+        }
+
+        addSlider(
+            label = "Surface Plane Sigma",
+            maxProgress = 19,
+            initialProgress = ((ba.surfacePlaneSigmaM - 0.01f) * 100f).roundToInt().coerceIn(0, 19),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.baSurfacePlaneSigmaM,
+            formatValue = { p -> String.format(Locale.US, "%.2f m", 0.01f + p * 0.01f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(surfacePlaneSigmaM = 0.01f + p * 0.01f)) }
+        }
+
+        addSlider(
+            label = "Surface Inv-Depth Sigma",
+            maxProgress = 24,
+            initialProgress = ((ba.surfaceInvDepthSigma - 0.01f) * 100f).roundToInt().coerceIn(0, 24),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.baSurfaceInvDepthSigma,
+            formatValue = { p -> String.format(Locale.US, "%.2f", 0.01f + p * 0.01f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceInvDepthSigma = 0.01f + p * 0.01f)) }
+        }
+
+        addSlider(
+            label = "Surface Huber Delta",
+            maxProgress = 29,
+            initialProgress = ((ba.surfaceHuberDelta - 0.01f) * 100f).roundToInt().coerceIn(0, 29),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.baSurfaceHuberDelta,
+            formatValue = { p -> String.format(Locale.US, "%.2f", 0.01f + p * 0.01f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceHuberDelta = 0.01f + p * 0.01f)) }
+        }
+
+        addSlider(
+            label = "Loop Surface DCS Delta",
+            maxProgress = 39,
+            initialProgress = ((ba.surfaceLoopDcsDelta - 0.01f) * 100f).roundToInt().coerceIn(0, 39),
+            valueColor = "#FBBF24",
+            hint = ParameterHints.baSurfaceLoopDcsDelta,
+            formatValue = { p -> String.format(Locale.US, "%.2f", 0.01f + p * 0.01f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceLoopDcsDelta = 0.01f + p * 0.01f)) }
+        }
+
+        addSlider(
+            label = "Surface Min Normal Cosine",
+            maxProgress = 17,
+            initialProgress = ((ba.surfaceMinNormalCos - 0.10f) * 20f).roundToInt().coerceIn(0, 17),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.baSurfaceMinNormalCos,
+            formatValue = { p -> String.format(Locale.US, "%.2f", 0.10f + p * 0.05f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceMinNormalCos = 0.10f + p * 0.05f)) }
+        }
+
+        addSlider(
+            label = "Local Surface Min Covisibility",
+            maxProgress = 15,
+            initialProgress = ((ba.localSurfaceMinCovisibility - 0.05f) * 20f).roundToInt().coerceIn(0, 15),
+            valueColor = "#34D399",
+            hint = ParameterHints.baLocalSurfaceMinCovisibility,
+            formatValue = { p -> String.format(Locale.US, "%.2f", 0.05f + p * 0.05f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(localSurfaceMinCovisibility = 0.05f + p * 0.05f)) }
+        }
+
+        addSlider(
+            label = "Non-Adj Surface Min Covisibility",
+            maxProgress = 15,
+            initialProgress = ((ba.nonAdjacentSurfaceMinCovisibility - 0.10f) * 20f).roundToInt().coerceIn(0, 15),
+            valueColor = "#FBBF24",
+            hint = ParameterHints.baNonAdjSurfaceMinCovisibility,
+            formatValue = { p -> String.format(Locale.US, "%.2f", 0.10f + p * 0.05f) }
+        ) { p ->
+            repository.update { it.copy(baSettings = it.baSettings.copy(nonAdjacentSurfaceMinCovisibility = 0.10f + p * 0.05f)) }
+        }
     }
 
     // -------------------------------------------------------------------------

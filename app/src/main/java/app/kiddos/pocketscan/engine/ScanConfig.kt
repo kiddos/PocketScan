@@ -248,7 +248,16 @@ data class BaSettings(
     val loopSurfaceMinCovisibility: Float = 0.38f,
     val loopSurfaceMinAnchors: Int = 12,
     val minAffineScale: Float = 0.4f,
-    val minInvDepthM: Float = 0.18f
+    val minInvDepthM: Float = 0.18f,
+    val maxAffineScale: Float = 2.5f,
+    val metricAnchorSigma: Float = 0.05f,
+    val surfacePlaneSigmaM: Float = 0.04f,
+    val surfaceInvDepthSigma: Float = 0.06f,
+    val surfaceHuberDelta: Float = 0.05f,
+    val surfaceLoopDcsDelta: Float = 0.08f,
+    val surfaceMinNormalCos: Float = 0.5f,
+    val localSurfaceMinCovisibility: Float = 0.25f,
+    val nonAdjacentSurfaceMinCovisibility: Float = 0.35f
 )
 
 /**

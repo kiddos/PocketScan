@@ -30,7 +30,44 @@ struct BaConfig {
     float loop_surface_min_covisibility = 0.38f;
     size_t loop_surface_min_anchors = 12;
     float min_affine_scale = 0.4f;
+    float max_affine_scale = 2.5f;
+    double max_affine_shift = 1.5;
     double min_inv_depth_m = 0.18;
+
+    // Metric anchor & affine prior parameters
+    double metric_anchor_sigma = 0.05;
+    double min_metric_anchor_weight = 0.2;
+    double metric_anchor_huber_delta = 0.08;
+    double affine_prior_strong_weight = 25.0;
+    size_t affine_prior_strong_anchor_count = 12;
+    double affine_prior_weak_weight = 6.0;
+    double affine_prior_unanchored_weight = 1.5;
+
+    // SE(3) edge & VIO pose prior parameters
+    double se3_edge_rot_info = 1500.0;
+    double se3_edge_trans_info = 4400.0;
+    double se3_loop_huber_delta = 2.0;
+    double se3_odom_huber_delta = 0.5;
+    double vio_pose_prior_rot_info = 100.0;
+    double vio_pose_prior_trans_info = 400.0;
+
+    // Multi-view surface factor parameters
+    size_t surface_min_cloud_points = 60;
+    int surface_grid_divisions = 10;
+    size_t surface_max_factors_per_pair = 24;
+    float surface_min_normal_cos = 0.5f;
+    double surface_min_pair_confidence = 0.05;
+    double surface_plane_sigma_m = 0.04;
+    double surface_inv_depth_sigma = 0.06;
+    double surface_loop_dcs_delta = 0.08;
+    double surface_huber_delta = 0.05;
+
+    // Surface pairing parameters
+    size_t local_surface_neighbor_span = 3;
+    float local_surface_min_covisibility = 0.25f;
+    float non_adjacent_surface_min_dir_cos = 0.50f;
+    float non_adjacent_surface_min_covisibility = 0.35f;
+    size_t non_adjacent_surface_max_partners = 4;
 };
 
 /**
@@ -61,6 +98,9 @@ public:
     static constexpr float kDefaultLoopSurfaceMaxAngleDeg = 45.0f;
     static constexpr float kDefaultLoopSurfaceMinCovisibility = 0.38f;
     static constexpr size_t kDefaultLoopSurfaceMinAnchors = 12;
+    static constexpr int kDefaultGlobalIterations = 15;
+    static constexpr size_t kDefaultSlidingWindowSize = 15;
+    static constexpr int kDefaultSlidingWindowIterations = 8;
 
     enum class NodeBaState {
         kRefined = 0,
@@ -95,7 +135,7 @@ public:
      */
     PoseGraphOptimizationResult OptimizePoseGraph(
         PoseGraph& graph,
-        int max_iterations = 15);
+        int max_iterations = kDefaultGlobalIterations);
 
     /**
      * Optimizes a sliding window (or covisibility local neighborhood) of recent
@@ -103,8 +143,8 @@ public:
      */
     PoseGraphOptimizationResult OptimizeSlidingWindow(
         PoseGraph& graph,
-        size_t window_size = 15,
-        int max_iterations = 8);
+        size_t window_size = kDefaultSlidingWindowSize,
+        int max_iterations = kDefaultSlidingWindowIterations);
 
 private:
     PoseGraphOptimizationResult OptimizeSubsetG2o(

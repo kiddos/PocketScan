@@ -1134,7 +1134,8 @@ TEST(ScanConfigEngineTest, BaAndExportMultiViewRefinementConfigForwardAndClampVi
         env, nullptr, handle,
         JNI_TRUE, JNI_TRUE, JNI_TRUE, JNI_FALSE, JNI_TRUE,
         0.20f, 1.5f, 0.8f, 4, 10, 18,
-        0.20f, 0.12f, 1.10f, 50.0f, 0.42f, 16, 0.30f, 0.22f);
+        0.20f, 0.12f, 1.10f, 50.0f, 0.42f, 16, 0.30f, 0.22f,
+        3.0f, 0.07f, 0.05f, 0.08f, 0.09f, 0.12f, 0.65f, 0.30f, 0.45f);
     const BaConfig ba = pipeline->GetBaConfig();
     EXPECT_TRUE(ba.enabled);
     EXPECT_TRUE(ba.enable_global_ba);
@@ -1153,6 +1154,15 @@ TEST(ScanConfigEngineTest, BaAndExportMultiViewRefinementConfigForwardAndClampVi
     EXPECT_FLOAT_EQ(ba.loop_surface_max_angle_deg, 50.0f);
     EXPECT_FLOAT_EQ(ba.loop_surface_min_covisibility, 0.42f);
     EXPECT_EQ(ba.loop_surface_min_anchors, 16u);
+    EXPECT_FLOAT_EQ(ba.max_affine_scale, 3.0f);
+    EXPECT_DOUBLE_EQ(ba.metric_anchor_sigma, 0.07f);
+    EXPECT_DOUBLE_EQ(ba.surface_plane_sigma_m, 0.05f);
+    EXPECT_DOUBLE_EQ(ba.surface_inv_depth_sigma, 0.08f);
+    EXPECT_DOUBLE_EQ(ba.surface_huber_delta, 0.09f);
+    EXPECT_DOUBLE_EQ(ba.surface_loop_dcs_delta, 0.12f);
+    EXPECT_FLOAT_EQ(ba.surface_min_normal_cos, 0.65f);
+    EXPECT_FLOAT_EQ(ba.local_surface_min_covisibility, 0.30f);
+    EXPECT_FLOAT_EQ(ba.non_adjacent_surface_min_covisibility, 0.45f);
     EXPECT_FLOAT_EQ(ba.min_affine_scale, 0.30f);
     EXPECT_DOUBLE_EQ(ba.min_inv_depth_m, 0.22f);
 

@@ -86,7 +86,16 @@ class ScanConfigRepositoryTest {
                 loopSurfaceMinCovisibility = 0.44f,
                 loopSurfaceMinAnchors = 18,
                 minAffineScale = 0.30f,
-                minInvDepthM = 0.25f
+                minInvDepthM = 0.25f,
+                maxAffineScale = 3.10f,
+                metricAnchorSigma = 0.09f,
+                surfacePlaneSigmaM = 0.06f,
+                surfaceInvDepthSigma = 0.11f,
+                surfaceHuberDelta = 0.08f,
+                surfaceLoopDcsDelta = 0.15f,
+                surfaceMinNormalCos = 0.70f,
+                localSurfaceMinCovisibility = 0.35f,
+                nonAdjacentSurfaceMinCovisibility = 0.50f
             ),
             sequentialIcpSettings = SequentialIcpSettings(
                 enabled = false,

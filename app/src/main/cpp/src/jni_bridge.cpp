@@ -955,7 +955,16 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     jfloat loop_surface_min_covisibility,
     jint loop_surface_min_anchors,
     jfloat min_affine_scale,
-    jfloat min_inv_depth_m) {
+    jfloat min_inv_depth_m,
+    jfloat max_affine_scale,
+    jfloat metric_anchor_sigma,
+    jfloat surface_plane_sigma_m,
+    jfloat surface_inv_depth_sigma,
+    jfloat surface_huber_delta,
+    jfloat surface_loop_dcs_delta,
+    jfloat surface_min_normal_cos,
+    jfloat local_surface_min_covisibility,
+    jfloat non_adjacent_surface_min_covisibility) {
     auto* pipeline = pocketscan::FromHandle(handle);
     if (pipeline == nullptr) {
         return;
@@ -980,6 +989,15 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetBaConfig(
     cfg.loop_surface_min_anchors = static_cast<size_t>(std::max(0, static_cast<int>(loop_surface_min_anchors)));
     cfg.min_affine_scale = static_cast<float>(min_affine_scale);
     cfg.min_inv_depth_m = static_cast<double>(min_inv_depth_m);
+    cfg.max_affine_scale = static_cast<float>(max_affine_scale);
+    cfg.metric_anchor_sigma = static_cast<double>(metric_anchor_sigma);
+    cfg.surface_plane_sigma_m = static_cast<double>(surface_plane_sigma_m);
+    cfg.surface_inv_depth_sigma = static_cast<double>(surface_inv_depth_sigma);
+    cfg.surface_huber_delta = static_cast<double>(surface_huber_delta);
+    cfg.surface_loop_dcs_delta = static_cast<double>(surface_loop_dcs_delta);
+    cfg.surface_min_normal_cos = static_cast<float>(surface_min_normal_cos);
+    cfg.local_surface_min_covisibility = static_cast<float>(local_surface_min_covisibility);
+    cfg.non_adjacent_surface_min_covisibility = static_cast<float>(non_adjacent_surface_min_covisibility);
     pipeline->SetBaConfig(cfg);
     LOGI("nativeSetBaConfig: enabled=%d, global_ba=%d, lock_shift=%d, covis_lba=%d, surf_pose_drift=%d, max_scale_dev=%.2f, surf_w=%.2f, vio_w=%.2f, sw_int=%d, sw_size=%d, global_iters=%d",
          cfg.enabled ? 1 : 0, cfg.enable_global_ba ? 1 : 0, cfg.lock_depth_shift ? 1 : 0,
