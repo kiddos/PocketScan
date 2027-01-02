@@ -1192,7 +1192,8 @@ TEST(ScanConfigEngineTest, BaAndExportMultiViewRefinementConfigForwardAndClampVi
     Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMultiViewRefinementConfig(
         env, nullptr, handle,
         JNI_FALSE, 8, 0.05f, 3.2f, 0.35f,
-        0.08f, 0.09f, 3.0f, 3, 4, JNI_FALSE, 0.10f);
+        0.08f, 0.09f, 3.0f, 3, 4, JNI_FALSE, 0.10f,
+        0.08f, 0.16f, 0.32f);
     auto mv = pipeline->GetExportMultiViewRefinementConfig();
     EXPECT_FALSE(mv.enabled);
     EXPECT_EQ(mv.max_neighbors, 8);
@@ -1206,12 +1207,16 @@ TEST(ScanConfigEngineTest, BaAndExportMultiViewRefinementConfigForwardAndClampVi
     EXPECT_EQ(mv.min_unsupported_obs_views, 4);
     EXPECT_FALSE(mv.enable_consensus_fusion);
     EXPECT_FLOAT_EQ(mv.max_fusion_shift_rel, 0.10f);
+    EXPECT_FLOAT_EQ(mv.min_valid_depth_m, 0.08f);
+    EXPECT_FLOAT_EQ(mv.cont_depth_rel_tol, 0.16f);
+    EXPECT_FLOAT_EQ(mv.covis_overlap_rel_tol, 0.32f);
 
     // Verify out-of-range MV refinement values are clamped safely
     Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMultiViewRefinementConfig(
         env, nullptr, handle,
         JNI_TRUE, 99, -1.0f, 50.0f, 5.0f,
-        -0.5f, 2.0f, 99.0f, 0, 99, JNI_TRUE, 1.5f);
+        -0.5f, 2.0f, 99.0f, 0, 99, JNI_TRUE, 1.5f,
+        -0.5f, 0.9f, 1.2f);
     mv = pipeline->GetExportMultiViewRefinementConfig();
     EXPECT_TRUE(mv.enabled);
     EXPECT_EQ(mv.max_neighbors, 16);
@@ -1225,6 +1230,9 @@ TEST(ScanConfigEngineTest, BaAndExportMultiViewRefinementConfigForwardAndClampVi
     EXPECT_EQ(mv.min_unsupported_obs_views, 12);
     EXPECT_TRUE(mv.enable_consensus_fusion);
     EXPECT_FLOAT_EQ(mv.max_fusion_shift_rel, 0.30f);
+    EXPECT_FLOAT_EQ(mv.min_valid_depth_m, 0.01f);
+    EXPECT_FLOAT_EQ(mv.cont_depth_rel_tol, 0.40f);
+    EXPECT_FLOAT_EQ(mv.covis_overlap_rel_tol, 0.60f);
 
     Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeDestroyEngine(
         env, nullptr, handle);

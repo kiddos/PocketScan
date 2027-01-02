@@ -24,6 +24,13 @@ struct ExportMultiViewRefinementConfig {
     int min_unsupported_obs_views = 3;
     bool enable_consensus_fusion = true;
     float max_fusion_shift_rel = 0.06f;
+    float min_valid_depth_m = 0.05f;
+    float cont_depth_rel_tol = 0.12f;
+    float covis_overlap_rel_tol = 0.25f;
+    float min_covisibility_score = 0.15f;
+    float min_alignment_confidence = 0.05f;
+    float strong_fsv_conf_margin = 0.10f;
+    int min_seethrough_reject_views = 2;
 };
 
 struct MultiViewRefinementStats {

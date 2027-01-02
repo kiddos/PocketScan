@@ -20,6 +20,36 @@ namespace pocketscan {
 
 namespace {
 
+constexpr int kWorkerPauseTimeoutMs = 5000;
+constexpr int kDefaultNumCpuThreads = 4;
+constexpr float kMaxDelegateWarmupMs = 2500.0f;
+constexpr float kRoiLargeDiagThreshM = 2.60f;
+constexpr float kRoiLargeDepthDiagFactor = 0.80f;
+constexpr float kRoiLargeDepthMinM = 2.50f;
+constexpr float kRoiLargeDepthMaxM = 4.50f;
+constexpr float kRecoveredDepthMarginM = 0.60f;
+constexpr float kLoopTransRoiDiagFactor = 0.18f;
+constexpr float kLoopTransDepthFactor = 0.20f;
+constexpr float kLoopTransMaxM = 0.90f;
+constexpr float kMinMaxDepthSettingM = 0.50f;
+constexpr float kMaxMaxDepthSettingM = 6.00f;
+constexpr float kMinMinDepthSettingM = 0.02f;
+constexpr float kMinDepthRangeSpanM = 0.10f;
+constexpr float kDefaultMaxAuxPointDepthM = 4.50f;
+constexpr size_t kMinPreviewTriangles = 1000;
+constexpr int kPreviewClusterMaxAttempts = 3;
+constexpr double kPreviewClusterGrowthFactor = 1.45;
+constexpr uint16_t kHwDepthMinMm = 100;
+constexpr uint16_t kHwDepthMaxMm = 3000;
+constexpr float kHwDepthSilhouetteGradMPerPx = 0.04f;
+constexpr float kReintPoseCorrThreshM = 0.002f;
+constexpr float kReintScaleCorrThreshPct = 0.5f;
+constexpr int kSlidingWindowMinSize = 4;
+constexpr int kSlidingWindowMaxIters = 8;
+constexpr size_t kAuxSiftMaxPoints = 512;
+constexpr size_t kAuxSiftRecentKfs = 4;
+constexpr size_t kMinBootstrapSift2dKps = 8;
+
 std::string DeriveModelToken(const std::string& model_asset_path, const std::string& current_token) {
     if (!current_token.empty() && current_token != DepthEstimator::kDefaultModelToken) {
         return current_token;
@@ -97,7 +127,7 @@ bool ResolveDepthModelConfig(
     out_opts = config.depth_options;
     out_opts.model_token =
         DeriveModelToken(out_model_path, out_opts.model_token);
-    out_opts.num_cpu_threads = 4;
+    out_opts.num_cpu_threads = kDefaultNumCpuThreads;
 #ifdef __ANDROID__
     // LiteRT 2.5 CompiledModel GPU (OpenCL/GL MLDrift) natively accelerates ViT ops
     // (BATCH_MATMUL, GELU, LayerNorm); warmup guard falls back to CPU if GPU is slow.
@@ -106,7 +136,7 @@ bool ResolveDepthModelConfig(
     out_opts.enable_xnnpack_fallback = true;
     out_opts.skip_vit_gpu_nnapi = false;
     out_opts.enable_delegate_warmup_guard = true;
-    out_opts.max_delegate_warmup_ms = 2500.0f;
+    out_opts.max_delegate_warmup_ms = kMaxDelegateWarmupMs;
 #else
     out_opts.enable_gpu_delegate = false;
     out_opts.enable_nnapi_fallback = false;
@@ -252,7 +282,7 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
         std::unique_lock<std::mutex> lock(worker_mutex_);
         const bool paused_idle = idle_cv_.wait_for(
             lock,
-            std::chrono::milliseconds(5000),
+            std::chrono::milliseconds(kWorkerPauseTimeoutMs),
             [this]() {
                 return (!depth_in_flight_.load(std::memory_order_seq_cst) &&
                         !tsdf_in_flight_.load(std::memory_order_seq_cst)) ||
@@ -426,13 +456,19 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
     tsdf_manager_.SetRoiBoundingBox(roi_box_world);
     if (!roi_box_world.isEmpty()) {
         const float roi_diag = roi_box_world.sizes().norm();
-        if (roi_diag > 2.60f) {
-            const float max_valid = std::clamp(roi_diag * 0.80f, 2.50f, 4.50f);
+        if (roi_diag > kRoiLargeDiagThreshM) {
+            const float max_valid = std::clamp(
+                roi_diag * kRoiLargeDepthDiagFactor, kRoiLargeDepthMinM, kRoiLargeDepthMaxM);
             tsdf_manager_.SetMaxIntegrationDepthM(max_valid);
-            metric_aligner_.SetMaxDepthRangeM(max_valid, max_valid + 0.60f);
-            pose_graph_.SetDepthRangeM(min_depth_m_.load(std::memory_order_relaxed), max_valid, max_valid + 0.60f);
-            const float max_loop_trans =
-                std::clamp(roi_diag * 0.18f, LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM, 0.90f);
+            metric_aligner_.SetMaxDepthRangeM(max_valid, max_valid + kRecoveredDepthMarginM);
+            pose_graph_.SetDepthRangeM(
+                min_depth_m_.load(std::memory_order_relaxed),
+                max_valid,
+                max_valid + kRecoveredDepthMarginM);
+            const float max_loop_trans = std::clamp(
+                roi_diag * kLoopTransRoiDiagFactor,
+                LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM,
+                kLoopTransMaxM);
             loop_icp_refiner_.SetMaxLoopTranslationM(max_loop_trans);
             bundle_adjuster_.SetMaxLoopTranslationM(max_loop_trans);
             KeyframeGatekeeperConfig gk_cfg = arcore_tracker_.GetGatekeeperConfig();
@@ -452,7 +488,7 @@ void ReconstructionPipeline::SetRoiBoundingBox(const Eigen::AlignedBox3f& roi_bo
             bundle_adjuster_.SetMaxLoopTranslationM(
                 LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM);
             KeyframeGatekeeperConfig gk_cfg = arcore_tracker_.GetGatekeeperConfig();
-            gk_cfg.max_auxiliary_point_depth_m = 4.50f;
+            gk_cfg.max_auxiliary_point_depth_m = kDefaultMaxAuxPointDepthM;
             arcore_tracker_.SetGatekeeperConfig(gk_cfg);
         }
         LOGI("SetRoiBoundingBox: min=(%.2f,%.2f,%.2f), max=(%.2f,%.2f,%.2f), diag=%.2fm",
@@ -468,12 +504,17 @@ void ReconstructionPipeline::SetRoiClippingEnabled(bool enabled) {
 }
 
 void ReconstructionPipeline::SetMaxDepthMeters(float max_depth_m) {
-    const float clamped = std::clamp(max_depth_m, 0.50f, 6.00f);
+    const float clamped = std::clamp(max_depth_m, kMinMaxDepthSettingM, kMaxMaxDepthSettingM);
     tsdf_manager_.SetMaxIntegrationDepthM(clamped);
-    metric_aligner_.SetMaxDepthRangeM(clamped, clamped + 0.60f);
-    pose_graph_.SetDepthRangeM(min_depth_m_.load(std::memory_order_relaxed), clamped, clamped + 0.60f);
-    const float max_loop_trans =
-        std::clamp(clamped * 0.20f, LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM, 0.90f);
+    metric_aligner_.SetMaxDepthRangeM(clamped, clamped + kRecoveredDepthMarginM);
+    pose_graph_.SetDepthRangeM(
+        min_depth_m_.load(std::memory_order_relaxed),
+        clamped,
+        clamped + kRecoveredDepthMarginM);
+    const float max_loop_trans = std::clamp(
+        clamped * kLoopTransDepthFactor,
+        LoopClosureIcpRefiner::kDefaultMaxLoopTranslationM,
+        kLoopTransMaxM);
     loop_icp_refiner_.SetMaxLoopTranslationM(max_loop_trans);
     bundle_adjuster_.SetMaxLoopTranslationM(max_loop_trans);
     KeyframeGatekeeperConfig gk_cfg = arcore_tracker_.GetGatekeeperConfig();
@@ -484,13 +525,16 @@ void ReconstructionPipeline::SetMaxDepthMeters(float max_depth_m) {
 
 void ReconstructionPipeline::SetMinDepthMeters(float min_depth_m) {
     const float max_d = tsdf_manager_.GetMaxIntegrationDepthM();
-    const float clamped = std::clamp(min_depth_m, 0.02f, std::max(0.05f, max_d - 0.10f));
+    const float clamped = std::clamp(
+        min_depth_m,
+        kMinMinDepthSettingM,
+        std::max(0.05f, max_d - kMinDepthRangeSpanM));
     min_depth_m_.store(clamped, std::memory_order_relaxed);
     tsdf_manager_.SetMinIntegrationDepthM(clamped);
     MetricDepthAlignerConfig cfg = metric_aligner_.GetConfig();
     cfg.min_valid_depth_m = clamped;
     metric_aligner_.SetConfig(cfg);
-    pose_graph_.SetDepthRangeM(clamped, max_d, max_d + 0.60f);
+    pose_graph_.SetDepthRangeM(clamped, max_d, max_d + kRecoveredDepthMarginM);
     LOGI("SetMinDepthMeters: min_depth=%.2fm", clamped);
 }
 
@@ -512,7 +556,7 @@ void ReconstructionPipeline::SetPreviewMeshConfig(
     int keyframe_interval,
     int64_t min_interval_ms) noexcept {
     preview_mesh_max_triangles_.store(
-        std::max<size_t>(1000, max_triangles), std::memory_order_relaxed);
+        std::max(kMinPreviewTriangles, max_triangles), std::memory_order_relaxed);
     preview_mesh_keyframe_interval_.store(
         std::max(1, keyframe_interval), std::memory_order_relaxed);
     preview_mesh_min_interval_ms_.store(
@@ -714,7 +758,7 @@ void ReconstructionPipeline::ResetVolume() {
         std::unique_lock<std::mutex> lock(worker_mutex_);
         idle_cv_.wait_for(
             lock,
-            std::chrono::milliseconds(5000),
+            std::chrono::milliseconds(kWorkerPauseTimeoutMs),
             [this]() {
                 return (!depth_in_flight_.load(std::memory_order_seq_cst) &&
                         !tsdf_in_flight_.load(std::memory_order_seq_cst)) ||
@@ -854,7 +898,7 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
         std::unique_lock<std::mutex> lock(worker_mutex_);
         const bool paused_ok = idle_cv_.wait_for(
             lock,
-            std::chrono::milliseconds(5000),
+            std::chrono::milliseconds(kWorkerPauseTimeoutMs),
             [this]() {
                 return (!depth_in_flight_.load(std::memory_order_seq_cst) &&
                         !tsdf_in_flight_.load(std::memory_order_seq_cst)) ||
@@ -925,7 +969,8 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
             bundle_adjuster_.OptimizePoseGraph(pose_graph_, ba_cfg.global_iterations);
         ba_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_ba_start).count();
         const bool will_reintegrate = opt.converged &&
-            (opt.max_pose_correction_m > 0.002f || opt.max_scale_correction_pct > 0.5f);
+            (opt.max_pose_correction_m > kReintPoseCorrThreshM ||
+             opt.max_scale_correction_pct > kReintScaleCorrThreshPct);
         LOGI("ExtractAndExportMesh GlobalBA: converged=%d, loops=%zu, max_pose_corr=%.1fmm, max_scale_corr=%.1f%%, will_reintegrate=%d, %.1fms",
              opt.converged ? 1 : 0, opt.num_loop_closures,
              opt.max_pose_correction_m * 1000.0f, opt.max_scale_correction_pct,
@@ -1325,7 +1370,7 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
         std::vector<ClusterAccum> clusters;
         std::vector<int32_t> candidate_indices;
 
-        for (int attempt = 0; attempt < 3; ++attempt) {
+        for (int attempt = 0; attempt < kPreviewClusterMaxAttempts; ++attempt) {
             clusters.clear();
             candidate_indices.clear();
             std::unordered_map<uint64_t, int32_t> cell_map;
@@ -1374,7 +1419,7 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
             if (candidate_indices.size() / 3u <= max_preview_tris) {
                 break;
             }
-            cell_size *= 1.45;
+            cell_size *= kPreviewClusterGrowthFactor;
         }
 
         if (candidate_indices.size() / 3u > max_preview_tris) {
@@ -1449,13 +1494,14 @@ void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packe
 
     for (size_t i = 0; i < num_pixels; ++i) {
         const uint16_t d_mm = depth_mm_ptr[i];
-        if (d_mm >= 100 && d_mm <= 3000) {
+        if (d_mm >= kHwDepthMinMm && d_mm <= kHwDepthMaxMm) {
             metric_depth[i] = static_cast<float>(d_mm) * 0.001f;
             valid_points++;
         }
     }
 
-    MetricDepthAligner::ApplySobelSilhouetteMask(metric_depth.data(), depth_w, depth_h, 0.04f);
+    MetricDepthAligner::ApplySobelSilhouetteMask(
+        metric_depth.data(), depth_w, depth_h, kHwDepthSilhouetteGradMPerPx);
 
     std::vector<uint8_t> resized_rgb(num_pixels * 3u, 0);
     if (!packet.rgb_full.empty() && packet.cpu_intrinsics.width > 0 && packet.cpu_intrinsics.height > 0) {
@@ -1693,7 +1739,7 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
         std::memory_order_relaxed);
 
     if (!align_res.valid) {
-        if (used_sift_fallback && sift_anchors.extracted_2d_keypoints.size() >= 8) {
+        if (used_sift_fallback && sift_anchors.extracted_2d_keypoints.size() >= kMinBootstrapSift2dKps) {
             sift_anchor_estimator_.AddBootstrapSiftFrame(
                 packet.frame_id,
                 packet.T_wc,
@@ -1762,7 +1808,7 @@ void ReconstructionPipeline::ProcessTsdfQueueItem(TsdfQueueItem&& item) {
             item.precomputed_2d_sift.empty() ? nullptr : &item.precomputed_2d_sift);
         loop_icp_refiner_.ProcessNewKeyframe(pose_graph_, idx);
         arcore_tracker_.SetAuxiliaryWorldPoints(
-            sift_anchor_estimator_.GetRecentSiftPoints(pose_graph_, 512, 4));
+            sift_anchor_estimator_.GetRecentSiftPoints(pose_graph_, kAuxSiftMaxPoints, kAuxSiftRecentKfs));
     }
     ProcessMetricKeyframeOnTsdfWorker(item.metric_kf);
 }
@@ -1803,8 +1849,8 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
         const PoseGraphOptimizationResult sw_opt =
             bundle_adjuster_.OptimizeSlidingWindow(
                 pose_graph_,
-                static_cast<size_t>(std::max(4, ba_cfg.sliding_window_size)),
-                /*max_iterations=*/8);
+                static_cast<size_t>(std::max(kSlidingWindowMinSize, ba_cfg.sliding_window_size)),
+                /*max_iterations=*/kSlidingWindowMaxIters);
         if (sw_opt.converged) {
             LOGI("TsdfWorker: sliding-window BA converged at kf=%d (max_pose_corr=%.1fmm, max_scale_corr=%.1f%%, loops=%zu)",
                  integrated_count, sw_opt.max_pose_correction_m * 1000.0f,
@@ -1816,7 +1862,7 @@ void ReconstructionPipeline::ProcessMetricKeyframeOnTsdfWorker(const MetricKeyfr
                 metric_aligner_.UpdateReferenceKeyframePose(latest_T_wc, latest_a, latest_b);
             }
             arcore_tracker_.SetAuxiliaryWorldPoints(
-                sift_anchor_estimator_.GetRecentSiftPoints(pose_graph_, 512, 4));
+                sift_anchor_estimator_.GetRecentSiftPoints(pose_graph_, kAuxSiftMaxPoints, kAuxSiftRecentKfs));
         } else {
             LOGW("TsdfWorker: sliding-window BA did not converge at kf=%d", integrated_count);
         }

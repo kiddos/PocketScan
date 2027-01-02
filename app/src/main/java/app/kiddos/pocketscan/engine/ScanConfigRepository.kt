@@ -150,6 +150,9 @@ object ScanConfigPrefsCodec {
     private const val KEY_MV_MIN_UNSUPPORTED_OBS_VIEWS = "mv.min_unsupported_obs_views"
     private const val KEY_MV_ENABLE_CONSENSUS_FUSION = "mv.enable_consensus_fusion"
     private const val KEY_MV_MAX_FUSION_SHIFT_REL = "mv.max_fusion_shift_rel"
+    private const val KEY_MV_MIN_VALID_DEPTH_M = "mv.min_valid_depth_m"
+    private const val KEY_MV_CONT_DEPTH_REL_TOL = "mv.cont_depth_rel_tol"
+    private const val KEY_MV_COVIS_OVERLAP_REL_TOL = "mv.covis_overlap_rel_tol"
 
     // MeshExportOptions (12 fields)
     private const val KEY_EXPORT_MODE = "export.mode"
@@ -252,7 +255,10 @@ object ScanConfigPrefsCodec {
             minFsvRejectViews = storage.getInt(KEY_MV_MIN_FSV_REJECT_VIEWS, dMv.minFsvRejectViews),
             minUnsupportedObsViews = storage.getInt(KEY_MV_MIN_UNSUPPORTED_OBS_VIEWS, dMv.minUnsupportedObsViews),
             enableConsensusFusion = storage.getBoolean(KEY_MV_ENABLE_CONSENSUS_FUSION, dMv.enableConsensusFusion),
-            maxFusionShiftRel = storage.getFloat(KEY_MV_MAX_FUSION_SHIFT_REL, dMv.maxFusionShiftRel)
+            maxFusionShiftRel = storage.getFloat(KEY_MV_MAX_FUSION_SHIFT_REL, dMv.maxFusionShiftRel),
+            minValidDepthM = storage.getFloat(KEY_MV_MIN_VALID_DEPTH_M, dMv.minValidDepthM).coerceIn(0.01f, 0.50f),
+            contDepthRelTol = storage.getFloat(KEY_MV_CONT_DEPTH_REL_TOL, dMv.contDepthRelTol).coerceIn(0.02f, 0.40f),
+            covisOverlapRelTol = storage.getFloat(KEY_MV_COVIS_OVERLAP_REL_TOL, dMv.covisOverlapRelTol).coerceIn(0.05f, 0.60f)
         )
 
         val exp = MeshExportOptions(
@@ -401,6 +407,9 @@ object ScanConfigPrefsCodec {
             putInt(KEY_MV_MIN_UNSUPPORTED_OBS_VIEWS, mv.minUnsupportedObsViews)
             putBoolean(KEY_MV_ENABLE_CONSENSUS_FUSION, mv.enableConsensusFusion)
             putFloat(KEY_MV_MAX_FUSION_SHIFT_REL, mv.maxFusionShiftRel)
+            putFloat(KEY_MV_MIN_VALID_DEPTH_M, mv.minValidDepthM)
+            putFloat(KEY_MV_CONT_DEPTH_REL_TOL, mv.contDepthRelTol)
+            putFloat(KEY_MV_COVIS_OVERLAP_REL_TOL, mv.covisOverlapRelTol)
 
             putInt(KEY_EXPORT_MODE, exp.mode.ordinal)
             putFloat(KEY_EXPORT_PLANE_CUT_RATIO, exp.planeCutHeightRatio)

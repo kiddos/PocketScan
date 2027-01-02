@@ -12,6 +12,27 @@
 
 namespace pocketscan {
 
+struct SiftAnchorConfig {
+    size_t max_bootstrap_frames = 4;
+    int min_image_dim = 16;
+    size_t min_keypoints_2d = 4;
+    size_t max_recent_nodes = 6;
+    size_t latest_sift_search_nodes = 3;
+    float min_baseline_m = 0.03f;
+    float preferred_baseline_cap_m = 0.35f;
+    float lowe_ratio = 0.75f;
+    double max_tri_reproj_err_px = 3.0;
+    double tri_conf_parallax_norm_deg = 8.0;
+    float tri_conf_min = 0.25f;
+    float tri_conf_max = 0.80f;
+    float tri_err_conf_min = 0.45f;
+    float landmark_min_depth_weight = 0.2f;
+    float landmark_max_reproj_err_px = 12.0f;
+    float landmark_conf_scale = 0.45f;
+    float landmark_conf_min = 0.20f;
+    float landmark_conf_max = 0.55f;
+};
+
 /**
  * Maintains bounded bootstrap 2D SIFT frames and estimates metric 3D SIFT
  * alignment anchors against recent aligned PoseGraph keyframes.

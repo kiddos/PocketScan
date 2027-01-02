@@ -764,4 +764,25 @@ object ParameterHints {
         significance = "Maximum number of well-aligned keyframes retained in the online TSDF spatial reference bank for multi-view geometric consistency checks.",
         howToChange = "Drag the slider in Settings → Multi-View. Lower to save memory during long scans; raise for broader multi-view coverage."
     )
+
+    val mvMinValidDepthM = ParameterHint(
+        title = "MV Min Valid Depth",
+        defaultAndRange = "Default: 0.05 m • Range: 0.01 m – 0.50 m (0.01 m step)",
+        significance = "Minimum depth threshold accepted when sampling neighbor views during export-time multi-view consistency checking and consensus fusion.",
+        howToChange = "Drag the slider in Settings → Multi-View. Raise slightly if near-field artifacts contaminate multi-view checks."
+    )
+
+    val mvContDepthRelTol = ParameterHint(
+        title = "MV Continuity Depth Tolerance",
+        defaultAndRange = "Default: 12% • Range: 2% – 40% (1% step)",
+        significance = "Relative depth difference allowed between adjacent pixels in a neighbor view to treat them as a continuous surface (prevents widening checks across occlusion cliffs).",
+        howToChange = "Drag the slider in Settings → Multi-View. Lower for sharper silhouettes; raise on steep oblique surfaces."
+    )
+
+    val mvCovisOverlapRelTol = ParameterHint(
+        title = "MV Covisibility Overlap Tolerance",
+        defaultAndRange = "Default: 25% • Range: 5% – 60% (1% step)",
+        significance = "Relative depth agreement tolerance used when scoring view-pair covisibility overlap to select the best neighbor keyframes.",
+        howToChange = "Drag the slider in Settings → Multi-View. Tighten when poses are very accurate; loosen for larger depth scale jitter."
+    )
 }

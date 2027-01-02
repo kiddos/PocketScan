@@ -281,7 +281,10 @@ data class ExportMultiViewRefinementSettings(
     val minFsvRejectViews: Int = 2,
     val minUnsupportedObsViews: Int = 3,
     val enableConsensusFusion: Boolean = true,
-    val maxFusionShiftRel: Float = 0.06f
+    val maxFusionShiftRel: Float = 0.06f,
+    val minValidDepthM: Float = 0.05f,
+    val contDepthRelTol: Float = 0.12f,
+    val covisOverlapRelTol: Float = 0.25f
 )
 
 /**

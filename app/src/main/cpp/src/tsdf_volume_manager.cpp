@@ -22,6 +22,49 @@
 
 namespace pocketscan {
 
+namespace {
+
+constexpr double kBytesPerMiB = 1024.0 * 1024.0;
+constexpr float kDefaultRoiHalfExtentM = 1.5f;
+constexpr float kMinIntegrationDepthFloorM = 0.02f;
+constexpr float kMaxIntegrationDepthCeilingM = 6.0f;
+constexpr float kDepthRangeMinSpanM = 0.10f;
+constexpr float kMinRefCheckDepthM = 0.05f;
+constexpr float kOcclusionPxMin = 1.5f;
+constexpr float kOcclusionPxBase = 2.0f;
+constexpr float kOcclusionPxRefWidth = 256.0f;
+constexpr float kSlopeContDepthRelTol = 0.12f;
+constexpr float kSpatialRefMinConf = 0.50f;
+constexpr int kSpatialRefMinFrameGap = 4;
+constexpr float kSpatialRefMinFwdDot = 0.25f;
+constexpr float kSpatialRefMaxDistM = 2.5f;
+constexpr size_t kSpatialRefMaxSelected = 2;
+constexpr float kSpatialRefStoreMinWeight = 0.45f;
+constexpr float kSpatialRefSpacingTransM = 0.20f;
+constexpr float kSpatialRefSpacingFwdDot = 0.94f;
+constexpr int kExtractWeightEarlyKf = 20;
+constexpr float kExtractWeightEarly = 0.25f;
+constexpr int kExtractWeightMidKf = 60;
+constexpr float kExtractWeightMid = 0.35f;
+constexpr float kExtractWeightLate = 0.45f;
+constexpr size_t kPreviewVoxelsLow = 256u * 4096u;
+constexpr size_t kPreviewVoxelsMid = 4000u * 4096u;
+constexpr float kPreviewTruncToVoxelFactor = 3.5f;
+constexpr size_t kIslandMaxMinClusterTris = 2500;
+constexpr size_t kIslandMinClusterTrisFloor = 50;
+constexpr size_t kIslandMaxTriDivisor = 10;
+constexpr size_t kIslandMedLogThreshold = 500;
+constexpr int kFallbackEnvelopeMaxGridDim = 48;
+
+#ifdef __ANDROID__
+constexpr size_t kMinRamBudgetBytes = 384u * 1024u * 1024u;
+constexpr size_t kMaxRamBudgetBytes = 1024u * 1024u * 1024u;
+constexpr size_t kFallbackRamBudgetBytes = 512u * 1024u * 1024u;
+constexpr size_t kRamBudgetDivisor = 8u;
+#endif
+
+}  // namespace
+
 size_t TsdfVolumeManager::GetDefaultMaxMemoryBytes() noexcept {
 #ifdef __ANDROID__
     const long pages = sysconf(_SC_PHYS_PAGES);
@@ -29,11 +72,9 @@ size_t TsdfVolumeManager::GetDefaultMaxMemoryBytes() noexcept {
     if (pages > 0 && page_size > 0) {
         const size_t total_ram =
             static_cast<size_t>(pages) * static_cast<size_t>(page_size);
-        constexpr size_t kMinBudget = 384u * 1024u * 1024u;
-        constexpr size_t kMaxBudget = 1024u * 1024u * 1024u;
-        return std::clamp(total_ram / 8u, kMinBudget, kMaxBudget);
+        return std::clamp(total_ram / kRamBudgetDivisor, kMinRamBudgetBytes, kMaxRamBudgetBytes);
     }
-    return 512u * 1024u * 1024u;
+    return kFallbackRamBudgetBytes;
 #else
     return 0u;
 #endif
@@ -55,8 +96,8 @@ TsdfVolumeManager::TsdfVolumeManager(
           volume_unit_resolution,
           depth_sampling_stride)),
       roi_box_world_(
-          Eigen::Vector3f(-1.5f, -1.5f, -1.5f),
-          Eigen::Vector3f(1.5f, 1.5f, 1.5f)),
+          Eigen::Vector3f(-kDefaultRoiHalfExtentM, -kDefaultRoiHalfExtentM, -kDefaultRoiHalfExtentM),
+          Eigen::Vector3f(kDefaultRoiHalfExtentM, kDefaultRoiHalfExtentM, kDefaultRoiHalfExtentM)),
       max_memory_bytes_(GetDefaultMaxMemoryBytes()) {
     volume_->SetMaxMemoryBytes(max_memory_bytes_);
 }
@@ -192,7 +233,8 @@ size_t TsdfVolumeManager::GetMaxSpatialRefBankSize() const {
 
 void TsdfVolumeManager::SetMaxIntegrationDepthM(float max_depth_m) {
     std::lock_guard<std::mutex> lock(volume_mutex_);
-    max_integration_depth_m_ = std::clamp(max_depth_m, min_integration_depth_m_ + 0.10f, 6.0f);
+    max_integration_depth_m_ = std::clamp(
+        max_depth_m, min_integration_depth_m_ + kDepthRangeMinSpanM, kMaxIntegrationDepthCeilingM);
 }
 
 float TsdfVolumeManager::GetMaxIntegrationDepthM() const {
@@ -202,7 +244,8 @@ float TsdfVolumeManager::GetMaxIntegrationDepthM() const {
 
 void TsdfVolumeManager::SetMinIntegrationDepthM(float min_depth_m) {
     std::lock_guard<std::mutex> lock(volume_mutex_);
-    min_integration_depth_m_ = std::clamp(min_depth_m, 0.02f, max_integration_depth_m_ - 0.10f);
+    min_integration_depth_m_ = std::clamp(
+        min_depth_m, kMinIntegrationDepthFloorM, max_integration_depth_m_ - kDepthRangeMinSpanM);
 }
 
 float TsdfVolumeManager::GetMinIntegrationDepthM() const {
@@ -388,7 +431,7 @@ void TsdfVolumeManager::PrepareFilteredDepthBufferRefs(
     // of the reference surface point for a "behind the reference surface" observation to
     // count as a genuine conflict rather than an occlusion (scaled from a 256 px base).
     const float occlusion_px_thresh =
-        std::max(1.5f, 2.0f * static_cast<float>(width) / 256.0f);
+        std::max(kOcclusionPxMin, kOcclusionPxBase * static_cast<float>(width) / kOcclusionPxRefWidth);
     const float occlusion_px_thresh_sq = occlusion_px_thresh * occlusion_px_thresh;
 
     size_t consistency_rejected = 0;
@@ -425,7 +468,7 @@ void TsdfVolumeManager::PrepareFilteredDepthBufferRefs(
                 for (const auto& ref : refs) {
                 const Eigen::Vector3f X_c_ref = ref.R_cw * X_w + ref.t_cw;
                 const float z_proj = X_c_ref.z();
-                if (z_proj <= 0.05f) {
+                if (z_proj <= kMinRefCheckDepthM) {
                     continue;
                 }
 
@@ -438,11 +481,11 @@ void TsdfVolumeManager::PrepareFilteredDepthBufferRefs(
 
                 const float d_ref = SampleReferenceDepth(
                     ref.depth_ptr, ref.K.width, ref.K.height, u_ref, v_ref);
-                if (d_ref <= 0.05f) {
+                if (d_ref <= kMinRefCheckDepthM) {
                     continue;
                 }
 
-                // Slope-aware 1-px neighborhood interval (continuous surface guard <= 12%
+                // Slope-aware 1-px neighborhood interval (continuous surface guard
                 // so occlusion cliffs do not widen the interval on silhouettes).
                 float d_ref_min = d_ref;
                 float d_ref_max = d_ref;
@@ -452,11 +495,11 @@ void TsdfVolumeManager::PrepareFilteredDepthBufferRefs(
                 const int v_hi = std::min(ref.K.height - 1, vc + 1);
                 const int u_lo = std::max(0, uc - 1);
                 const int u_hi = std::min(ref.K.width - 1, uc + 1);
-                const float cont_tol = 0.12f * d_ref;
+                const float cont_tol = kSlopeContDepthRelTol * d_ref;
                 for (int nv = v_lo; nv <= v_hi; ++nv) {
                     for (int nu = u_lo; nu <= u_hi; ++nu) {
                         const float d_nb = ref.depth_ptr[nv * ref.K.width + nu];
-                        if (d_nb > 0.05f && std::abs(d_nb - d_ref) <= cont_tol) {
+                        if (d_nb > kMinRefCheckDepthM && std::abs(d_nb - d_ref) <= cont_tol) {
                             d_ref_min = std::min(d_ref_min, d_nb);
                             d_ref_max = std::max(d_ref_max, d_nb);
                         }
@@ -483,7 +526,7 @@ void TsdfVolumeManager::PrepareFilteredDepthBufferRefs(
                         (v_ref - ref.K.cy) * d_ref / ref.K.fy,
                         d_ref);
                     const Eigen::Vector3f p_cur_c = R_cw * (ref.R_wc * p_ref_c + ref.t_wc) + t_cw;
-                    if (p_cur_c.z() > 0.05f) {
+                    if (p_cur_c.z() > kMinRefCheckDepthM) {
                         const float du = (K.fx * p_cur_c.x() / p_cur_c.z() + K.cx) - static_cast<float>(u);
                         const float dv = (K.fy * p_cur_c.y() / p_cur_c.z() + K.cy) - static_cast<float>(v);
                         if (du * du + dv * dv <= occlusion_px_thresh_sq) {
@@ -553,22 +596,22 @@ void TsdfVolumeManager::IntegrateKeyframe(
     if (multi_view_consistency_enabled_ && !spatial_ref_bank_.empty()) {
         const Eigen::Vector3f cur_pos = T_wc.block<3, 1>(0, 3);
         const Eigen::Vector3f cur_fwd = T_wc.block<3, 1>(0, 2);
-        const float min_ref_conf = std::max(0.50f, frame_weight);
+        const float min_ref_conf = std::max(kSpatialRefMinConf, frame_weight);
         std::vector<std::pair<float, const MetricKeyframe*>> cands;
         cands.reserve(spatial_ref_bank_.size());
         for (const auto& ref : spatial_ref_bank_) {
-            if (integrated_keyframe_count_ < static_cast<int>(ref.frame_id) + 4) continue;
+            if (integrated_keyframe_count_ < static_cast<int>(ref.frame_id) + kSpatialRefMinFrameGap) continue;
             if (ref.alignment_confidence < min_ref_conf) continue;
             const Eigen::Vector3f ref_pos = ref.T_wc.block<3, 1>(0, 3);
             const Eigen::Vector3f ref_fwd = ref.T_wc.block<3, 1>(0, 2);
-            if (cur_fwd.dot(ref_fwd) <= 0.25f) continue;
+            if (cur_fwd.dot(ref_fwd) <= kSpatialRefMinFwdDot) continue;
             const float dist = (cur_pos - ref_pos).norm();
-            if (dist > 2.5f) continue;
+            if (dist > kSpatialRefMaxDistM) continue;
             cands.emplace_back(dist, &ref);
         }
         std::sort(cands.begin(), cands.end(),
                   [](const auto& a, const auto& b) { return a.first < b.first; });
-        const size_t n_add = std::min<size_t>(2, cands.size());
+        const size_t n_add = std::min(kSpatialRefMaxSelected, cands.size());
         for (size_t i = 0; i < n_add; ++i) {
             ref_ptrs.push_back(cands[i].second);
         }
@@ -609,13 +652,13 @@ void TsdfVolumeManager::IntegrateKeyframe(
     }
 
     // Maintain lightweight depth-only spatial reference bank for non-sequential consistency
-    if (frame_weight >= 0.45f && roi_accepted > 0 && spatial_ref_bank_.size() < max_spatial_ref_bank_size_) {
+    if (frame_weight >= kSpatialRefStoreMinWeight && roi_accepted > 0 && spatial_ref_bank_.size() < max_spatial_ref_bank_size_) {
         bool spaced = spatial_ref_bank_.empty();
         if (!spaced) {
             const auto& last_ref = spatial_ref_bank_.back();
             const float trans_delta = (T_wc.block<3, 1>(0, 3) - last_ref.T_wc.block<3, 1>(0, 3)).norm();
             const float fwd_dot = T_wc.block<3, 1>(0, 2).dot(last_ref.T_wc.block<3, 1>(0, 2));
-            spaced = (trans_delta >= 0.20f) || (fwd_dot < 0.94f);
+            spaced = (trans_delta >= kSpatialRefSpacingTransM) || (fwd_dot < kSpatialRefSpacingFwdDot);
         }
         if (spaced) {
             MetricKeyframe bank_kf;
@@ -719,9 +762,9 @@ void TsdfVolumeManager::IntegrateKeyframe(const MetricKeyframe& keyframe) {
 
 namespace {
 float ComputeAdaptiveMinExtractWeight(int integrated_keyframe_count) {
-    if (integrated_keyframe_count < 20) return 0.25f;
-    if (integrated_keyframe_count < 60) return 0.35f;
-    return 0.45f;
+    if (integrated_keyframe_count < kExtractWeightEarlyKf) return kExtractWeightEarly;
+    if (integrated_keyframe_count < kExtractWeightMidKf) return kExtractWeightMid;
+    return kExtractWeightLate;
 }
 
 double ComputeMeshSurfaceAreaM2(const open3d::geometry::TriangleMesh& mesh) {
@@ -777,12 +820,12 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::ExtractPrevie
     const size_t res = static_cast<size_t>(std::max(1, volume_->VolumeUnitResolution()));
     const size_t allocated_voxels = blocks * res * res * res;
     int stride = 1;
-    if (allocated_voxels < 256u * 4096u) {
+    if (allocated_voxels < kPreviewVoxelsLow) {
         stride = 1;
-    } else if (allocated_voxels < 4000u * 4096u) {
+    } else if (allocated_voxels < kPreviewVoxelsMid) {
         stride = 2;
     } else {
-        stride = (sdf_trunc_ >= 3.5f * voxel_length_) ? 4 : 2;
+        stride = (sdf_trunc_ >= kPreviewTruncToVoxelFactor * voxel_length_) ? 4 : 2;
     }
     if (out_stride) *out_stride = stride;
     return volume_->ExtractTriangleMesh(
@@ -855,14 +898,15 @@ std::shared_ptr<open3d::geometry::TriangleMesh> TsdfVolumeManager::PostProcessMe
         // Remove tiny floating debris while preserving real multi-thousand-triangle sub-structures
         // (e.g. piano bench) on large 150k+ triangle meshes.
         min_cluster_triangles =
-            std::min<size_t>(2500, std::max<size_t>(50, max_tri / 10));
+            std::min(kIslandMaxMinClusterTris,
+                     std::max(kIslandMinClusterTrisFloor, max_tri / kIslandMaxTriDivisor));
 
         for (size_t cid = 0; cid < cluster_n_triangles.size(); ++cid) {
             const size_t c_tris = cluster_n_triangles[cid];
             if (c_tris < min_cluster_triangles) {
                 const double c_area = (cid < cluster_area.size()) ? cluster_area[cid] : 0.0;
                 removed_total_area_m2 += c_area;
-                if (c_tris >= 500) {
+                if (c_tris >= kIslandMedLogThreshold) {
                     ++removed_med_clusters;
                     removed_med_tris += c_tris;
                     removed_med_area_m2 += c_area;
@@ -1204,7 +1248,7 @@ MeshExportResult TsdfVolumeManager::ExtractAndExportMesh(
                     }
                 }
                 built_env = BuildVisibilityEnvelopeMesh(
-                    *raw_copy_for_env, *keyframes, plane.found ? &plane : nullptr, /*max_grid_dim=*/48);
+                    *raw_copy_for_env, *keyframes, plane.found ? &plane : nullptr, kFallbackEnvelopeMaxGridDim);
                 const double env_ms =
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_env_start).count();
                 LOGI("ExtractAndExportMesh fallback envelope built in %.1fms: (%zu verts, %zu tris)",

@@ -1068,6 +1068,39 @@ class SettingsFragment : Fragment() {
         ) { p ->
             repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(maxFusionShiftRel = 0.01f + p * 0.005f)) }
         }
+
+        addSlider(
+            label = "MV Min Valid Depth",
+            maxProgress = 49,
+            initialProgress = ((mv.minValidDepthM - 0.01f) * 100f).roundToInt().coerceIn(0, 49),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.mvMinValidDepthM,
+            formatValue = { p -> String.format(Locale.US, "%.2f m", 0.01f + p * 0.01f) }
+        ) { p ->
+            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minValidDepthM = 0.01f + p * 0.01f)) }
+        }
+
+        addSlider(
+            label = "MV Continuity Depth Tolerance",
+            maxProgress = 38,
+            initialProgress = ((mv.contDepthRelTol - 0.02f) * 100f).roundToInt().coerceIn(0, 38),
+            valueColor = "#34D399",
+            hint = ParameterHints.mvContDepthRelTol,
+            formatValue = { p -> "${2 + p}%" }
+        ) { p ->
+            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(contDepthRelTol = (2 + p) / 100f)) }
+        }
+
+        addSlider(
+            label = "MV Covisibility Overlap Tolerance",
+            maxProgress = 55,
+            initialProgress = ((mv.covisOverlapRelTol - 0.05f) * 100f).roundToInt().coerceIn(0, 55),
+            valueColor = "#FBBF24",
+            hint = ParameterHints.mvCovisOverlapRelTol,
+            formatValue = { p -> "${5 + p}%" }
+        ) { p ->
+            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(covisOverlapRelTol = (5 + p) / 100f)) }
+        }
     }
 
     // -------------------------------------------------------------------------

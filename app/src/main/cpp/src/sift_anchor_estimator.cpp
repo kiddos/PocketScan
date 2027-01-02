@@ -8,6 +8,18 @@
 
 namespace pocketscan {
 
+namespace {
+
+constexpr double kPiD = 3.14159265358979323846;
+constexpr double kDegToRadD = kPiD / 180.0;
+constexpr double kRadToDegD = 180.0 / kPiD;
+constexpr float kMinCosAngle = 0.42261826f;  // cos(65 deg)
+constexpr double kMinParallaxRad = 2.0 * kDegToRadD;
+constexpr double kMaxParallaxRad = 65.0 * kDegToRadD;
+constexpr double kTriangulationDetEps = 1e-4;
+
+}  // namespace
+
 void SiftAnchorEstimator::Reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     bootstrap_sift_frames_.clear();
@@ -22,7 +34,8 @@ void SiftAnchorEstimator::AddBootstrapSiftFrame(
         return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    if (bootstrap_sift_frames_.size() >= 4) {
+    const SiftAnchorConfig cfg{};
+    if (bootstrap_sift_frames_.size() >= cfg.max_bootstrap_frames) {
         bootstrap_sift_frames_.erase(bootstrap_sift_frames_.begin());
     }
     BootstrapSiftFrame bf;
@@ -43,14 +56,15 @@ SiftAlignmentAnchors SiftAnchorEstimator::EstimateSiftMetricAnchors(
     float min_depth_m,
     float max_depth_m,
     size_t target_triangulated_count) const {
+    const SiftAnchorConfig cfg{};
     SiftAlignmentAnchors result;
-    if (rgb == nullptr || width < 16 || height < 16 ||
+    if (rgb == nullptr || width < cfg.min_image_dim || height < cfg.min_image_dim ||
         scaled_K.fx <= 0.0f || scaled_K.fy <= 0.0f) {
         return result;
     }
 
     ExtractSiftKeypoints2D(rgb, width, height, result.extracted_2d_keypoints);
-    if (result.extracted_2d_keypoints.size() < 4) {
+    if (result.extracted_2d_keypoints.size() < cfg.min_keypoints_2d) {
         return result;
     }
 
@@ -64,11 +78,9 @@ SiftAlignmentAnchors SiftAnchorEstimator::EstimateSiftMetricAnchors(
 
     const Eigen::Vector3f t_curr = T_wc_curr.block<3, 1>(0, 3);
     const Eigen::Vector3f fwd_curr = T_wc_curr.block<3, 1>(0, 2).normalized();
-    constexpr float kMinCosAngle = 0.42261826f;  // cos(65 deg)
-
     std::vector<RefSnapshot> refs;
     const std::vector<SiftNodeSnapshot> recent_nodes =
-        graph.GetRecentSiftNodeSnapshots(/*max_nodes=*/6, /*skip_empty_sift=*/true);
+        graph.GetRecentSiftNodeSnapshots(cfg.max_recent_nodes, /*skip_empty_sift=*/true);
     for (const auto& node : recent_nodes) {
         if (node.sift_keypoints.empty() ||
             node.sift_intrinsics.fx <= 0.0f ||
@@ -111,14 +123,15 @@ SiftAlignmentAnchors SiftAnchorEstimator::EstimateSiftMetricAnchors(
 
     // Prioritize frames with sufficient translation parallax (>= 3 cm, preferring ~0.15-0.35 m)
     // before low-parallax aligned frames used for pure-rotation landmark matching.
-    std::sort(refs.begin(), refs.end(), [](const RefSnapshot& a, const RefSnapshot& b) {
-        const bool a_has_base = a.baseline_m >= 0.03f;
-        const bool b_has_base = b.baseline_m >= 0.03f;
+    std::sort(refs.begin(), refs.end(), [&cfg](const RefSnapshot& a, const RefSnapshot& b) {
+        const bool a_has_base = a.baseline_m >= cfg.min_baseline_m;
+        const bool b_has_base = b.baseline_m >= cfg.min_baseline_m;
         if (a_has_base != b_has_base) {
             return a_has_base;
         }
         if (a_has_base) {
-            return std::min(a.baseline_m, 0.35f) > std::min(b.baseline_m, 0.35f);
+            return std::min(a.baseline_m, cfg.preferred_baseline_cap_m) >
+                   std::min(b.baseline_m, cfg.preferred_baseline_cap_m);
         }
         return a.is_aligned_node && !b.is_aligned_node;
     });
@@ -146,15 +159,11 @@ SiftAlignmentAnchors SiftAnchorEstimator::EstimateSiftMetricAnchors(
     const Eigen::Matrix3d R_cw_curr = R_wc_curr.transpose();
     const Eigen::Vector3d t_cw_curr = -R_cw_curr * t_wc_curr;
 
-    constexpr double kMinParallaxRad = 2.0 * 3.14159265358979323846 / 180.0;
-    constexpr double kMaxParallaxRad = 65.0 * 3.14159265358979323846 / 180.0;
-    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
-
     for (const auto& ref : refs) {
         if (triangulated_count >= target_triangulated_count) {
             break;
         }
-        const auto matches = MatchSiftFeatures(ref.keypoints, result.extracted_2d_keypoints, 0.75f);
+        const auto matches = MatchSiftFeatures(ref.keypoints, result.extracted_2d_keypoints, cfg.lowe_ratio);
         if (matches.empty()) {
             continue;
         }
@@ -190,7 +199,7 @@ SiftAlignmentAnchors SiftAnchorEstimator::EstimateSiftMetricAnchors(
 
             if (parallax_rad >= kMinParallaxRad &&
                 parallax_rad <= kMaxParallaxRad &&
-                det >= 1e-4) {
+                det >= kTriangulationDetEps) {
                 const double rhs0 = d_c.dot(O_r_in_c);
                 const double rhs1 = -d_r_in_c.dot(O_r_in_c);
                 const double s_c = (rhs0 + e * rhs1) / det;
@@ -210,14 +219,15 @@ SiftAlignmentAnchors SiftAnchorEstimator::EstimateSiftMetricAnchors(
                         const double vr = ref.intrinsics.fy * (p_r.y() / p_r.z()) + ref.intrinsics.cy;
                         const double err_c = std::hypot(uc - kp_c.u, vc - kp_c.v);
                         const double err_r = std::hypot(ur - kp_r.u, vr - kp_r.v);
-                        if (err_c <= 3.0 && err_r <= 3.0) {
-                            const double parallax_deg = parallax_rad * kRadToDeg;
+                        if (err_c <= cfg.max_tri_reproj_err_px && err_r <= cfg.max_tri_reproj_err_px) {
+                            const double parallax_deg = parallax_rad * kRadToDegD;
                             const float score = static_cast<float>(
                                 parallax_deg / (1.0 + err_c + err_r));
                             const float conf = std::clamp(
-                                static_cast<float>(parallax_deg / 8.0) *
-                                    std::clamp(static_cast<float>(1.0 / (1.0 + 0.5 * (err_c + err_r))), 0.45f, 1.0f),
-                                0.25f, 0.80f);
+                                static_cast<float>(parallax_deg / cfg.tri_conf_parallax_norm_deg) *
+                                    std::clamp(static_cast<float>(1.0 / (1.0 + 0.5 * (err_c + err_r))),
+                                               cfg.tri_err_conf_min, 1.0f),
+                                cfg.tri_conf_min, cfg.tri_conf_max);
                             auto& slot = best_tri[m.second];
                             if (!slot.valid) {
                                 ++triangulated_count;
@@ -238,7 +248,7 @@ SiftAlignmentAnchors SiftAnchorEstimator::EstimateSiftMetricAnchors(
             if (ref.is_aligned_node &&
                 kp_r.point_c.z() >= min_depth_m &&
                 kp_r.point_c.z() <= max_depth_m &&
-                kp_r.depth_weight >= 0.2f &&
+                kp_r.depth_weight >= cfg.landmark_min_depth_weight &&
                 kp_r.point_c.allFinite()) {
                 const Eigen::Vector3d p_w = R_wc_ref * kp_r.point_c.cast<double>() + t_wc_ref;
                 const Eigen::Vector3d p_c = R_cw_curr * p_w + t_cw_curr;
@@ -247,8 +257,10 @@ SiftAlignmentAnchors SiftAnchorEstimator::EstimateSiftMetricAnchors(
                     const double uc = scaled_K.fx * (p_c.x() / p_c.z()) + scaled_K.cx;
                     const double vc = scaled_K.fy * (p_c.y() / p_c.z()) + scaled_K.cy;
                     const float err_px = static_cast<float>(std::hypot(uc - kp_c.u, vc - kp_c.v));
-                    if (err_px <= 12.0f) {
-                        const float conf = std::clamp(0.45f * kp_r.depth_weight, 0.20f, 0.55f);
+                    if (err_px <= cfg.landmark_max_reproj_err_px) {
+                        const float conf = std::clamp(
+                            cfg.landmark_conf_scale * kp_r.depth_weight,
+                            cfg.landmark_conf_min, cfg.landmark_conf_max);
                         auto& lm_slot = best_lm[m.second];
                         if (!lm_slot.valid ||
                             conf > lm_slot.conf ||
@@ -286,8 +298,9 @@ std::vector<Eigen::Vector4f> SiftAnchorEstimator::GetLatestSiftPoints(
         return out;
     }
 
+    const SiftAnchorConfig cfg{};
     const std::vector<SiftNodeSnapshot> recent =
-        graph.GetRecentSiftNodeSnapshots(/*max_nodes=*/3, /*skip_empty_sift=*/false);
+        graph.GetRecentSiftNodeSnapshots(cfg.latest_sift_search_nodes, /*skip_empty_sift=*/false);
     for (const auto& node : recent) {
         if (node.sift_keypoints.empty()) {
             continue;

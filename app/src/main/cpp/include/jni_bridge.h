@@ -484,7 +484,10 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMult
     jint min_fsv_reject_views,
     jint min_unsupported_obs_views,
     jboolean enable_consensus_fusion,
-    jfloat max_fusion_shift_rel);
+    jfloat max_fusion_shift_rel,
+    jfloat min_valid_depth_m = 0.05f,
+    jfloat cont_depth_rel_tol = 0.12f,
+    jfloat covis_overlap_rel_tol = 0.25f);
 
 JNIEXPORT void JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetSequentialIcpConfig(

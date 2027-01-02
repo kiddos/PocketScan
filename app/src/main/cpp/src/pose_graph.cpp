@@ -8,6 +8,28 @@
 
 namespace pocketscan {
 
+namespace {
+
+constexpr float kMinMaxDepthFloorM = 0.15f;
+constexpr float kMinValidDepthFloorM = 0.02f;
+constexpr float kDepthRangeMinSpanM = 0.05f;
+constexpr float kDefaultRecoveredDepthMarginM = 0.50f;
+constexpr float kProxyLookatDepthM = 0.55f;
+constexpr float kMaxProxyLookatDistM = 0.50f;
+constexpr float kPoseDeltaTransEpsM = 1e-4f;
+constexpr float kPoseDeltaTraceEps = 2.9999f;
+constexpr float kMinLandmarkConfidence = 0.4f;
+constexpr float kMinAnchorConfidence = 0.2f;
+constexpr int kMinLandmarkStride = 8;
+constexpr int kLandmarkGridDivisions = 16;
+constexpr size_t kMaxMetricAnchorsPerNode = 150;
+constexpr int kIcpCloudMaxDim = 80;
+constexpr float kMinAlignmentConfidence = 0.05f;
+constexpr float kMinLoopEdgeWeight = 0.1f;
+constexpr float kAffineChangeEps = 1e-4f;
+
+}  // namespace
+
 void PoseGraph::Reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     nodes_.clear();
@@ -20,10 +42,10 @@ void PoseGraph::SetDepthRangeM(
     float min_valid_depth_m,
     float max_valid_depth_m,
     float max_recovered_depth_m) {
-    const float max_valid = std::max(0.15f, max_valid_depth_m);
-    const float min_valid = std::clamp(min_valid_depth_m, 0.02f, max_valid - 0.05f);
+    const float max_valid = std::max(kMinMaxDepthFloorM, max_valid_depth_m);
+    const float min_valid = std::clamp(min_valid_depth_m, kMinValidDepthFloorM, max_valid - kDepthRangeMinSpanM);
     const float max_rec =
-        (max_recovered_depth_m > max_valid) ? max_recovered_depth_m : (max_valid + 0.50f);
+        (max_recovered_depth_m > max_valid) ? max_recovered_depth_m : (max_valid + kDefaultRecoveredDepthMarginM);
     std::lock_guard<std::mutex> lock(mutex_);
     min_valid_depth_m_ = min_valid;
     max_valid_depth_m_ = max_valid;
@@ -77,22 +99,22 @@ float PoseGraph::ComputeCovisibilityRatio(
                static_cast<float>(node_a.world_landmarks.size());
     }
 
-    // 2. Fallback frustum overlap estimate based on optical center proxy at z = 0.55 m
+    // 2. Fallback frustum overlap estimate based on optical center proxy
     const Eigen::Vector3f center_a =
-        node_a.T_wc.block<3, 3>(0, 0) * Eigen::Vector3f(0.0f, 0.0f, 0.55f) +
+        node_a.T_wc.block<3, 3>(0, 0) * Eigen::Vector3f(0.0f, 0.0f, kProxyLookatDepthM) +
         node_a.T_wc.block<3, 1>(0, 3);
     const Eigen::Vector3f center_b =
-        node_b.T_wc.block<3, 3>(0, 0) * Eigen::Vector3f(0.0f, 0.0f, 0.55f) +
+        node_b.T_wc.block<3, 3>(0, 0) * Eigen::Vector3f(0.0f, 0.0f, kProxyLookatDepthM) +
         node_b.T_wc.block<3, 1>(0, 3);
 
     const float lookat_dist = (center_a - center_b).norm();
     const Eigen::Vector3f fwd_a = node_a.T_wc.block<3, 1>(0, 2).normalized();
     const Eigen::Vector3f fwd_b = node_b.T_wc.block<3, 1>(0, 2).normalized();
     const float cos_angle = std::clamp(fwd_a.dot(fwd_b), -1.0f, 1.0f);
-    if (cos_angle <= 0.0f || lookat_dist > 0.50f) {
+    if (cos_angle <= 0.0f || lookat_dist > kMaxProxyLookatDistM) {
         return 0.0f;
     }
-    return std::clamp(cos_angle * (1.0f - lookat_dist / 0.50f), 0.0f, 1.0f);
+    return std::clamp(cos_angle * (1.0f - lookat_dist / kMaxProxyLookatDistM), 0.0f, 1.0f);
 }
 
 size_t PoseGraph::AddKeyframe(
@@ -161,7 +183,7 @@ size_t PoseGraph::AddKeyframeImpl(
         const Eigen::Matrix4f T_opt_delta = node.T_wc * clean_T_wc.inverse();
         const float delta_t = T_opt_delta.block<3, 1>(0, 3).norm();
         const float delta_tr = T_opt_delta.block<3, 3>(0, 0).trace();
-        if (delta_t > 1e-4f || delta_tr < 2.9999f) {
+        if (delta_t > kPoseDeltaTransEpsM || delta_tr < kPoseDeltaTraceEps) {
             const Eigen::Matrix3f R_d = T_opt_delta.block<3, 3>(0, 0);
             const Eigen::Vector3f t_d = T_opt_delta.block<3, 1>(0, 3);
             for (auto& pt : node.world_landmarks) {
@@ -200,7 +222,7 @@ size_t PoseGraph::AddMetricKeyframe(
     if (!world_pts_4d.empty()) {
         landmarks.reserve(world_pts_4d.size());
         for (const auto& p : world_pts_4d) {
-            if (p.w() >= 0.4f) {
+            if (p.w() >= kMinLandmarkConfidence) {
                 landmarks.emplace_back(p.x(), p.y(), p.z());
             }
         }
@@ -219,7 +241,7 @@ size_t PoseGraph::AddMetricKeyframe(
         // Sample strided 3D surface points from the metric depth map for covisibility
         const int w = keyframe.depth_intrinsics.width;
         const int h = keyframe.depth_intrinsics.height;
-        const int stride = std::max(8, std::min(w, h) / 16);
+        const int stride = std::max(kMinLandmarkStride, std::min(w, h) / kLandmarkGridDivisions);
         const Eigen::Matrix3f R_wc = keyframe.T_wc.block<3, 3>(0, 0);
         const Eigen::Vector3f t_wc = keyframe.T_wc.block<3, 1>(0, 3);
         for (int v = stride / 2; v < h; v += stride) {
@@ -256,12 +278,12 @@ size_t PoseGraph::AddMetricKeyframe(
             min_valid_depth_m = min_valid_depth_m_;
             max_valid_depth_m = max_valid_depth_m_;
         }
-        anchors.reserve(std::min<size_t>(world_pts_4d.size(), 150));
+        anchors.reserve(std::min(world_pts_4d.size(), kMaxMetricAnchorsPerNode));
         for (const auto& pt : world_pts_4d) {
-            if (anchors.size() >= 150) {
+            if (anchors.size() >= kMaxMetricAnchorsPerNode) {
                 break;
             }
-            if (pt.w() < 0.2f || !std::isfinite(pt.x()) || !std::isfinite(pt.y()) || !std::isfinite(pt.z())) {
+            if (pt.w() < kMinAnchorConfidence || !std::isfinite(pt.x()) || !std::isfinite(pt.y()) || !std::isfinite(pt.z())) {
                 continue;
             }
             const Eigen::Vector3f p_c = R_cw * pt.head<3>() + t_cw;
@@ -304,8 +326,8 @@ size_t PoseGraph::AddMetricKeyframe(
     }
 
     OrganizedSurfaceCloud cloud = BuildOrganizedSurfaceCloud(
-        keyframe, 80, precomputed_2d_sift, kDefaultMinIcpDepthM, GetMaxValidDepthM());
-    const float alignment_conf = std::clamp(keyframe.alignment_confidence, 0.05f, 1.0f);
+        keyframe, kIcpCloudMaxDim, precomputed_2d_sift, kDefaultMinIcpDepthM, GetMaxValidDepthM());
+    const float alignment_conf = std::clamp(keyframe.alignment_confidence, kMinAlignmentConfidence, 1.0f);
     return AddKeyframeImpl(
         keyframe.frame_id,
         keyframe.timestamp_ns,
@@ -336,7 +358,7 @@ bool PoseGraph::AddLoopClosureEdge(
     edge.source_idx = source_idx;
     edge.target_idx = target_idx;
     edge.T_ij = OrthonormalizePose(T_ij);
-    edge.weight = std::max(0.1f, weight);
+    edge.weight = std::max(kMinLoopEdgeWeight, weight);
     edge.covisibility_ratio = std::clamp(covisibility_ratio, 0.0f, 1.0f);
     edge.is_loop_closure = true;
     edge.is_refined = is_refined;
@@ -413,7 +435,7 @@ size_t PoseGraph::ApplyOptimizedPosesToKeyframes(
             kf.T_wc = it->second.T_wc;
             const float a = it->second.affine_a;
             const float b = it->second.affine_b;
-            if (std::abs(a - 1.0f) > 1e-4f || std::abs(b) > 1e-4f) {
+            if (std::abs(a - 1.0f) > kAffineChangeEps || std::abs(b) > kAffineChangeEps) {
                 for (float& z : kf.metric_depth_m) {
                     if (z > 0.0f && std::isfinite(z)) {
                         const float d_new = a * (1.0f / z) + b;

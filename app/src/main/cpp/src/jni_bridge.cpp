@@ -1022,7 +1022,10 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMult
     jint min_fsv_reject_views,
     jint min_unsupported_obs_views,
     jboolean enable_consensus_fusion,
-    jfloat max_fusion_shift_rel) {
+    jfloat max_fusion_shift_rel,
+    jfloat min_valid_depth_m,
+    jfloat cont_depth_rel_tol,
+    jfloat covis_overlap_rel_tol) {
     auto* pipeline = pocketscan::FromHandle(handle);
     if (pipeline == nullptr) {
         return;
@@ -1040,12 +1043,16 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportMult
     cfg.min_unsupported_obs_views = std::clamp(static_cast<int>(min_unsupported_obs_views), 1, 12);
     cfg.enable_consensus_fusion = (enable_consensus_fusion == JNI_TRUE);
     cfg.max_fusion_shift_rel = std::clamp(static_cast<float>(max_fusion_shift_rel), 0.0f, 0.30f);
+    cfg.min_valid_depth_m = std::clamp(static_cast<float>(min_valid_depth_m), 0.01f, 0.50f);
+    cfg.cont_depth_rel_tol = std::clamp(static_cast<float>(cont_depth_rel_tol), 0.02f, 0.40f);
+    cfg.covis_overlap_rel_tol = std::clamp(static_cast<float>(covis_overlap_rel_tol), 0.05f, 0.60f);
     pipeline->SetExportMultiViewRefinementConfig(cfg);
-    LOGI("nativeSetExportMultiViewRefinementConfig: enabled=%d, max_nb=%d, base=%.2fm, dist=%.2fm, cos=%.2f, fsv=%.3f, consist=%.3f, reproj=%.1fpx, fsv_rej=%d, unsup_rej=%d, fuse=%d, max_shift=%.3f",
+    LOGI("nativeSetExportMultiViewRefinementConfig: enabled=%d, max_nb=%d, base=%.2fm, dist=%.2fm, cos=%.2f, fsv=%.3f, consist=%.3f, reproj=%.1fpx, fsv_rej=%d, unsup_rej=%d, fuse=%d, max_shift=%.3f, min_z=%.2fm, cont_tol=%.2f, covis_tol=%.2f",
          cfg.enabled ? 1 : 0, cfg.max_neighbors, cfg.min_baseline_m, cfg.max_neighbor_dist_m,
          cfg.min_view_cos, cfg.fsv_rel_tol, cfg.consist_rel_tol, cfg.reproj_px_tol_256,
          cfg.min_fsv_reject_views, cfg.min_unsupported_obs_views,
-         cfg.enable_consensus_fusion ? 1 : 0, cfg.max_fusion_shift_rel);
+         cfg.enable_consensus_fusion ? 1 : 0, cfg.max_fusion_shift_rel,
+         cfg.min_valid_depth_m, cfg.cont_depth_rel_tol, cfg.covis_overlap_rel_tol);
 }
 
 JNIEXPORT void JNICALL

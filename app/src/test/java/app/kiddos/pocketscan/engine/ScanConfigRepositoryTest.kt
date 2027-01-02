@@ -137,7 +137,10 @@ class ScanConfigRepositoryTest {
                 minFsvRejectViews = 4,
                 minUnsupportedObsViews = 5,
                 enableConsensusFusion = false,
-                maxFusionShiftRel = 0.09f
+                maxFusionShiftRel = 0.09f,
+                minValidDepthM = 0.08f,
+                contDepthRelTol = 0.16f,
+                covisOverlapRelTol = 0.32f
             ),
             exportOptions = MeshExportOptions(
                 mode = MeshExportMode.CUTAWAY_SOLID,

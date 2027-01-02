@@ -12,12 +12,29 @@ namespace pocketscan {
 
 namespace {
 
+constexpr float kMinSampleDepthM = 0.05f;
+constexpr float kDefaultContDepthRelTol = 0.12f;
+constexpr float kDefaultCovisOverlapRelTol = 0.25f;
+constexpr int kCovisGridDivisions = 12;
+constexpr float kMaxNeighborDistDepthFactor = 0.75f;
+constexpr float kFarDepthThresholdM = 1.5f;
+constexpr float kReprojBaseWidthPx = 256.0f;
+constexpr float kMinReprojPxTol = 1.5f;
+constexpr size_t kNeighborCandReserve = 32;
+constexpr float kScoreDirBaseWeight = 0.5f;
+constexpr float kScoreConfBaseWeight = 0.4f;
+constexpr float kScoreConfScaleWeight = 0.6f;
+constexpr double kFusionWeightEps = 1e-6;
+constexpr double kFractionToPercent = 100.0;
+
 float SampleDepthBilinearOrNearest(
     const float* depth_map,
     int width,
     int height,
     float u,
-    float v) {
+    float v,
+    float min_valid_depth_m = kMinSampleDepthM,
+    float cont_depth_rel_tol = kDefaultContDepthRelTol) {
     if (depth_map == nullptr || width <= 0 || height <= 0) {
         return 0.0f;
     }
@@ -35,11 +52,12 @@ float SampleDepthBilinearOrNearest(
     const float d01 = depth_map[v1 * width + u0];
     const float d11 = depth_map[v1 * width + u1];
 
-    if (d00 > 0.05f && d10 > 0.05f && d01 > 0.05f && d11 > 0.05f) {
+    if (d00 > min_valid_depth_m && d10 > min_valid_depth_m &&
+        d01 > min_valid_depth_m && d11 > min_valid_depth_m) {
         const float d_min = std::min(std::min(d00, d01), std::min(d10, d11));
         const float d_max = std::max(std::max(d00, d01), std::max(d10, d11));
         const float d_ref = 0.25f * (d00 + d10 + d01 + d11);
-        if ((d_max - d_min) <= 0.12f * d_ref) {
+        if ((d_max - d_min) <= cont_depth_rel_tol * d_ref) {
             const float du = u - static_cast<float>(u0);
             const float dv = v - static_cast<float>(v0);
             return (1.0f - dv) * ((1.0f - du) * d00 + du * d10) +
@@ -68,11 +86,13 @@ float EstimateCovisibilityScore(
     const PreparedView& src,
     const PreparedView& dst,
     float min_depth_m,
-    float max_depth_m) {
+    float max_depth_m,
+    float min_valid_depth_m = kMinSampleDepthM,
+    float overlap_rel_tol = kDefaultCovisOverlapRelTol) {
     const int w = src.K.width;
     const int h = src.K.height;
-    const int step_x = std::max(1, w / 12);
-    const int step_y = std::max(1, h / 12);
+    const int step_x = std::max(1, w / kCovisGridDivisions);
+    const int step_y = std::max(1, h / kCovisGridDivisions);
     const float* d_src = src.kf->metric_depth_m.data();
     const float* d_dst = dst.kf->metric_depth_m.data();
     const float inv_fx = 1.0f / src.K.fx;
@@ -103,7 +123,7 @@ float EstimateCovisibilityScore(
                 const int udi = static_cast<int>(std::lround(ud));
                 const int vdi = static_cast<int>(std::lround(vd));
                 const float zd = d_dst[vdi * dst.K.width + udi];
-                if (zd > 0.05f && std::abs(X_d.z() - zd) <= 0.25f * zd) {
+                if (zd > min_valid_depth_m && std::abs(X_d.z() - zd) <= overlap_rel_tol * zd) {
                     ++overlap;
                 }
             }
@@ -155,11 +175,11 @@ void RefineKeyframesMultiView(
         pv.t_cw = T_cw.block<3, 1>(0, 3);
         pv.fwd_w = pv.R_wc.col(2).normalized();
         pv.K = kf.depth_intrinsics;
-        pv.conf = std::clamp(kf.alignment_confidence, 0.05f, 1.0f);
+        pv.conf = std::clamp(kf.alignment_confidence, cfg.min_alignment_confidence, 1.0f);
         pv.valid = true;
     }
 
-    const float eff_max_dist = std::max(cfg.max_neighbor_dist_m, 0.75f * max_depth_m);
+    const float eff_max_dist = std::max(cfg.max_neighbor_dist_m, kMaxNeighborDistDepthFactor * max_depth_m);
     const int max_nb = std::max(1, cfg.max_neighbors);
 
     size_t total_valid = 0;
@@ -190,7 +210,7 @@ void RefineKeyframesMultiView(
             bool earlier = false;
         };
         std::vector<Cand> cands;
-        cands.reserve(32);
+        cands.reserve(kNeighborCandReserve);
 
         for (size_t m = 0; m < n; ++m) {
             if (m == k || !views[m].valid) {
@@ -204,11 +224,15 @@ void RefineKeyframesMultiView(
             if (dist < cfg.min_baseline_m || dist > eff_max_dist) {
                 continue;
             }
-            const float covis = EstimateCovisibilityScore(cur, views[m], min_depth_m, max_depth_m);
-            if (covis < 0.15f) {
+            const float covis = EstimateCovisibilityScore(
+                cur, views[m], min_depth_m, max_depth_m,
+                cfg.min_valid_depth_m, cfg.covis_overlap_rel_tol);
+            if (covis < cfg.min_covisibility_score) {
                 continue;
             }
-            const float score = covis * (0.5f + 0.5f * cos_ang) * (0.4f + 0.6f * views[m].conf);
+            const float score = covis *
+                                (kScoreDirBaseWeight + kScoreDirBaseWeight * cos_ang) *
+                                (kScoreConfBaseWeight + kScoreConfScaleWeight * views[m].conf);
             cands.push_back({m, score, m < k});
         }
 
@@ -254,7 +278,7 @@ void RefineKeyframesMultiView(
         const float* d_cur = cur.kf->metric_depth_m.data();
         float* d_out = out_refined_kfs[k].metric_depth_m.data();
         const float reproj_px_tol =
-            std::max(1.5f, cfg.reproj_px_tol_256 * static_cast<float>(w) / 256.0f);
+            std::max(kMinReprojPxTol, cfg.reproj_px_tol_256 * static_cast<float>(w) / kReprojBaseWidthPx);
         const float reproj_px_tol_sq = reproj_px_tol * reproj_px_tol;
 
         size_t kf_valid = 0;
@@ -279,7 +303,7 @@ void RefineKeyframesMultiView(
                     continue;
                 }
                 ++kf_valid;
-                const bool is_far = (z_k >= 1.5f);
+                const bool is_far = (z_k >= kFarDepthThresholdM);
                 if (is_far) ++kf_valid_far;
                 else ++kf_valid_near;
 
@@ -303,7 +327,7 @@ void RefineKeyframesMultiView(
                     const PreparedView& ref = views[nb_idx];
                     const Eigen::Vector3f X_c_ref = ref.R_cw * X_w + ref.t_cw;
                     const float z_proj = X_c_ref.z();
-                    if (z_proj <= 0.05f) {
+                    if (z_proj <= cfg.min_valid_depth_m) {
                         continue;
                     }
                     const float u_ref = (ref.K.fx * X_c_ref.x() / z_proj) + ref.K.cx;
@@ -315,12 +339,13 @@ void RefineKeyframesMultiView(
 
                     const float* d_ref_ptr = ref.kf->metric_depth_m.data();
                     const float d_ref = SampleDepthBilinearOrNearest(
-                        d_ref_ptr, ref.K.width, ref.K.height, u_ref, v_ref);
-                    if (d_ref <= 0.05f || !std::isfinite(d_ref)) {
+                        d_ref_ptr, ref.K.width, ref.K.height, u_ref, v_ref,
+                        cfg.min_valid_depth_m, cfg.cont_depth_rel_tol);
+                    if (d_ref <= cfg.min_valid_depth_m || !std::isfinite(d_ref)) {
                         continue;
                     }
 
-                    // Slope-guarded 3x3 continuous depth interval (<= 12% continuity tolerance)
+                    // Slope-guarded 3x3 continuous depth interval
                     float d_min = d_ref;
                     float d_max = d_ref;
                     const int uc = static_cast<int>(std::lround(u_ref));
@@ -329,11 +354,11 @@ void RefineKeyframesMultiView(
                     const int v_hi = std::min(ref.K.height - 1, vc + 1);
                     const int u_lo = std::max(0, uc - 1);
                     const int u_hi = std::min(ref.K.width - 1, uc + 1);
-                    const float cont_tol = 0.12f * d_ref;
+                    const float cont_tol = cfg.cont_depth_rel_tol * d_ref;
                     for (int nv = v_lo; nv <= v_hi; ++nv) {
                         for (int nu = u_lo; nu <= u_hi; ++nu) {
                             const float d_nb = d_ref_ptr[nv * ref.K.width + nu];
-                            if (d_nb > 0.05f && std::abs(d_nb - d_ref) <= cont_tol) {
+                            if (d_nb > cfg.min_valid_depth_m && std::abs(d_nb - d_ref) <= cont_tol) {
                                 d_min = std::min(d_min, d_nb);
                                 d_max = std::max(d_max, d_nb);
                             }
@@ -346,7 +371,7 @@ void RefineKeyframesMultiView(
                     if (rel_min < -cfg.fsv_rel_tol) {
                         ++observing_views;
                         ++fsv_views;
-                        if (d_ref < z_k && ref.conf >= cur.conf + 0.10f) {
+                        if (d_ref < z_k && ref.conf >= cur.conf + cfg.strong_fsv_conf_margin) {
                             ++strong_fsv;
                         }
                         continue;
@@ -359,7 +384,7 @@ void RefineKeyframesMultiView(
                             d_ref);
                         const Eigen::Vector3f p_cur_c =
                             cur.R_cw * (ref.R_wc * p_ref_c + ref.t_wc) + cur.t_cw;
-                        if (p_cur_c.z() > 0.05f) {
+                        if (p_cur_c.z() > cfg.min_valid_depth_m) {
                             const float du =
                                 (cur.K.fx * p_cur_c.x() / p_cur_c.z() + cur.K.cx) - static_cast<float>(u);
                             const float dv =
@@ -412,7 +437,7 @@ void RefineKeyframesMultiView(
                     else ++kf_rej_near;
                     continue;
                 }
-                if (seethrough_conflicts >= 2 && consistent_views == 0) {
+                if (seethrough_conflicts >= cfg.min_seethrough_reject_views && consistent_views == 0) {
                     d_out[idx] = 0.0f;
                     ++kf_rej_st;
                     if (is_far) ++kf_rej_far;
@@ -428,7 +453,7 @@ void RefineKeyframesMultiView(
                 }
 
                 if (cfg.enable_consensus_fusion && consistent_views >= 1 &&
-                    fuse_w_sum > static_cast<double>(w_k) + 1e-6) {
+                    fuse_w_sum > static_cast<double>(w_k) + kFusionWeightEps) {
                     const float z_fused = static_cast<float>(fuse_z_sum / fuse_w_sum);
                     const float lo = z_k * (1.0f - cfg.max_fusion_shift_rel);
                     const float hi = z_k * (1.0f + cfg.max_fusion_shift_rel);
@@ -453,7 +478,7 @@ void RefineKeyframesMultiView(
         rej_far += kf_rej_far;
         if (kf_valid > 0) {
             const double kf_rej_pct =
-                100.0 * static_cast<double>(kf_rej_fsv + kf_rej_st + kf_rej_unsup) /
+                kFractionToPercent * static_cast<double>(kf_rej_fsv + kf_rej_st + kf_rej_unsup) /
                 static_cast<double>(kf_valid);
             if (kf_rej_pct > max_kf_rej_pct) {
                 max_kf_rej_pct = kf_rej_pct;
@@ -473,12 +498,12 @@ void RefineKeyframesMultiView(
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
 
     if (total_valid > 0) {
-        const double inv = 100.0 / static_cast<double>(total_valid);
+        const double inv = kFractionToPercent / static_cast<double>(total_valid);
         const double near_pct = valid_near > 0
-            ? (100.0 * static_cast<double>(rej_near) / static_cast<double>(valid_near))
+            ? (kFractionToPercent * static_cast<double>(rej_near) / static_cast<double>(valid_near))
             : 0.0;
         const double far_pct = valid_far > 0
-            ? (100.0 * static_cast<double>(rej_far) / static_cast<double>(valid_far))
+            ? (kFractionToPercent * static_cast<double>(rej_far) / static_cast<double>(valid_far))
             : 0.0;
         LOGI("RefineKeyframesMultiView: kfs=%zu, rej_fsv=%.1f%%(multi=%.1f%%,strong1=%.1f%%), rej_st=%.1f%%, rej_unsup=%.1f%%, "
              "rej_near=%.1f%%, rej_far=%.1f%%, max_kf=#%zu(%.1f%%), fused=%.1f%%, %.1fms",

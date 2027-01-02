@@ -11,6 +11,20 @@
 
 namespace pocketscan {
 
+struct SiftFeatureConfig {
+    int max_sift_dim = 320;
+    int max_keypoints = 400;
+    int min_image_dim = 16;
+    int num_octaves = 4;
+    int num_levels = 3;
+    int first_octave = 0;
+    double peak_thresh = 1.7;
+    double edge_thresh = 10.0;
+    float edge_grad_ref_rel = 0.08f;
+    float lowe_ratio = 0.75f;
+    int bucket_grid_dim = 4;
+};
+
 struct SiftKeypoint {
     float u = 0.0f;
     float v = 0.0f;

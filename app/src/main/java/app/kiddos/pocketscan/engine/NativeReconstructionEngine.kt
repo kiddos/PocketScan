@@ -512,7 +512,10 @@ class NativeReconstructionEngine {
                     settings.minFsvRejectViews,
                     settings.minUnsupportedObsViews,
                     settings.enableConsensusFusion,
-                    settings.maxFusionShiftRel
+                    settings.maxFusionShiftRel,
+                    settings.minValidDepthM,
+                    settings.contDepthRelTol,
+                    settings.covisOverlapRelTol
                 )
             }
         }
@@ -718,7 +721,10 @@ class NativeReconstructionEngine {
         minFsvRejectViews: Int,
         minUnsupportedObsViews: Int,
         enableConsensusFusion: Boolean,
-        maxFusionShiftRel: Float
+        maxFusionShiftRel: Float,
+        minValidDepthM: Float,
+        contDepthRelTol: Float,
+        covisOverlapRelTol: Float
     )
 
     external fun nativeSetSequentialIcpConfig(

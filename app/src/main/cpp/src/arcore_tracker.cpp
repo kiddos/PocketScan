@@ -20,6 +20,33 @@ namespace pocketscan {
 
 namespace {
 
+constexpr float kGravityXyMinNorm = 0.25f;
+constexpr int kSharpnessLaplacianOffsetDivisor = 480;
+constexpr int kSharpnessSampleStepDivisor = 120;
+constexpr float kSharpnessSevereBlurFloor = 15.0f;
+constexpr float kSharpnessBaselineUpAlpha = 0.35f;
+constexpr float kSharpnessBaselineUpDecay = 0.65f;
+constexpr float kSharpnessBaselineDownFastAlpha = 0.10f;
+constexpr float kSharpnessBaselineDownSlowAlpha = 0.15f;
+constexpr int kSift2dNumOctaves = 3;
+constexpr int kSift2dNumLevels = 3;
+constexpr int kSift2dFirstOctave = 0;
+constexpr double kSift2dPeakThresh = 1.7;
+constexpr double kSift2dEdgeThresh = 10.0;
+constexpr int kSift2dGridDim = 4;
+constexpr float kMinAuxPointDepthM = 0.10f;
+constexpr float kCos45Deg = 0.70710678f;
+constexpr int64_t kLiveSiftFreshnessWindowNs = 1'000'000'000LL;
+constexpr float kProjectionNearM = 0.05f;
+constexpr float kProjectionFarM = 50.0f;
+constexpr uint16_t kRawDepthQuickMinMm = 100;
+constexpr uint16_t kRawDepthQuickMaxMm = 3000;
+constexpr uint8_t kRawDepthQuickMinConf = 140;
+constexpr int kRawDepthQuickMinAnchors = 12;
+constexpr int kRawDepthQuickTargetSamples = 64;
+constexpr float kDefaultFocalWidthFactor = 0.85f;
+constexpr float kRadToDegF = 180.0f / 3.14159265f;
+
 #ifdef __ANDROID__
 void CopyRawDepthPlane16Bits(
     const ArSession* session,
@@ -332,7 +359,7 @@ int ArCoreTracker::ComputeGravityUprightRotationCwDeg(
     // Gravity-down in camera CV coordinates: R_wc^T * (0, -1, 0)^T
     const float gx = -T_wc_cv(1, 0);
     const float gy = -T_wc_cv(1, 1);
-    if (std::hypot(gx, gy) >= 0.25f) {
+    if (std::hypot(gx, gy) >= kGravityXyMinNorm) {
         if (std::abs(gy) >= std::abs(gx)) {
             return (gy >= 0.0f) ? 0 : 180;
         }
@@ -444,8 +471,8 @@ float ArCoreTracker::ComputeLuminanceSharpnessScore(
     const int stride = (y_row_stride >= width) ? y_row_stride : width;
     // Scale Laplacian offset with resolution (~2 px at 1080p, 1 px at <=480p) so sensor
     // noise does not dominate high-res captures while motion blur attenuates sharply.
-    const int d = std::max(1, std::min(width, height) / 480);
-    const int step = std::max(1, std::min(width, height) / 120);
+    const int d = std::max(1, std::min(width, height) / kSharpnessLaplacianOffsetDivisor);
+    const int step = std::max(1, std::min(width, height) / kSharpnessSampleStepDivisor);
     if (width <= 2 * d || height <= 2 * d) {
         return -1.0f;
     }
@@ -497,7 +524,7 @@ bool ArCoreTracker::EvaluateAndUpdateSharpnessGate(float frame_sharpness) {
         const float ratio = frame_sharpness / running_sharpness_baseline_;
         const bool not_crisp = (frame_sharpness < gatekeeper_config_.guaranteed_crisp_sharpness);
         if ((fast_motion && not_crisp && ratio < gatekeeper_config_.motion_blur_sharpness_ratio) ||
-            (not_crisp && ratio < gatekeeper_config_.severe_blur_sharpness_ratio && (fast_motion || frame_sharpness < 15.0f))) {
+            (not_crisp && ratio < gatekeeper_config_.severe_blur_sharpness_ratio && (fast_motion || frame_sharpness < kSharpnessSevereBlurFloor))) {
             rejected = true;
         }
     }
@@ -506,9 +533,10 @@ bool ArCoreTracker::EvaluateAndUpdateSharpnessGate(float frame_sharpness) {
     // downward smoothly on accepted frames so transitioning to smooth object sides does not stall.
     if (frame_sharpness >= running_sharpness_baseline_) {
         running_sharpness_baseline_ =
-            0.35f * frame_sharpness + 0.65f * running_sharpness_baseline_;
+            kSharpnessBaselineUpAlpha * frame_sharpness +
+            kSharpnessBaselineUpDecay * running_sharpness_baseline_;
     } else if (!rejected) {
-        const float alpha = fast_motion ? 0.10f : 0.15f;
+        const float alpha = fast_motion ? kSharpnessBaselineDownFastAlpha : kSharpnessBaselineDownSlowAlpha;
         running_sharpness_baseline_ =
             alpha * frame_sharpness + (1.0f - alpha) * running_sharpness_baseline_;
     }
@@ -556,12 +584,12 @@ LiveSift2dStats ArCoreTracker::DetectSift2dFromLuminance(
         }
     }
 
-    VlSiftFilt* filt = vl_sift_new(gw, gh, 3, 3, 0);
+    VlSiftFilt* filt = vl_sift_new(gw, gh, kSift2dNumOctaves, kSift2dNumLevels, kSift2dFirstOctave);
     if (filt == nullptr) {
         return stats;
     }
-    vl_sift_set_peak_thresh(filt, 1.7);
-    vl_sift_set_edge_thresh(filt, 10.0);
+    vl_sift_set_peak_thresh(filt, kSift2dPeakThresh);
+    vl_sift_set_edge_thresh(filt, kSift2dEdgeThresh);
 
     uint16_t cell_mask = 0;
     int total_kps = 0;
@@ -572,16 +600,20 @@ LiveSift2dStats ArCoreTracker::DetectSift2dFromLuminance(
         const int nk = vl_sift_get_nkeypoints(filt);
         total_kps += nk;
         for (int i = 0; i < nk; ++i) {
-            const int cx = std::clamp(static_cast<int>(kps[i].x * 4.0 / static_cast<double>(gw)), 0, 3);
-            const int cy = std::clamp(static_cast<int>(kps[i].y * 4.0 / static_cast<double>(gh)), 0, 3);
-            cell_mask |= static_cast<uint16_t>(1u << (cy * 4 + cx));
+            const int cx = std::clamp(
+                static_cast<int>(kps[i].x * static_cast<double>(kSift2dGridDim) / static_cast<double>(gw)),
+                0, kSift2dGridDim - 1);
+            const int cy = std::clamp(
+                static_cast<int>(kps[i].y * static_cast<double>(kSift2dGridDim) / static_cast<double>(gh)),
+                0, kSift2dGridDim - 1);
+            cell_mask |= static_cast<uint16_t>(1u << (cy * kSift2dGridDim + cx));
         }
         oct_status = vl_sift_process_next_octave(filt);
     }
     vl_sift_delete(filt);
 
     int occupied_cells = 0;
-    for (int bit = 0; bit < 16; ++bit) {
+    for (int bit = 0; bit < kSift2dGridDim * kSift2dGridDim; ++bit) {
         if ((cell_mask & static_cast<uint16_t>(1u << bit)) != 0) {
             ++occupied_cells;
         }
@@ -624,7 +656,7 @@ int ArCoreTracker::CountVisibleAuxiliaryPoints(
             continue;
         }
         const Eigen::Vector3f p_c = R_cw * pt.head<3>() + t_cw;
-        if (p_c.z() < 0.10f || p_c.z() > max_depth) {
+        if (p_c.z() < kMinAuxPointDepthM || p_c.z() > max_depth) {
             continue;
         }
         if (has_intrinsics) {
@@ -635,7 +667,7 @@ int ArCoreTracker::CountVisibleAuxiliaryPoints(
             }
         } else {
             const float n = p_c.norm();
-            if (n > 1e-4f && (p_c.z() / n) >= 0.70710678f) {
+            if (n > 1e-4f && (p_c.z() / n) >= kCos45Deg) {
                 ++visible;
             }
         }
@@ -657,7 +689,7 @@ int ArCoreTracker::GetLastLiveSiftPoints() const noexcept {
     std::lock_guard<std::mutex> lock(telemetry_mutex_);
     if (last_detected_sift_2d_ts_ns_ > 0 &&
         last_frame_ts_ns_ >= last_detected_sift_2d_ts_ns_ &&
-        (last_frame_ts_ns_ - last_detected_sift_2d_ts_ns_) <= 1'000'000'000LL) {
+        (last_frame_ts_ns_ - last_detected_sift_2d_ts_ns_) <= kLiveSiftFreshnessWindowNs) {
         return std::max(last_visible_sift_3d_points_, last_detected_sift_2d_points_);
     }
     return last_visible_sift_3d_points_;
@@ -788,7 +820,7 @@ void ArCoreTracker::UpdateAnchorRelocalizationFromGlPose(
             const float dt_mm = T_reloc_world_.block<3, 1>(0, 3).norm() * 1000.0f;
             const float dr_deg = ComputeRotationAngleRad(
                 Eigen::Matrix3f::Identity(),
-                T_reloc_world_.block<3, 3>(0, 0)) * (180.0f / 3.14159265f);
+                T_reloc_world_.block<3, 3>(0, 0)) * kRadToDegF;
             LOGW("Anchor relocalization applied: dt=%.1fmm, dr=%.2fdeg", dt_mm, dr_deg);
 #endif
             was_tracking_paused_ = false;
@@ -902,7 +934,7 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
         ArPose_destroy(camera_pose);
 
         ArCamera_getViewMatrix(session_, camera, camera_view_gl.data());
-        ArCamera_getProjectionMatrix(session_, camera, 0.05f, 50.0f, camera_proj_gl.data());
+        ArCamera_getProjectionMatrix(session_, camera, kProjectionNearM, kProjectionFarM, camera_proj_gl.data());
         has_camera_matrices = true;
 
         ArCameraIntrinsics* ar_intrinsics = nullptr;
@@ -1026,10 +1058,11 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
             if (rdata && rw > 0 && rh > 0) {
                 const uint16_t* d16 = reinterpret_cast<const uint16_t*>(rdata);
                 const int total_px = rw * rh;
-                const int step = std::max(1, total_px / 64);
+                const int step = std::max(1, total_px / kRawDepthQuickTargetSamples);
                 const bool has_conf = (cdata != nullptr && clen >= total_px);
                 for (int i = 0; i < total_px; i += step) {
-                    if (d16[i] > 100 && d16[i] < 3000 && (!has_conf || cdata[i] >= 140)) {
+                    if (d16[i] > kRawDepthQuickMinMm && d16[i] < kRawDepthQuickMaxMm &&
+                        (!has_conf || cdata[i] >= kRawDepthQuickMinConf)) {
                         valid_anchors++;
                     }
                 }
@@ -1038,7 +1071,7 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
                 ArImage_release(raw_conf_image);
             }
             ArImage_release(raw_depth_image);
-            if (valid_anchors >= 12) {
+            if (valid_anchors >= kRawDepthQuickMinAnchors) {
                 min_points = 0;
             }
         }
@@ -1157,7 +1190,7 @@ bool ArCoreTracker::UpdateAndCaptureKeyframe(
         packet.cpu_intrinsics.height = img_h;
     }
     if (packet.cpu_intrinsics.fx <= 0.0f || packet.cpu_intrinsics.fy <= 0.0f) {
-        const float default_focal = static_cast<float>(packet.cpu_intrinsics.width) * 0.85f;
+        const float default_focal = static_cast<float>(packet.cpu_intrinsics.width) * kDefaultFocalWidthFactor;
         packet.cpu_intrinsics.fx = default_focal;
         packet.cpu_intrinsics.fy = default_focal;
         packet.cpu_intrinsics.cx = static_cast<float>(packet.cpu_intrinsics.width) * 0.5f;

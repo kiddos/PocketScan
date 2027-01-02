@@ -10,14 +10,29 @@ extern "C" {
 
 namespace pocketscan {
 
+namespace {
+
+constexpr int kSiftDescriptorDim = 128;
+constexpr int kSiftMaxOrientations = 4;
+constexpr size_t kSiftCandidateReserve = 600;
+constexpr double kRootSiftQuantScale = 512.0;
+constexpr double kNormEps = 1e-12;
+constexpr float kMinDepthDenomEps = 1e-3f;
+constexpr float kLumaR = 0.299f;
+constexpr float kLumaG = 0.587f;
+constexpr float kLumaB = 0.114f;
+
+}  // namespace
+
 void PopulateSiftKeypointDepths(
     const MetricKeyframe& keyframe,
     std::vector<SiftKeypoint>& keypoints,
     float min_depth_m,
     float max_depth_m) {
+    const SiftFeatureConfig cfg{};
     const int w = keyframe.depth_intrinsics.width;
     const int h = keyframe.depth_intrinsics.height;
-    if (w < 16 || h < 16 ||
+    if (w < cfg.min_image_dim || h < cfg.min_image_dim ||
         keyframe.depth_intrinsics.fx <= 0.0f ||
         keyframe.depth_intrinsics.fy <= 0.0f ||
         keyframe.metric_depth_m.size() != static_cast<size_t>(w) * static_cast<size_t>(h)) {
@@ -69,8 +84,8 @@ void PopulateSiftKeypointDepths(
             };
             const float gx = 0.5f * (sample_or_z(xr, vi) - sample_or_z(xl, vi));
             const float gy = 0.5f * (sample_or_z(ui, yd) - sample_or_z(ui, yu));
-            const float rel_grad = std::hypot(gx, gy) / std::max(z, 1e-3f);
-            const float ratio = rel_grad / 0.08f;
+            const float rel_grad = std::hypot(gx, gy) / std::max(z, kMinDepthDenomEps);
+            const float ratio = rel_grad / cfg.edge_grad_ref_rel;
             skp.depth_weight = 1.0f / (1.0f + ratio * ratio);
         }
     }
@@ -83,8 +98,10 @@ void ExtractSiftKeypoints2D(
     std::vector<SiftKeypoint>& out_keypoints,
     int max_sift_dim,
     int max_keypoints) {
+    const SiftFeatureConfig cfg{};
     out_keypoints.clear();
-    if (rgb == nullptr || width < 16 || height < 16 || max_sift_dim < 16 || max_keypoints <= 0) {
+    if (rgb == nullptr || width < cfg.min_image_dim || height < cfg.min_image_dim ||
+        max_sift_dim < cfg.min_image_dim || max_keypoints <= 0) {
         return;
     }
 
@@ -92,8 +109,8 @@ void ExtractSiftKeypoints2D(
     const float ds_scale = (max_wh > max_sift_dim)
         ? (static_cast<float>(max_sift_dim) / static_cast<float>(max_wh))
         : 1.0f;
-    const int gw = std::max(16, static_cast<int>(std::lround(static_cast<float>(width) * ds_scale)));
-    const int gh = std::max(16, static_cast<int>(std::lround(static_cast<float>(height) * ds_scale)));
+    const int gw = std::max(cfg.min_image_dim, static_cast<int>(std::lround(static_cast<float>(width) * ds_scale)));
+    const int gh = std::max(cfg.min_image_dim, static_cast<int>(std::lround(static_cast<float>(height) * ds_scale)));
 
     std::vector<float> gray(static_cast<size_t>(gw) * static_cast<size_t>(gh));
     const float sx = static_cast<float>(width) / static_cast<float>(gw);
@@ -110,7 +127,7 @@ void ExtractSiftKeypoints2D(
             const float wx = fx - static_cast<float>(x0);
             auto luma = [&](int px, int py) -> float {
                 const uint8_t* p = rgb + (static_cast<size_t>(py * width + px) * 3u);
-                return 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
+                return kLumaR * p[0] + kLumaG * p[1] + kLumaB * p[2];
             };
             const float top = (1.0f - wx) * luma(x0, y0) + wx * luma(x1, y0);
             const float bot = (1.0f - wx) * luma(x0, y1) + wx * luma(x1, y1);
@@ -118,15 +135,15 @@ void ExtractSiftKeypoints2D(
         }
     }
 
-    VlSiftFilt* filt = vl_sift_new(gw, gh, 4, 3, 0);
+    VlSiftFilt* filt = vl_sift_new(gw, gh, cfg.num_octaves, cfg.num_levels, cfg.first_octave);
     if (filt == nullptr) {
         return;
     }
-    vl_sift_set_peak_thresh(filt, 1.7);
-    vl_sift_set_edge_thresh(filt, 10.0);
+    vl_sift_set_peak_thresh(filt, cfg.peak_thresh);
+    vl_sift_set_edge_thresh(filt, cfg.edge_thresh);
 
     std::vector<SiftKeypoint> candidates;
-    candidates.reserve(600);
+    candidates.reserve(kSiftCandidateReserve);
 
     const float ux_scale = static_cast<float>(width) / static_cast<float>(gw);
     const float vy_scale = static_cast<float>(height) / static_cast<float>(gh);
@@ -137,36 +154,36 @@ void ExtractSiftKeypoints2D(
         const VlSiftKeypoint* kps = vl_sift_get_keypoints(filt);
         const int nk = vl_sift_get_nkeypoints(filt);
         for (int i = 0; i < nk; ++i) {
-            double angles[4];
+            double angles[kSiftMaxOrientations];
             const int nangles = vl_sift_calc_keypoint_orientations(filt, angles, &kps[i]);
             for (int a = 0; a < nangles; ++a) {
-                vl_sift_pix raw_desc[128];
+                vl_sift_pix raw_desc[kSiftDescriptorDim];
                 vl_sift_calc_keypoint_descriptor(filt, raw_desc, &kps[i], angles[a]);
 
                 // RootSIFT: L1 normalize -> sqrt -> L2 normalize -> uint8 quantization
                 double l1 = 0.0;
-                for (int d = 0; d < 128; ++d) {
+                for (int d = 0; d < kSiftDescriptorDim; ++d) {
                     l1 += std::max(0.0, static_cast<double>(raw_desc[d]));
                 }
-                if (l1 <= 1e-12) {
+                if (l1 <= kNormEps) {
                     continue;
                 }
-                double root_vals[128];
+                double root_vals[kSiftDescriptorDim];
                 double l2_sq = 0.0;
-                for (int d = 0; d < 128; ++d) {
+                for (int d = 0; d < kSiftDescriptorDim; ++d) {
                     const double v = std::sqrt(std::max(0.0, static_cast<double>(raw_desc[d])) / l1);
                     root_vals[d] = v;
                     l2_sq += v * v;
                 }
-                const double inv_l2 = (l2_sq > 1e-12) ? (1.0 / std::sqrt(l2_sq)) : 0.0;
+                const double inv_l2 = (l2_sq > kNormEps) ? (1.0 / std::sqrt(l2_sq)) : 0.0;
 
                 SiftKeypoint skp;
                 skp.u = kps[i].x * ux_scale;
                 skp.v = kps[i].y * vy_scale;
                 skp.scale = kps[i].sigma * ux_scale;
                 skp.depth_weight = 0.0f;
-                for (int d = 0; d < 128; ++d) {
-                    const int q = static_cast<int>(std::lround(512.0 * root_vals[d] * inv_l2));
+                for (int d = 0; d < kSiftDescriptorDim; ++d) {
+                    const int q = static_cast<int>(std::lround(kRootSiftQuantScale * root_vals[d] * inv_l2));
                     skp.desc[d] = static_cast<uint8_t>(std::clamp(q, 0, 255));
                 }
                 candidates.push_back(skp);
@@ -235,9 +252,10 @@ void ExtractSiftFeatures(
     out_keypoints.clear();
     out_intrinsics = keyframe.depth_intrinsics;
 
+    const SiftFeatureConfig cfg{};
     const int w = keyframe.depth_intrinsics.width;
     const int h = keyframe.depth_intrinsics.height;
-    if (w < 16 || h < 16 ||
+    if (w < cfg.min_image_dim || h < cfg.min_image_dim ||
         keyframe.depth_intrinsics.fx <= 0.0f ||
         keyframe.depth_intrinsics.fy <= 0.0f ||
         keyframe.rgb_aligned.size() != static_cast<size_t>(w) * static_cast<size_t>(h) * 3u ||
@@ -265,9 +283,10 @@ std::vector<std::pair<size_t, size_t>> MatchSiftFeatures(
     }
 
     const float ratio_sq = lowe_ratio * lowe_ratio;
-    auto desc_dist_sq = [](const std::array<uint8_t, 128>& a, const std::array<uint8_t, 128>& b) -> int32_t {
+    auto desc_dist_sq = [](const std::array<uint8_t, kSiftDescriptorDim>& a,
+                           const std::array<uint8_t, kSiftDescriptorDim>& b) -> int32_t {
         int32_t sum = 0;
-        for (size_t d = 0; d < 128; ++d) {
+        for (size_t d = 0; d < kSiftDescriptorDim; ++d) {
             const int32_t diff = static_cast<int32_t>(a[d]) - static_cast<int32_t>(b[d]);
             sum += diff * diff;
         }
