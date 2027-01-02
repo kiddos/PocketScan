@@ -15,11 +15,13 @@ namespace pocketscan {
  *   - High Detail: 4.0 mm voxel size, 20.0 mm SDF truncation
  *   - Balanced:    6.0 mm voxel size, 30.0 mm SDF truncation
  *   - Fast:        10.0 mm voxel size, 50.0 mm SDF truncation
+ *   - Large Scale: 20.0 mm voxel size, 100.0 mm SDF truncation
  */
 enum class VoxelQualityPreset : int {
     kHighDetail = 0,
     kBalanced = 1,
     kFast = 2,
+    kLargeScale = 3,
 };
 
 /**
@@ -43,6 +45,8 @@ struct ScanConfigSpec {
                 return 0.0060f;
             case VoxelQualityPreset::kFast:
                 return 0.0100f;
+            case VoxelQualityPreset::kLargeScale:
+                return 0.0200f;
             default:
                 return 0.0060f;
         }
@@ -56,6 +60,8 @@ struct ScanConfigSpec {
                 return 0.0300f;
             case VoxelQualityPreset::kFast:
                 return 0.0500f;
+            case VoxelQualityPreset::kLargeScale:
+                return 0.1000f;
             default:
                 return 0.0300f;
         }

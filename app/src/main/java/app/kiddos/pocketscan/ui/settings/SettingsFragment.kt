@@ -18,6 +18,7 @@ import androidx.core.os.bundleOf
 import androidx.fragment.app.Fragment
 import app.kiddos.pocketscan.R
 import app.kiddos.pocketscan.databinding.FragmentSettingsBinding
+import app.kiddos.pocketscan.databinding.ItemProfileCardBinding
 import app.kiddos.pocketscan.databinding.ItemSettingDropdownBinding
 import app.kiddos.pocketscan.databinding.ItemSettingSliderBinding
 import app.kiddos.pocketscan.databinding.ItemSettingSwitchBinding
@@ -32,6 +33,7 @@ import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.PoissonQualityPreset
 import app.kiddos.pocketscan.engine.ScanConfig
 import app.kiddos.pocketscan.engine.ScanConfigRepository
+import app.kiddos.pocketscan.engine.ScanProfile
 import app.kiddos.pocketscan.engine.SequentialIcpSettings
 import app.kiddos.pocketscan.engine.VoxelQualityPreset
 import app.kiddos.pocketscan.ui.scanner.ParameterHint
@@ -51,6 +53,11 @@ class SettingsFragment : Fragment() {
         val title: String,
         val subtitle: String
     ) {
+        PROFILES(
+            label = "Profiles",
+            title = "Scan Profiles",
+            subtitle = "Select a preset for your target scale; fine-tune any parameter in the other tabs"
+        ),
         DEPTH_SCAN(
             label = "Depth & Scan",
             title = "Depth & Scan",
@@ -88,14 +95,14 @@ class SettingsFragment : Fragment() {
 
     private lateinit var repository: ScanConfigRepository
     private var hasActiveKeyframes: Boolean = false
-    private var selectedCategory: SettingsCategory = SettingsCategory.DEPTH_SCAN
+    private var selectedCategory: SettingsCategory = SettingsCategory.PROFILES
     private val chipViews = mutableMapOf<SettingsCategory, TextView>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         hasActiveKeyframes = arguments?.getBoolean(ARG_HAS_ACTIVE_KEYFRAMES, false) ?: false
         savedInstanceState?.getInt(STATE_CATEGORY)?.let { ordinal ->
-            selectedCategory = SettingsCategory.entries.getOrElse(ordinal) { SettingsCategory.DEPTH_SCAN }
+            selectedCategory = SettingsCategory.entries.getOrElse(ordinal) { SettingsCategory.PROFILES }
         }
         repository = ScanConfigRepository.getInstance(requireContext())
     }
@@ -125,6 +132,7 @@ class SettingsFragment : Fragment() {
         }
 
         buildCategoryChips()
+        updateActiveProfileBadge(repository.config.value)
         renderCategory(selectedCategory)
     }
 
@@ -193,20 +201,146 @@ class SettingsFragment : Fragment() {
 
     private fun renderCategory(category: SettingsCategory) {
         val cfg = repository.config.value
+        updateActiveProfileBadge(cfg)
         binding.tvSectionTitle.text = category.title
         binding.tvSectionSubtitle.text = category.subtitle
+        binding.btnResetSection.visibility =
+            if (category == SettingsCategory.PROFILES) View.GONE else View.VISIBLE
         binding.bannerActiveScanWarning.visibility =
-            if (hasActiveKeyframes && category == SettingsCategory.DEPTH_SCAN) View.VISIBLE else View.GONE
+            if (hasActiveKeyframes &&
+                (category == SettingsCategory.PROFILES || category == SettingsCategory.DEPTH_SCAN)
+            ) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
 
         binding.settingsItemsContainer.removeAllViews()
 
         when (category) {
+            SettingsCategory.PROFILES -> renderProfiles(cfg)
             SettingsCategory.DEPTH_SCAN -> renderDepthAndScan(cfg)
             SettingsCategory.DISPLAY -> renderDisplay(cfg)
             SettingsCategory.BUNDLE_ADJUSTMENT -> renderBundleAdjustment(cfg.baSettings)
             SettingsCategory.SEQUENTIAL_ICP -> renderSequentialIcp(cfg.sequentialIcpSettings)
             SettingsCategory.MULTI_VIEW -> renderMultiView(cfg)
             SettingsCategory.MESH_EXPORT -> renderMeshAndExport(cfg)
+        }
+    }
+
+    private fun updateConfig(transform: (ScanConfig) -> ScanConfig): ScanConfig {
+        val next = repository.update(transform)
+        updateActiveProfileBadge(next)
+        return next
+    }
+
+    private fun updateActiveProfileBadge(cfg: ScanConfig = repository.config.value) {
+        if (_binding == null) return
+        val density = resources.displayMetrics.density
+        val modified = cfg.isProfileModified
+        val badgeText = if (modified) {
+            "${cfg.activeProfile.displayName} · Modified"
+        } else {
+            cfg.activeProfile.displayName
+        }
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 10f * density
+            setColor(Color.parseColor(if (modified) "#451A03" else "#1E3A5F"))
+        }
+        binding.tvActiveProfileBadge.text = badgeText
+        binding.tvActiveProfileBadge.background = bg
+        binding.tvActiveProfileBadge.setTextColor(
+            Color.parseColor(if (modified) "#FBBF24" else "#93C5FD")
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Category 0: Scan Profiles
+    // -------------------------------------------------------------------------
+
+    private fun renderProfiles(cfg: ScanConfig) {
+        val density = resources.displayMetrics.density
+        val modified = cfg.isProfileModified
+
+        for (profile in ScanProfile.entries) {
+            val isActive = profile == cfg.activeProfile
+            val card = ItemProfileCardBinding.inflate(
+                layoutInflater,
+                binding.settingsItemsContainer,
+                false
+            )
+
+            val strokeColor = when {
+                isActive && modified -> "#F59E0B"
+                isActive -> "#3B82F6"
+                else -> "#1F2937"
+            }
+            val bgColor = if (isActive) "#172033" else "#0F172A"
+            card.cardProfileRoot.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 12f * density
+                setColor(Color.parseColor(bgColor))
+                setStroke(((if (isActive) 2 else 1) * density).toInt().coerceAtLeast(1), Color.parseColor(strokeColor))
+            }
+
+            card.tvProfileName.text = profile.displayName
+            card.tvProfileDescription.text = profile.description
+            card.tvProfileHighlights.text = profile.highlights
+
+            if (isActive) {
+                card.tvProfileStatusBadge.visibility = View.VISIBLE
+                card.tvProfileStatusBadge.text = if (modified) "MODIFIED" else "ACTIVE"
+                card.tvProfileStatusBadge.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 10f * density
+                    setColor(Color.parseColor(if (modified) "#D97706" else "#2563EB"))
+                }
+                card.tvProfileActionHint.visibility = if (modified) View.VISIBLE else View.GONE
+            } else {
+                card.tvProfileStatusBadge.visibility = View.GONE
+                card.tvProfileActionHint.visibility = View.GONE
+            }
+
+            card.cardProfileRoot.setOnClickListener {
+                val current = repository.config.value
+                val target = profile.applyTo(current)
+                val resetsScan = hasActiveKeyframes && target.qualityPreset != current.qualityPreset
+
+                if (profile != current.activeProfile) {
+                    if (resetsScan) {
+                        showDarkConfirmDialog(
+                            title = "Switch to ${profile.displayName}?",
+                            message = "This profile uses ${target.qualityPreset.displayName} voxels and will reset your captured TSDF volume when returning to the scanner.",
+                            positiveLabel = "Switch & Reset",
+                            onConfirm = {
+                                repository.applyProfile(profile)
+                                renderCategory(selectedCategory)
+                            }
+                        )
+                    } else {
+                        repository.applyProfile(profile)
+                        renderCategory(selectedCategory)
+                    }
+                } else if (current.isProfileModified) {
+                    val message = if (resetsScan) {
+                        "Restore ${profile.displayName} defaults? Because the voxel quality preset will change to ${target.qualityPreset.displayName}, your active TSDF volume will reset when returning to the scanner."
+                    } else {
+                        "Restore all settings to the ${profile.displayName} profile defaults? Your Depth Model and HUD toggles will be preserved."
+                    }
+                    showDarkConfirmDialog(
+                        title = "Restore ${profile.displayName}?",
+                        message = message,
+                        positiveLabel = "Restore",
+                        onConfirm = {
+                            repository.resetToActiveProfile()
+                            renderCategory(selectedCategory)
+                        }
+                    )
+                }
+            }
+
+            binding.settingsItemsContainer.addView(card.root)
         }
     }
 
@@ -229,11 +363,11 @@ class SettingsFragment : Fragment() {
                     title = "Reset current scan?",
                     message = "Changing the depth estimation model to ${next.displayName} will reset the captured TSDF volume when returning to the scanner.",
                     positiveLabel = "Switch & Reset",
-                    onConfirm = { repository.update { it.copy(depthModel = next) } },
+                    onConfirm = { updateConfig { it.copy(depthModel = next) } },
                     onCancel = revert
                 )
             } else {
-                repository.update { it.copy(depthModel = next) }
+                updateConfig { it.copy(depthModel = next) }
             }
         }
 
@@ -251,11 +385,11 @@ class SettingsFragment : Fragment() {
                     title = "Reset current scan?",
                     message = "Changing the voxel quality preset to ${next.displayName} will reset the captured TSDF volume when returning to the scanner.",
                     positiveLabel = "Switch & Reset",
-                    onConfirm = { repository.update { it.copy(qualityPreset = next) } },
+                    onConfirm = { updateConfig { it.copy(qualityPreset = next) } },
                     onCancel = revert
                 )
             } else {
-                repository.update { it.copy(qualityPreset = next) }
+                updateConfig { it.copy(qualityPreset = next) }
             }
         }
 
@@ -270,7 +404,7 @@ class SettingsFragment : Fragment() {
             formatValue = { p -> String.format(Locale.US, "%.1f m", 1.0f + p * 0.1f) }
         ) { p ->
             val nextMax = 1.0f + p * 0.1f
-            repository.update {
+            updateConfig {
                 it.copy(
                     maxDepthMeters = nextMax,
                     minDepthMeters = it.minDepthMeters.coerceAtMost((nextMax - 0.10f).coerceAtLeast(0.05f))
@@ -287,7 +421,7 @@ class SettingsFragment : Fragment() {
             formatValue = { p -> String.format(Locale.US, "%.2f m", 0.05f + p * 0.01f) }
         ) { p ->
             val nextMin = 0.05f + p * 0.01f
-            repository.update {
+            updateConfig {
                 it.copy(minDepthMeters = nextMin.coerceAtMost((it.maxDepthMeters - 0.10f).coerceAtLeast(0.05f)))
             }
         }
@@ -300,7 +434,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.maxCachedKeyframesForReintegration,
             formatValue = { p -> "${30 + p * 10} KFs" }
         ) { p ->
-            repository.update { it.copy(maxCachedKeyframesForReintegration = 30 + p * 10) }
+            updateConfig { it.copy(maxCachedKeyframesForReintegration = 30 + p * 10) }
         }
 
         addDropdown(
@@ -309,7 +443,7 @@ class SettingsFragment : Fragment() {
             selectedIndex = cfg.depthRefinementMode.ordinal,
             hint = ParameterHints.depthRefinementMode
         ) { newIndex, _ ->
-            repository.update { it.copy(depthRefinementMode = DepthRefinementMode.fromOrdinal(newIndex)) }
+            updateConfig { it.copy(depthRefinementMode = DepthRefinementMode.fromOrdinal(newIndex)) }
         }
     }
 
@@ -324,7 +458,7 @@ class SettingsFragment : Fragment() {
             checked = cfg.showMeshPreview,
             hint = ParameterHints.showMeshPreview
         ) { checked ->
-            repository.update { it.copy(showMeshPreview = checked) }
+            updateConfig { it.copy(showMeshPreview = checked) }
         }
 
         addDivider()
@@ -335,7 +469,7 @@ class SettingsFragment : Fragment() {
             checked = cfg.showDepthPip,
             hint = ParameterHints.showDepthPip
         ) { checked ->
-            repository.update { it.copy(showDepthPip = checked) }
+            updateConfig { it.copy(showDepthPip = checked) }
         }
 
         addDivider()
@@ -348,7 +482,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.previewMeshMaxTriangles,
             formatValue = { p -> String.format(Locale.US, "%,d tris", 5000 + p * 5000) }
         ) { p ->
-            repository.update { it.copy(previewMeshMaxTriangles = 5000 + p * 5000) }
+            updateConfig { it.copy(previewMeshMaxTriangles = 5000 + p * 5000) }
         }
 
         addSlider(
@@ -359,7 +493,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.previewMeshKeyframeInterval,
             formatValue = { p -> "${1 + p} KFs" }
         ) { p ->
-            repository.update { it.copy(previewMeshKeyframeInterval = 1 + p) }
+            updateConfig { it.copy(previewMeshKeyframeInterval = 1 + p) }
         }
 
         addSlider(
@@ -370,7 +504,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.previewMeshMinIntervalMs,
             formatValue = { p -> "${250 + p * 250} ms" }
         ) { p ->
-            repository.update { it.copy(previewMeshMinIntervalMs = 250 + p * 250) }
+            updateConfig { it.copy(previewMeshMinIntervalMs = 250 + p * 250) }
         }
     }
 
@@ -383,34 +517,34 @@ class SettingsFragment : Fragment() {
             label = "Enable g2o Bundle Adjustment",
             checked = ba.enabled,
             hint = ParameterHints.baEnabled
-        ) { v -> repository.update { it.copy(baSettings = it.baSettings.copy(enabled = v)) } }
+        ) { v -> updateConfig { it.copy(baSettings = it.baSettings.copy(enabled = v)) } }
 
         addSwitch(
             label = "Run Global BA at Export",
             checked = ba.enableGlobalBa,
             hint = ParameterHints.enableGlobalBa
-        ) { v -> repository.update { it.copy(baSettings = it.baSettings.copy(enableGlobalBa = v)) } }
+        ) { v -> updateConfig { it.copy(baSettings = it.baSettings.copy(enableGlobalBa = v)) } }
 
         addSwitch(
             label = "Lock Depth Shift",
             subtitle = "Scale-only optimization prevents depth flattening",
             checked = ba.lockDepthShift,
             hint = ParameterHints.lockDepthShift
-        ) { v -> repository.update { it.copy(baSettings = it.baSettings.copy(lockDepthShift = v)) } }
+        ) { v -> updateConfig { it.copy(baSettings = it.baSettings.copy(lockDepthShift = v)) } }
 
         addSwitch(
             label = "Covisibility Local BA Graph",
             subtitle = "Use BFS covisibility shell instead of recent sequence",
             checked = ba.useCovisibilityLocalBa,
             hint = ParameterHints.useCovisibilityLocalBa
-        ) { v -> repository.update { it.copy(baSettings = it.baSettings.copy(useCovisibilityLocalBa = v)) } }
+        ) { v -> updateConfig { it.copy(baSettings = it.baSettings.copy(useCovisibilityLocalBa = v)) } }
 
         addSwitch(
             label = "Allow Unverified Surface Pose Drift",
             subtitle = "Permit surface factors to move poses without verified edges",
             checked = ba.allowUnverifiedSurfacePoseDrift,
             hint = ParameterHints.allowUnverifiedSurfacePoseDrift
-        ) { v -> repository.update { it.copy(baSettings = it.baSettings.copy(allowUnverifiedSurfacePoseDrift = v)) } }
+        ) { v -> updateConfig { it.copy(baSettings = it.baSettings.copy(allowUnverifiedSurfacePoseDrift = v)) } }
 
         addDivider()
 
@@ -422,7 +556,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.maxScaleDeviation,
             formatValue = { p -> String.format(Locale.US, "±%d%%", p) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(maxScaleDeviation = p / 100f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(maxScaleDeviation = p / 100f)) }
         }
 
         addSlider(
@@ -433,7 +567,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.surfaceWeightScale,
             formatValue = { p -> String.format(Locale.US, "%.1fx", 0.1f + p / 10f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceWeightScale = 0.1f + p / 10f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(surfaceWeightScale = 0.1f + p / 10f)) }
         }
 
         addSlider(
@@ -444,7 +578,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.vioPriorScale,
             formatValue = { p -> String.format(Locale.US, "%.1fx", 0.2f + p / 10f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(vioPriorScale = 0.2f + p / 10f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(vioPriorScale = 0.2f + p / 10f)) }
         }
 
         addSlider(
@@ -455,7 +589,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.slidingWindowInterval,
             formatValue = { p -> if (p <= 0) "Off" else "Every $p KFs" }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(slidingWindowInterval = p)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(slidingWindowInterval = p)) }
         }
 
         addSlider(
@@ -466,7 +600,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.slidingWindowSize,
             formatValue = { p -> "${4 + p} KFs" }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(slidingWindowSize = 4 + p)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(slidingWindowSize = 4 + p)) }
         }
 
         addSlider(
@@ -477,7 +611,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.globalIterations,
             formatValue = { p -> "${5 + p}" }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(globalIterations = 5 + p)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(globalIterations = 5 + p)) }
         }
 
         addDivider()
@@ -490,7 +624,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baSurfaceDepthGateMinM,
             formatValue = { p -> String.format(Locale.US, "%.2f m", 0.05f + p * 0.01f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceDepthGateMinM = 0.05f + p * 0.01f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(surfaceDepthGateMinM = 0.05f + p * 0.01f)) }
         }
 
         addSlider(
@@ -501,7 +635,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baSurfaceDepthGateRel,
             formatValue = { p -> "${2 + p}%" }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceDepthGateRel = (2 + p) / 100f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(surfaceDepthGateRel = (2 + p) / 100f)) }
         }
 
         addSlider(
@@ -512,7 +646,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baSurfaceDepthWeightRefM,
             formatValue = { p -> String.format(Locale.US, "%.2f m", 0.25f + p * 0.05f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceDepthWeightRefM = 0.25f + p * 0.05f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(surfaceDepthWeightRefM = 0.25f + p * 0.05f)) }
         }
 
         addSlider(
@@ -523,7 +657,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baLoopSurfaceMaxAngleDeg,
             formatValue = { p -> "${15 + p}°" }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(loopSurfaceMaxAngleDeg = (15 + p).toFloat())) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(loopSurfaceMaxAngleDeg = (15 + p).toFloat())) }
         }
 
         addSlider(
@@ -534,7 +668,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baLoopSurfaceMinCovisibility,
             formatValue = { p -> String.format(Locale.US, "%.2f", 0.10f + p * 0.02f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(loopSurfaceMinCovisibility = 0.10f + p * 0.02f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(loopSurfaceMinCovisibility = 0.10f + p * 0.02f)) }
         }
 
         addSlider(
@@ -545,7 +679,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baLoopSurfaceMinAnchors,
             formatValue = { p -> "${4 + p}" }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(loopSurfaceMinAnchors = 4 + p)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(loopSurfaceMinAnchors = 4 + p)) }
         }
 
         addSlider(
@@ -556,7 +690,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baMinAffineScale,
             formatValue = { p -> String.format(Locale.US, "%.2f", 0.10f + p * 0.02f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(minAffineScale = 0.10f + p * 0.02f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(minAffineScale = 0.10f + p * 0.02f)) }
         }
 
         addSlider(
@@ -567,7 +701,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baMinInvDepthM,
             formatValue = { p -> String.format(Locale.US, "%.2f m⁻¹", 0.05f + p * 0.01f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(minInvDepthM = 0.05f + p * 0.01f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(minInvDepthM = 0.05f + p * 0.01f)) }
         }
 
         addDivider()
@@ -580,7 +714,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baMaxAffineScale,
             formatValue = { p -> String.format(Locale.US, "%.2f", 1.0f + p * 0.05f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(maxAffineScale = 1.0f + p * 0.05f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(maxAffineScale = 1.0f + p * 0.05f)) }
         }
 
         addSlider(
@@ -591,7 +725,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baMetricAnchorSigma,
             formatValue = { p -> String.format(Locale.US, "%.2f m", 0.01f + p * 0.01f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(metricAnchorSigma = 0.01f + p * 0.01f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(metricAnchorSigma = 0.01f + p * 0.01f)) }
         }
 
         addSlider(
@@ -602,7 +736,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baSurfacePlaneSigmaM,
             formatValue = { p -> String.format(Locale.US, "%.2f m", 0.01f + p * 0.01f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(surfacePlaneSigmaM = 0.01f + p * 0.01f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(surfacePlaneSigmaM = 0.01f + p * 0.01f)) }
         }
 
         addSlider(
@@ -613,7 +747,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baSurfaceInvDepthSigma,
             formatValue = { p -> String.format(Locale.US, "%.2f", 0.01f + p * 0.01f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceInvDepthSigma = 0.01f + p * 0.01f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(surfaceInvDepthSigma = 0.01f + p * 0.01f)) }
         }
 
         addSlider(
@@ -624,7 +758,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baSurfaceHuberDelta,
             formatValue = { p -> String.format(Locale.US, "%.2f", 0.01f + p * 0.01f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceHuberDelta = 0.01f + p * 0.01f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(surfaceHuberDelta = 0.01f + p * 0.01f)) }
         }
 
         addSlider(
@@ -635,7 +769,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baSurfaceLoopDcsDelta,
             formatValue = { p -> String.format(Locale.US, "%.2f", 0.01f + p * 0.01f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceLoopDcsDelta = 0.01f + p * 0.01f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(surfaceLoopDcsDelta = 0.01f + p * 0.01f)) }
         }
 
         addSlider(
@@ -646,7 +780,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baSurfaceMinNormalCos,
             formatValue = { p -> String.format(Locale.US, "%.2f", 0.10f + p * 0.05f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(surfaceMinNormalCos = 0.10f + p * 0.05f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(surfaceMinNormalCos = 0.10f + p * 0.05f)) }
         }
 
         addSlider(
@@ -657,7 +791,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baLocalSurfaceMinCovisibility,
             formatValue = { p -> String.format(Locale.US, "%.2f", 0.05f + p * 0.05f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(localSurfaceMinCovisibility = 0.05f + p * 0.05f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(localSurfaceMinCovisibility = 0.05f + p * 0.05f)) }
         }
 
         addSlider(
@@ -668,7 +802,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.baNonAdjSurfaceMinCovisibility,
             formatValue = { p -> String.format(Locale.US, "%.2f", 0.10f + p * 0.05f) }
         ) { p ->
-            repository.update { it.copy(baSettings = it.baSettings.copy(nonAdjacentSurfaceMinCovisibility = 0.10f + p * 0.05f)) }
+            updateConfig { it.copy(baSettings = it.baSettings.copy(nonAdjacentSurfaceMinCovisibility = 0.10f + p * 0.05f)) }
         }
     }
 
@@ -681,49 +815,49 @@ class SettingsFragment : Fragment() {
             label = "Enable Sequential Projective ICP",
             checked = icp.enabled,
             hint = ParameterHints.seqIcpEnabled
-        ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enabled = v)) } }
+        ) { v -> updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enabled = v)) } }
 
         addSwitch(
             label = "Use Plane-to-Plane GICP",
             checked = icp.usePlaneToPlaneGicp,
             hint = ParameterHints.seqIcpUseGicp
-        ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(usePlaneToPlaneGicp = v)) } }
+        ) { v -> updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(usePlaneToPlaneGicp = v)) } }
 
         addSwitch(
             label = "Enable 7-DOF Relative Depth Scale",
             checked = icp.enableRelativeDepthScale,
             hint = ParameterHints.seqIcpRelScale
-        ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enableRelativeDepthScale = v)) } }
+        ) { v -> updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enableRelativeDepthScale = v)) } }
 
         addSwitch(
             label = "Use Ceres Trust-Region Solver",
             checked = icp.useCeresSolver,
             hint = ParameterHints.seqIcpUseCeres
-        ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(useCeresSolver = v)) } }
+        ) { v -> updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(useCeresSolver = v)) } }
 
         addSwitch(
             label = "Use Cauchy Loss (Fine Iterations)",
             checked = icp.ceresUseCauchyLoss,
             hint = ParameterHints.seqIcpCeresCauchy
-        ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(ceresUseCauchyLoss = v)) } }
+        ) { v -> updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(ceresUseCauchyLoss = v)) } }
 
         addSwitch(
             label = "Enable SIFT RANSAC (Large Drift)",
             checked = icp.enableSiftRansac,
             hint = ParameterHints.seqIcpSiftRansac
-        ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enableSiftRansac = v)) } }
+        ) { v -> updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enableSiftRansac = v)) } }
 
         addSwitch(
             label = "Enable Loop SIFT RANSAC",
             checked = icp.enableLoopSiftRansac,
             hint = ParameterHints.seqIcpLoopSiftRansac
-        ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enableLoopSiftRansac = v)) } }
+        ) { v -> updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enableLoopSiftRansac = v)) } }
 
         addSwitch(
             label = "Use AC-RANSAC (A-Contrario)",
             checked = icp.useAcRansac,
             hint = ParameterHints.seqIcpAcRansac
-        ) { v -> repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(useAcRansac = v)) } }
+        ) { v -> updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(useAcRansac = v)) } }
 
         addDivider()
 
@@ -735,7 +869,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.seqIcpSiftWeight,
             formatValue = { p -> if (p <= 0) "Off" else String.format(Locale.US, "%.1fx", p * 0.5f) }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(siftReprojWeight = p * 0.5f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(siftReprojWeight = p * 0.5f)) }
         }
 
         addSlider(
@@ -746,7 +880,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.seqIcpMaxDist,
             formatValue = { p -> "${1 + p} cm" }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(maxCorrespondenceDistM = 0.01f + p / 100f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(maxCorrespondenceDistM = 0.01f + p / 100f)) }
         }
 
         addSlider(
@@ -757,7 +891,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.seqIcpMaxRmse,
             formatValue = { p -> "${2 + p} mm" }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(maxRmseM = 0.002f + p / 1000f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(maxRmseM = 0.002f + p / 1000f)) }
         }
 
         addSlider(
@@ -768,7 +902,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.seqIcpErrorRatio,
             formatValue = { p -> String.format(Locale.US, "%.2fx", 0.50f + p / 100f) }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(maxSameGateRmseRatio = 0.50f + p / 100f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(maxSameGateRmseRatio = 0.50f + p / 100f)) }
         }
 
         addSlider(
@@ -779,7 +913,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.seqIcpMinInliers,
             formatValue = { p -> "${40 + p * 10}" }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minInliers = 40 + p * 10)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minInliers = 40 + p * 10)) }
         }
 
         addSlider(
@@ -790,7 +924,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.seqIcpMinDofs,
             formatValue = { p -> "${1 + p} / 6" }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minWellConstrainedDofs = 1 + p)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minWellConstrainedDofs = 1 + p)) }
         }
 
         addSlider(
@@ -801,7 +935,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.seqIcpMaxDeltaT,
             formatValue = { p -> "${5 + p} mm" }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(maxDeltaTranslationM = 0.005f + p / 1000f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(maxDeltaTranslationM = 0.005f + p / 1000f)) }
         }
 
         addSlider(
@@ -812,7 +946,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.seqIcpMaxDeltaR,
             formatValue = { p -> String.format(Locale.US, "%.1f°", 1.0f + p * 0.5f) }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(maxDeltaRotationDeg = 1.0f + p * 0.5f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(maxDeltaRotationDeg = 1.0f + p * 0.5f)) }
         }
 
         addSlider(
@@ -823,7 +957,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.seqIcpWeight,
             formatValue = { p -> String.format(Locale.US, "%.1fx", 0.5f + p / 10f) }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(edgeWeight = 0.5f + p / 10f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(edgeWeight = 0.5f + p / 10f)) }
         }
 
         addSlider(
@@ -834,7 +968,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.seqIcpMinDepthM,
             formatValue = { p -> String.format(Locale.US, "%.2f m", 0.02f + p * 0.01f) }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minIcpDepthM = 0.02f + p * 0.01f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minIcpDepthM = 0.02f + p * 0.01f)) }
         }
 
         addDivider()
@@ -845,7 +979,7 @@ class SettingsFragment : Fragment() {
             checked = icp.enableLoopIcp,
             hint = ParameterHints.loopIcpEnabled
         ) { v ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enableLoopIcp = v)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(enableLoopIcp = v)) }
         }
 
         addSlider(
@@ -856,7 +990,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.loopIcpMaxDepthRmseM,
             formatValue = { p -> "${5 + p} mm" }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxDepthRmseM = (5 + p) / 1000f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxDepthRmseM = (5 + p) / 1000f)) }
         }
 
         addSlider(
@@ -867,7 +1001,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.loopIcpMaxSameGateRatio,
             formatValue = { p -> String.format(Locale.US, "%.2fx", 0.40f + p / 100f) }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxSameGateRmseRatio = 0.40f + p / 100f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxSameGateRmseRatio = 0.40f + p / 100f)) }
         }
 
         addSlider(
@@ -878,7 +1012,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.loopIcpMinDepthInliers,
             formatValue = { p -> "${20 + p * 5}" }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMinDepthInliers = 20 + p * 5)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMinDepthInliers = 20 + p * 5)) }
         }
 
         addSlider(
@@ -889,7 +1023,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.loopIcpMaxDeltaT,
             formatValue = { p -> "${10 + p * 5} mm" }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxDeltaTranslationM = (10 + p * 5) / 1000f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxDeltaTranslationM = (10 + p * 5) / 1000f)) }
         }
 
         addSlider(
@@ -900,7 +1034,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.loopIcpMaxDeltaR,
             formatValue = { p -> String.format(Locale.US, "%.1f°", 1.0f + p * 0.5f) }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxDeltaRotationDeg = 1.0f + p * 0.5f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopMaxDeltaRotationDeg = 1.0f + p * 0.5f)) }
         }
 
         addSlider(
@@ -911,7 +1045,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.loopIcpRefinedEdgeWeight,
             formatValue = { p -> String.format(Locale.US, "%.1fx", 0.1f + p * 0.1f) }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopRefinedEdgeWeight = 0.1f + p * 0.1f)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(loopRefinedEdgeWeight = 0.1f + p * 0.1f)) }
         }
 
         addSlider(
@@ -922,7 +1056,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.minSiftWellConstrainedDofs,
             formatValue = { p -> "${1 + p}" }
         ) { p ->
-            repository.update { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minSiftWellConstrainedDofs = 1 + p)) }
+            updateConfig { it.copy(sequentialIcpSettings = it.sequentialIcpSettings.copy(minSiftWellConstrainedDofs = 1 + p)) }
         }
     }
 
@@ -940,7 +1074,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvMaxSpatialRefBankSize,
             formatValue = { p -> "${4 + p * 2} KFs" }
         ) { p ->
-            repository.update { it.copy(maxSpatialRefBankSize = 4 + p * 2) }
+            updateConfig { it.copy(maxSpatialRefBankSize = 4 + p * 2) }
         }
 
         addDivider()
@@ -949,13 +1083,13 @@ class SettingsFragment : Fragment() {
             label = "Enable Multi-View Refinement",
             checked = mv.enabled,
             hint = ParameterHints.mvEnabled
-        ) { v -> repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(enabled = v)) } }
+        ) { v -> updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(enabled = v)) } }
 
         addSwitch(
             label = "Enable Consensus Depth Fusion",
             checked = mv.enableConsensusFusion,
             hint = ParameterHints.mvEnableConsensusFusion
-        ) { v -> repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(enableConsensusFusion = v)) } }
+        ) { v -> updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(enableConsensusFusion = v)) } }
 
         addDivider()
 
@@ -967,7 +1101,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvMaxNeighbors,
             formatValue = { p -> "${2 + p}" }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(maxNeighbors = 2 + p)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(maxNeighbors = 2 + p)) }
         }
 
         addSlider(
@@ -978,7 +1112,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvMinBaselineM,
             formatValue = { p -> "${1 + p} cm" }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minBaselineM = (1 + p) / 100f)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minBaselineM = (1 + p) / 100f)) }
         }
 
         addSlider(
@@ -989,7 +1123,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvMaxNeighborDistM,
             formatValue = { p -> String.format(Locale.US, "%.1f m", 0.5f + p / 10f) }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(maxNeighborDistM = 0.5f + p / 10f)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(maxNeighborDistM = 0.5f + p / 10f)) }
         }
 
         addSlider(
@@ -1000,7 +1134,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvMinViewCos,
             formatValue = { p -> String.format(Locale.US, "%.2f", 0.05f + p * 0.05f) }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minViewCos = 0.05f + p * 0.05f)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minViewCos = 0.05f + p * 0.05f)) }
         }
 
         addSlider(
@@ -1011,7 +1145,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvFsvRelTol,
             formatValue = { p -> String.format(Locale.US, "%.1f%%", 2.0f + p * 0.5f) }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(fsvRelTol = 0.02f + p * 0.005f)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(fsvRelTol = 0.02f + p * 0.005f)) }
         }
 
         addSlider(
@@ -1022,7 +1156,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvConsistRelTol,
             formatValue = { p -> String.format(Locale.US, "%.1f%%", 2.0f + p * 0.5f) }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(consistRelTol = 0.02f + p * 0.005f)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(consistRelTol = 0.02f + p * 0.005f)) }
         }
 
         addSlider(
@@ -1033,7 +1167,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvReprojPxTol256,
             formatValue = { p -> String.format(Locale.US, "%.1f px", 1.0f + p * 0.5f) }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(reprojPxTol256 = 1.0f + p * 0.5f)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(reprojPxTol256 = 1.0f + p * 0.5f)) }
         }
 
         addSlider(
@@ -1044,7 +1178,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvMinFsvRejectViews,
             formatValue = { p -> "${1 + p}" }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minFsvRejectViews = 1 + p)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minFsvRejectViews = 1 + p)) }
         }
 
         addSlider(
@@ -1055,7 +1189,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvMinUnsupportedObsViews,
             formatValue = { p -> "${1 + p}" }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minUnsupportedObsViews = 1 + p)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minUnsupportedObsViews = 1 + p)) }
         }
 
         addSlider(
@@ -1066,7 +1200,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvMaxFusionShiftRel,
             formatValue = { p -> String.format(Locale.US, "%.1f%%", 1.0f + p * 0.5f) }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(maxFusionShiftRel = 0.01f + p * 0.005f)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(maxFusionShiftRel = 0.01f + p * 0.005f)) }
         }
 
         addSlider(
@@ -1077,7 +1211,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvMinValidDepthM,
             formatValue = { p -> String.format(Locale.US, "%.2f m", 0.01f + p * 0.01f) }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minValidDepthM = 0.01f + p * 0.01f)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(minValidDepthM = 0.01f + p * 0.01f)) }
         }
 
         addSlider(
@@ -1088,7 +1222,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvContDepthRelTol,
             formatValue = { p -> "${2 + p}%" }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(contDepthRelTol = (2 + p) / 100f)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(contDepthRelTol = (2 + p) / 100f)) }
         }
 
         addSlider(
@@ -1099,7 +1233,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.mvCovisOverlapRelTol,
             formatValue = { p -> "${5 + p}%" }
         ) { p ->
-            repository.update { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(covisOverlapRelTol = (5 + p) / 100f)) }
+            updateConfig { it.copy(exportMultiViewRefinement = it.exportMultiViewRefinement.copy(covisOverlapRelTol = (5 + p) / 100f)) }
         }
     }
 
@@ -1116,7 +1250,7 @@ class SettingsFragment : Fragment() {
             selectedIndex = cfg.meshSmoothingMode.ordinal,
             hint = ParameterHints.meshSmoothingMode
         ) { newIndex, _ ->
-            repository.update { it.copy(meshSmoothingMode = MeshSmoothingMode.fromOrdinal(newIndex)) }
+            updateConfig { it.copy(meshSmoothingMode = MeshSmoothingMode.fromOrdinal(newIndex)) }
         }
 
         addDropdown(
@@ -1125,7 +1259,7 @@ class SettingsFragment : Fragment() {
             selectedIndex = exp.extractionMethod.ordinal,
             hint = ParameterHints.extractionMethod
         ) { newIndex, _ ->
-            repository.update {
+            updateConfig {
                 it.copy(exportOptions = it.exportOptions.copy(extractionMethod = MeshExtractionMethod.fromOrdinal(newIndex)))
             }
         }
@@ -1136,7 +1270,7 @@ class SettingsFragment : Fragment() {
             selectedIndex = exp.mode.ordinal,
             hint = ParameterHints.exportMode
         ) { newIndex, _ ->
-            repository.update {
+            updateConfig {
                 it.copy(exportOptions = it.exportOptions.copy(mode = MeshExportMode.fromOrdinal(newIndex)))
             }
         }
@@ -1150,7 +1284,7 @@ class SettingsFragment : Fragment() {
             selectedIndex = exp.poissonQuality.ordinal,
             hint = ParameterHints.poissonQuality
         ) { newIndex, _ ->
-            repository.update {
+            updateConfig {
                 it.copy(exportOptions = it.exportOptions.copy(poissonQuality = PoissonQualityPreset.fromOrdinal(newIndex)))
             }
         }
@@ -1160,7 +1294,7 @@ class SettingsFragment : Fragment() {
             checked = exp.autoRemoveTabletop,
             hint = ParameterHints.autoRemoveTabletop
         ) { v ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(autoRemoveTabletop = v)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(autoRemoveTabletop = v)) }
         }
 
         addSlider(
@@ -1171,7 +1305,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.planeCutHeightRatio,
             formatValue = { p -> "$p%" }
         ) { p ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(planeCutHeightRatio = p / 100f)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(planeCutHeightRatio = p / 100f)) }
         }
 
         addSwitch(
@@ -1179,7 +1313,7 @@ class SettingsFragment : Fragment() {
             checked = exp.poissonFlatBaseCut,
             hint = ParameterHints.poissonFlatBaseCut
         ) { v ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(poissonFlatBaseCut = v)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(poissonFlatBaseCut = v)) }
         }
 
         addSlider(
@@ -1190,7 +1324,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.poissonPointWeight,
             formatValue = { p -> String.format(Locale.US, "%.1f", p * 0.5f) }
         ) { p ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(poissonPointWeight = p * 0.5f)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(poissonPointWeight = p * 0.5f)) }
         }
 
         addSlider(
@@ -1201,7 +1335,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.poissonSamplesPerNode,
             formatValue = { p -> String.format(Locale.US, "%.1f", 1.0f + p * 0.5f) }
         ) { p ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(poissonSamplesPerNode = 1.0f + p * 0.5f)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(poissonSamplesPerNode = 1.0f + p * 0.5f)) }
         }
 
         addSlider(
@@ -1212,7 +1346,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.poissonScale,
             formatValue = { p -> String.format(Locale.US, "%.2f", 1.01f + p * 0.01f) }
         ) { p ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(poissonScale = 1.01f + p * 0.01f)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(poissonScale = 1.01f + p * 0.01f)) }
         }
 
         addSwitch(
@@ -1220,7 +1354,7 @@ class SettingsFragment : Fragment() {
             checked = exp.poissonDirichletBoundary,
             hint = ParameterHints.poissonDirichletBoundary
         ) { v ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(poissonDirichletBoundary = v)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(poissonDirichletBoundary = v)) }
         }
 
         addDivider()
@@ -1234,7 +1368,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.shellThicknessMm,
             formatValue = { p -> "${4 + p} mm" }
         ) { p ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(shellThicknessMm = (4 + p).toFloat())) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(shellThicknessMm = (4 + p).toFloat())) }
         }
 
         addSlider(
@@ -1245,7 +1379,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.shellClosingRadiusMm,
             formatValue = { p -> "$p mm" }
         ) { p ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(shellClosingRadiusMm = p.toFloat())) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(shellClosingRadiusMm = p.toFloat())) }
         }
 
         addDivider()
@@ -1259,7 +1393,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.cutawayPaddingMm,
             formatValue = { p -> "$p mm" }
         ) { p ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(cutawayPaddingMm = p.toFloat())) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(cutawayPaddingMm = p.toFloat())) }
         }
 
         addSwitch(
@@ -1267,7 +1401,7 @@ class SettingsFragment : Fragment() {
             checked = exp.cutawaySealPinholes,
             hint = ParameterHints.cutawaySealPinholes
         ) { v ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(cutawaySealPinholes = v)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(cutawaySealPinholes = v)) }
         }
 
         addDivider()
@@ -1281,7 +1415,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.maxHoleBoundaryEdges,
             formatValue = { p -> "${p * 50}" }
         ) { p ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(maxHoleBoundaryEdges = p * 50)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(maxHoleBoundaryEdges = p * 50)) }
         }
 
         addSwitch(
@@ -1289,7 +1423,7 @@ class SettingsFragment : Fragment() {
             checked = exp.forceWatertight,
             hint = ParameterHints.forceWatertight
         ) { v ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(forceWatertight = v)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(forceWatertight = v)) }
         }
 
         addSlider(
@@ -1300,7 +1434,7 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.holeFairingIterations,
             formatValue = { p -> "$p" }
         ) { p ->
-            repository.update { it.copy(exportOptions = it.exportOptions.copy(holeFairingIterations = p)) }
+            updateConfig { it.copy(exportOptions = it.exportOptions.copy(holeFairingIterations = p)) }
         }
     }
 
@@ -1309,17 +1443,16 @@ class SettingsFragment : Fragment() {
     // -------------------------------------------------------------------------
 
     private fun handleResetSection() {
-        val defaults = ScanConfig()
         val current = repository.config.value
+        val defaults = current.activeProfile.applyTo(current)
 
         when (selectedCategory) {
+            SettingsCategory.PROFILES -> Unit
             SettingsCategory.DEPTH_SCAN -> {
-                val resetsScan = hasActiveKeyframes &&
-                    (current.depthModel != defaults.depthModel || current.qualityPreset != defaults.qualityPreset)
+                val resetsScan = hasActiveKeyframes && current.qualityPreset != defaults.qualityPreset
                 val applyReset = {
-                    repository.update {
+                    updateConfig {
                         it.copy(
-                            depthModel = defaults.depthModel,
                             qualityPreset = defaults.qualityPreset,
                             maxDepthMeters = defaults.maxDepthMeters,
                             minDepthMeters = defaults.minDepthMeters,
@@ -1332,7 +1465,7 @@ class SettingsFragment : Fragment() {
                 if (resetsScan) {
                     showDarkConfirmDialog(
                         title = "Reset Depth & Scan?",
-                        message = "Resetting Depth Model or Voxel Quality Preset to defaults will reset the captured TSDF volume when returning to the scanner.",
+                        message = "Resetting Voxel Quality Preset to ${current.activeProfile.displayName} defaults will reset the captured TSDF volume when returning to the scanner.",
                         positiveLabel = "Reset Section",
                         onConfirm = applyReset
                     )
@@ -1341,10 +1474,10 @@ class SettingsFragment : Fragment() {
                 }
             }
             SettingsCategory.DISPLAY -> {
-                repository.update {
+                updateConfig {
                     it.copy(
-                        showMeshPreview = defaults.showMeshPreview,
-                        showDepthPip = defaults.showDepthPip,
+                        showMeshPreview = true,
+                        showDepthPip = true,
                         previewMeshMaxTriangles = defaults.previewMeshMaxTriangles,
                         previewMeshKeyframeInterval = defaults.previewMeshKeyframeInterval,
                         previewMeshMinIntervalMs = defaults.previewMeshMinIntervalMs
@@ -1353,27 +1486,27 @@ class SettingsFragment : Fragment() {
                 renderCategory(selectedCategory)
             }
             SettingsCategory.BUNDLE_ADJUSTMENT -> {
-                repository.update { it.copy(baSettings = BaSettings()) }
+                updateConfig { it.copy(baSettings = defaults.baSettings) }
                 renderCategory(selectedCategory)
             }
             SettingsCategory.SEQUENTIAL_ICP -> {
-                repository.update { it.copy(sequentialIcpSettings = SequentialIcpSettings()) }
+                updateConfig { it.copy(sequentialIcpSettings = defaults.sequentialIcpSettings) }
                 renderCategory(selectedCategory)
             }
             SettingsCategory.MULTI_VIEW -> {
-                repository.update {
+                updateConfig {
                     it.copy(
                         maxSpatialRefBankSize = defaults.maxSpatialRefBankSize,
-                        exportMultiViewRefinement = ExportMultiViewRefinementSettings()
+                        exportMultiViewRefinement = defaults.exportMultiViewRefinement
                     )
                 }
                 renderCategory(selectedCategory)
             }
             SettingsCategory.MESH_EXPORT -> {
-                repository.update {
+                updateConfig {
                     it.copy(
                         meshSmoothingMode = defaults.meshSmoothingMode,
-                        exportOptions = MeshExportOptions()
+                        exportOptions = defaults.exportOptions
                     )
                 }
                 renderCategory(selectedCategory)
@@ -1382,22 +1515,21 @@ class SettingsFragment : Fragment() {
     }
 
     private fun promptResetAll() {
-        val defaults = ScanConfig()
         val current = repository.config.value
-        val resetsScan = hasActiveKeyframes &&
-            (current.depthModel != defaults.depthModel || current.qualityPreset != defaults.qualityPreset)
+        val defaults = current.activeProfile.applyTo(current)
+        val resetsScan = hasActiveKeyframes && current.qualityPreset != defaults.qualityPreset
         val message = if (resetsScan) {
-            "Restore all settings to their defaults? Because Depth Model or Voxel Quality Preset will change, your active TSDF volume will reset when returning to the scanner."
+            "Restore all settings to the ${current.activeProfile.displayName} profile defaults? Because Voxel Quality Preset will change, your active TSDF volume will reset when returning to the scanner."
         } else {
-            "Restore all settings across every category to their default values?"
+            "Restore all settings to the ${current.activeProfile.displayName} profile defaults? Your Depth Model and HUD toggles will be preserved."
         }
 
         showDarkConfirmDialog(
-            title = "Reset all settings?",
+            title = "Reset to ${current.activeProfile.displayName}?",
             message = message,
             positiveLabel = "Reset All",
             onConfirm = {
-                repository.resetAll()
+                repository.resetToActiveProfile()
                 renderCategory(selectedCategory)
             }
         )

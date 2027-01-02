@@ -65,6 +65,7 @@ private class SharedPreferencesStorage(
  */
 object ScanConfigPrefsCodec {
     // Top-level ScanConfig
+    private const val KEY_ACTIVE_PROFILE = "scan.active_profile"
     private const val KEY_QUALITY_PRESET = "scan.quality_preset"
     private const val KEY_DEPTH_MODEL = "scan.depth_model"
     private const val KEY_MAX_DEPTH_M = "scan.max_depth_m"
@@ -289,6 +290,9 @@ object ScanConfigPrefsCodec {
         val minDepthM = storage.getFloat(KEY_MIN_DEPTH_M, d.minDepthMeters).coerceIn(0.05f, (maxDepthM - 0.10f).coerceAtLeast(0.05f))
 
         return ScanConfig(
+            activeProfile = ScanProfile.fromOrdinal(
+                storage.getInt(KEY_ACTIVE_PROFILE, d.activeProfile.ordinal)
+            ),
             qualityPreset = VoxelQualityPreset.fromOrdinal(
                 storage.getInt(KEY_QUALITY_PRESET, d.qualityPreset.ordinal)
             ),
@@ -325,6 +329,7 @@ object ScanConfigPrefsCodec {
         val exp = config.exportOptions
 
         storage.edit {
+            putInt(KEY_ACTIVE_PROFILE, config.activeProfile.ordinal)
             putInt(KEY_QUALITY_PRESET, config.qualityPreset.ordinal)
             putInt(KEY_DEPTH_MODEL, config.depthModel.ordinal)
             putFloat(KEY_MAX_DEPTH_M, config.maxDepthMeters)
@@ -449,6 +454,14 @@ class ScanConfigRepository internal constructor(
         ScanConfigPrefsCodec.save(storage, next)
         return next
     }
+
+    @Synchronized
+    fun applyProfile(profile: ScanProfile): ScanConfig =
+        update { profile.applyTo(it) }
+
+    @Synchronized
+    fun resetToActiveProfile(): ScanConfig =
+        update { it.activeProfile.applyTo(it) }
 
     @Synchronized
     fun resetAll(): ScanConfig {

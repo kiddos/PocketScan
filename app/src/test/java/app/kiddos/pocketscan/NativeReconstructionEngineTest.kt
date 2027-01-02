@@ -42,6 +42,10 @@ class NativeReconstructionEngineTest {
         val highDetailConfig = defaultConfig.copy(qualityPreset = VoxelQualityPreset.HIGH_DETAIL)
         assertEquals(0.0040f, highDetailConfig.voxelSizeMeters, 1e-6f)
         assertEquals(0.0200f, highDetailConfig.sdfTruncMeters, 1e-6f)
+
+        val largeScaleConfig = defaultConfig.copy(qualityPreset = VoxelQualityPreset.LARGE_SCALE)
+        assertEquals(0.0200f, largeScaleConfig.voxelSizeMeters, 1e-6f)
+        assertEquals(0.1000f, largeScaleConfig.sdfTruncMeters, 1e-6f)
     }
 
     @Test

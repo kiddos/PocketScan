@@ -329,6 +329,11 @@ TEST(ScanConfigEngineTest, ScanConfigPresetsAndModelSelectionContract) {
     EXPECT_FLOAT_EQ(
         ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kFast), 0.0500f);
 
+    EXPECT_FLOAT_EQ(
+        ScanConfigSpec::GetVoxelSizeMeters(VoxelQualityPreset::kLargeScale), 0.0200f);
+    EXPECT_FLOAT_EQ(
+        ScanConfigSpec::GetSdfTruncMeters(VoxelQualityPreset::kLargeScale), 0.1000f);
+
     EXPECT_STREQ(
         ScanConfigSpec::GetModelAssetPath(DepthModelType::kDepthAnythingV2Small),
         "models/depth_anything_v2_small_fp16.tflite");
@@ -356,6 +361,7 @@ TEST(ScanConfigEngineTest, ScanConfigPresetsAndModelSelectionContract) {
         VoxelQualityPreset::kHighDetail,
         VoxelQualityPreset::kBalanced,
         VoxelQualityPreset::kFast,
+        VoxelQualityPreset::kLargeScale,
     };
     const DepthModelType models[] = {
         DepthModelType::kDepthAnythingV2Small,

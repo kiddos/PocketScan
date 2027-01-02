@@ -229,4 +229,108 @@ class ScanConfigRepositoryTest {
         }
         assertEquals(10.0f, ScanConfigPrefsCodec.load(storage).maxDepthMeters, 1e-5f)
     }
+
+    @Test
+    fun `all four ScanProfiles configure expected parameters and preserve user preferences`() {
+        val base = ScanConfig(
+            depthModel = DepthModelType.MOGE_2_VITS,
+            showDepthPip = false,
+            showMeshPreview = false
+        )
+
+        val singleObj = ScanProfile.SINGLE_OBJECT.applyTo(base)
+        assertEquals(ScanProfile.SINGLE_OBJECT, singleObj.activeProfile)
+        assertEquals(VoxelQualityPreset.HIGH_DETAIL, singleObj.qualityPreset)
+        assertEquals(1.5f, singleObj.maxDepthMeters, 1e-5f)
+        assertEquals(0.08f, singleObj.minDepthMeters, 1e-5f)
+        assertEquals(MeshExportMode.TABLETOP_SOLID, singleObj.exportOptions.mode)
+        assertEquals(PoissonQualityPreset.HIGH, singleObj.exportOptions.poissonQuality)
+        assertEquals(DepthModelType.MOGE_2_VITS, singleObj.depthModel)
+        assertFalse(singleObj.showDepthPip)
+        assertFalse(singleObj.showMeshPreview)
+        assertFalse(singleObj.isProfileModified)
+
+        val smallScene = ScanProfile.SMALL_SCENE.applyTo(base)
+        assertEquals(ScanProfile.SMALL_SCENE, smallScene.activeProfile)
+        assertEquals(VoxelQualityPreset.BALANCED, smallScene.qualityPreset)
+        assertEquals(3.0f, smallScene.maxDepthMeters, 1e-5f)
+        assertEquals(MeshExportMode.STANDARD_TSDF, smallScene.exportOptions.mode)
+        assertEquals(DepthModelType.MOGE_2_VITS, smallScene.depthModel)
+        assertFalse(smallScene.showDepthPip)
+        assertFalse(smallScene.showMeshPreview)
+        assertFalse(smallScene.isProfileModified)
+
+        val singleRoom = ScanProfile.SINGLE_ROOM.applyTo(base)
+        assertEquals(ScanProfile.SINGLE_ROOM, singleRoom.activeProfile)
+        assertEquals(VoxelQualityPreset.FAST, singleRoom.qualityPreset)
+        assertEquals(4.5f, singleRoom.maxDepthMeters, 1e-5f)
+        assertTrue(singleRoom.baSettings.useCovisibilityLocalBa)
+        assertEquals(MeshExtractionMethod.SURFACE_NETS, singleRoom.exportOptions.extractionMethod)
+        assertEquals(MeshSmoothingMode.TAUBIN, singleRoom.meshSmoothingMode)
+        assertEquals(DepthModelType.MOGE_2_VITS, singleRoom.depthModel)
+        assertFalse(singleRoom.isProfileModified)
+
+        val multiRoom = ScanProfile.MULTI_ROOM.applyTo(base)
+        assertEquals(ScanProfile.MULTI_ROOM, multiRoom.activeProfile)
+        assertEquals(VoxelQualityPreset.LARGE_SCALE, multiRoom.qualityPreset)
+        assertEquals(0.0200f, multiRoom.voxelSizeMeters, 1e-6f)
+        assertEquals(0.1000f, multiRoom.sdfTruncMeters, 1e-6f)
+        assertEquals(5.5f, multiRoom.maxDepthMeters, 1e-5f)
+        assertEquals(DepthRefinementMode.JOINT_BILATERAL, multiRoom.depthRefinementMode)
+        assertTrue(multiRoom.baSettings.useCovisibilityLocalBa)
+        assertTrue(multiRoom.sequentialIcpSettings.enableSiftRansac)
+        assertEquals(7.0f, multiRoom.sequentialIcpSettings.siftReprojWeight, 1e-5f)
+        assertEquals(2, multiRoom.sequentialIcpSettings.minWellConstrainedDofs)
+        assertEquals(DepthModelType.MOGE_2_VITS, multiRoom.depthModel)
+        assertFalse(multiRoom.isProfileModified)
+    }
+
+    @Test
+    fun `isProfileModified ignores personal prefs and tracks parameter edits and resets`() {
+        val storage = InMemoryScanConfigStorage()
+        val repo = ScanConfigRepository(storage)
+
+        val applied = repo.applyProfile(ScanProfile.SINGLE_ROOM)
+        assertFalse(applied.isProfileModified)
+
+        // Changing Depth Model or HUD toggles does NOT mark the profile as modified.
+        val withPrefs = repo.update {
+            it.copy(
+                depthModel = DepthModelType.DEPTH_PRO_2_SMALL,
+                showDepthPip = false,
+                showMeshPreview = false
+            )
+        }
+        assertFalse(withPrefs.isProfileModified)
+
+        // Changing a profile-governed parameter marks the profile as modified.
+        val edited = repo.update { it.copy(maxDepthMeters = 4.0f) }
+        assertTrue(edited.isProfileModified)
+
+        // Resetting restores profile defaults while preserving personal preferences.
+        val restored = repo.resetToActiveProfile()
+        assertFalse(restored.isProfileModified)
+        assertEquals(ScanProfile.SINGLE_ROOM, restored.activeProfile)
+        assertEquals(4.5f, restored.maxDepthMeters, 1e-5f)
+        assertEquals(DepthModelType.DEPTH_PRO_2_SMALL, restored.depthModel)
+        assertFalse(restored.showDepthPip)
+        assertFalse(restored.showMeshPreview)
+    }
+
+    @Test
+    fun `activeProfile and LARGE_SCALE voxel preset round-trip and fall back safely`() {
+        val storage = InMemoryScanConfigStorage()
+        val repo = ScanConfigRepository(storage)
+
+        repo.applyProfile(ScanProfile.MULTI_ROOM)
+        val reloaded = ScanConfigRepository(storage).config.value
+        assertEquals(ScanProfile.MULTI_ROOM, reloaded.activeProfile)
+        assertEquals(VoxelQualityPreset.LARGE_SCALE, reloaded.qualityPreset)
+        assertFalse(reloaded.isProfileModified)
+
+        storage.edit {
+            putInt("scan.active_profile", 99)
+        }
+        assertEquals(ScanProfile.SMALL_SCENE, ScanConfigPrefsCodec.load(storage).activeProfile)
+    }
 }
