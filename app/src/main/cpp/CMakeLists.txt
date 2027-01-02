@@ -248,6 +248,15 @@ include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/open3d/include
 )
 
+# Fetch stb (used by KeyframeRecorder on Android & host, plus host tests/tools)
+FetchContent_Declare(
+    stb
+    URL https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
+    ${POCKETSCAN_FETCH_TIMESTAMP_ARGS}
+)
+FetchContent_MakeAvailable(stb)
+include_directories(${stb_SOURCE_DIR})
+
 # Open3D mobile static library
 add_library(Open3D STATIC
     third_party/open3d/src/open3d_mobile.cpp
@@ -314,6 +323,7 @@ if(ANDROID)
     add_library(${CMAKE_PROJECT_NAME} SHARED
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
+        src/keyframe_recorder.cpp
         src/multiview_depth_refiner.cpp
         src/image_preprocess_neon.cpp
         src/arcore_tracker.cpp
@@ -352,12 +362,6 @@ option(POCKETSCAN_BUILD_TOOLS "Build PocketScan host benchmark/evaluation tools"
 
 if(POCKETSCAN_BUILD_TESTS OR POCKETSCAN_BUILD_TOOLS)
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    FetchContent_Declare(
-        stb
-        URL https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
-    FetchContent_MakeAvailable(stb)
 endif()
 
 if(POCKETSCAN_BUILD_TESTS)
@@ -568,8 +572,10 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/benchmark_arcore_tracker.cpp
         tests/benchmark_reconstruction_pipeline.cpp
         tests/reconstruction_pipeline_jni_test.cpp
+        tests/keyframe_recorder_test.cpp
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
+        src/keyframe_recorder.cpp
         src/multiview_depth_refiner.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
@@ -614,6 +620,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/scan_config_engine_test.cpp
         src/jni_bridge.cpp
         src/reconstruction_pipeline.cpp
+        src/keyframe_recorder.cpp
         src/multiview_depth_refiner.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
@@ -658,6 +665,7 @@ if(POCKETSCAN_BUILD_TESTS)
         tests/reconstruction_quality_test.cpp
         tests/multiview_depth_refiner_test.cpp
         src/reconstruction_pipeline.cpp
+        src/keyframe_recorder.cpp
         src/multiview_depth_refiner.cpp
         src/tsdf_volume_manager.cpp
         ${POCKETSCAN_POSE_GRAPH_SOURCES}
@@ -743,6 +751,7 @@ if(POCKETSCAN_BUILD_TOOLS)
         tests/benchmark_arcore_tracker.cpp
         tests/benchmark_reconstruction_pipeline.cpp
         src/reconstruction_pipeline.cpp
+        src/keyframe_recorder.cpp
         src/multiview_depth_refiner.cpp
         src/arcore_tracker.cpp
         ${POCKETSCAN_DEPTH_SOURCES}

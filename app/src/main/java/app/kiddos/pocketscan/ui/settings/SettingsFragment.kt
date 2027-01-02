@@ -445,6 +445,17 @@ class SettingsFragment : Fragment() {
         ) { newIndex, _ ->
             updateConfig { it.copy(depthRefinementMode = DepthRefinementMode.fromOrdinal(newIndex)) }
         }
+
+        addDivider()
+
+        addSwitch(
+            label = "Record All Keyframes",
+            subtitle = "Save RGB PNG, poses, sparse points & depth maps for .tar.gz bundle sharing",
+            checked = cfg.recordAllKeyframes,
+            hint = ParameterHints.recordAllKeyframes
+        ) { checked ->
+            updateConfig { it.copy(recordAllKeyframes = checked) }
+        }
     }
 
     // -------------------------------------------------------------------------

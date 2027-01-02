@@ -21,6 +21,9 @@ class ModelShareTest {
         assertEquals("model/gltf-binary", ModelFileProvider.mimeTypeForFileName("model.glb"))
         assertEquals("model/gltf-binary", ModelFileProvider.mimeTypeForFileName("MODEL.GLB"))
         assertEquals("model/obj", ModelFileProvider.mimeTypeForFileName("model.obj"))
+        assertEquals("application/gzip", ModelFileProvider.mimeTypeForFileName("scan_123.tar.gz"))
+        assertEquals("application/gzip", ModelFileProvider.mimeTypeForFileName("SCAN.TGZ"))
+        assertEquals("application/x-tar", ModelFileProvider.mimeTypeForFileName("scan.tar"))
         assertNull(ModelFileProvider.mimeTypeForFileName("other.txt"))
         assertNull(ModelFileProvider.mimeTypeForFileName(null))
     }

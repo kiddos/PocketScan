@@ -14,6 +14,7 @@
 #include "arcore_tracker.h"
 #include "depth_estimator.h"
 #include "keyframe_packet.h"
+#include "keyframe_recorder.h"
 #include "lock_free_ring_buffer.h"
 #include "g2o_bundle_adjuster.h"
 #include "loop_closure_icp_refiner.h"
@@ -355,6 +356,11 @@ public:
     bool IsMeshPreviewEnabled() const noexcept {
         return mesh_preview_enabled_.load(std::memory_order_relaxed);
     }
+    void SetKeyframeRecordingConfig(bool enabled, const std::string& output_dir);
+    int GetRecordedKeyframeCount() const noexcept {
+        return keyframe_recorder_.GetRecordedKeyframeCount();
+    }
+    void FlushKeyframeRecorder() { keyframe_recorder_.Flush(); }
     void SetCaptureEnabled(bool enabled) noexcept;
     bool IsCaptureEnabled() const noexcept {
         return capture_enabled_.load(std::memory_order_acquire);
@@ -423,6 +429,7 @@ protected:
     G2oBundleAdjuster bundle_adjuster_;
     SiftAnchorEstimator sift_anchor_estimator_;
     ExportMultiViewRefinementConfig export_mv_config_{};
+    KeyframeRecorder keyframe_recorder_;
 
     // Bounded SPSC lock-free ring buffers
     LockFreeRingBuffer<KeyframePacket, kQueueCapacity> capture_to_depth_queue_;

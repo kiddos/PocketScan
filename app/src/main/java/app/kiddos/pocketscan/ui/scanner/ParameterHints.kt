@@ -65,6 +65,13 @@ object ParameterHints {
         howToChange = "Check or uncheck 'Depth PiP' to show or hide the live depth heatmap overlay."
     )
 
+    val recordAllKeyframes = ParameterHint(
+        title = "Record All Keyframes",
+        defaultAndRange = "Default: Off • Toggle: On / Off",
+        significance = "Asynchronously saves every accepted keyframe (lossless RGB PNG, ARCore pose, intrinsics, sparse 3D points, optional raw depth, aligned 16-bit metric depth PNG, plus post-BA optimized poses) in host benchmark format so you can share a full .tar.gz bundle and replay offline.",
+        howToChange = "Check 'Record KFs' on the Scanner screen or toggle 'Record All Keyframes' in Settings → Depth & Scan. Leave Off during normal scanning to save storage and background I/O."
+    )
+
     // --- Bundle Adjustment (g2o) (9 parameters) ---
 
     val baEnabled = ParameterHint(

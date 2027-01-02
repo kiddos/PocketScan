@@ -25,6 +25,7 @@ import app.kiddos.pocketscan.engine.MeshExportOptions
 import app.kiddos.pocketscan.engine.MeshExportSummary
 import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
+import app.kiddos.pocketscan.engine.ScanArchivePackager
 import app.kiddos.pocketscan.engine.ScanConfig
 import app.kiddos.pocketscan.engine.ScanProgress
 import app.kiddos.pocketscan.engine.VoxelQualityPreset
@@ -97,6 +98,9 @@ class ReconstructionService : Service() {
 
     @Volatile
     private var isForegroundPromoted: Boolean = false
+
+    @Volatile
+    private var lastRecordAllKeyframes: Boolean = false
 
     private var boundClientCount: Int = 0
     private val isDestroyed = AtomicBoolean(false)
@@ -209,6 +213,7 @@ class ReconstructionService : Service() {
 
         serviceScope.launch {
             val ok = if (engine.isInitialized) {
+                prepareActiveRecordingSession(config)
                 val reconfigured = engine.reconfigure(
                     assetManager = applicationContext.assets,
                     cacheDir = applicationContext.cacheDir.absolutePath,
@@ -271,6 +276,11 @@ class ReconstructionService : Service() {
         serviceScope.launch {
             if (engine.isInitialized) {
                 engine.resetVolume()
+                resetActiveRecordingFiles(lastRecordAllKeyframes)
+                engine.setKeyframeRecordingConfig(
+                    lastRecordAllKeyframes,
+                    activeKeyframesDir().absolutePath
+                )
                 engine.setCaptureEnabled(false)
             }
             withContext(Dispatchers.Main) {
@@ -343,10 +353,23 @@ class ReconstructionService : Service() {
             val succeeded = summary.success && glbExists
 
             if (succeeded) {
+                NativeReconstructionEngine.flushLogFile()
+                val recordedCount = engine.getRecordedKeyframeCount()
+                finalizeScanArtifacts(
+                    scanId = scanId,
+                    scanDir = scanDir,
+                    configSnapshot = configSnapshot,
+                    exportOptions = exportOptions,
+                    summary = summary,
+                    elapsedMs = elapsedMs,
+                    keyframeCountHint = keyframeCountHint,
+                    recordedKeyframeCount = recordedCount
+                )
                 Log.i(
                     TAG,
                     "Final reconstruction done in %.1fms: jobId=$jobId, scanId=$scanId, glb=${glbFile.length()}B, " +
-                        "verts=${summary.vertexCount}, tris=${summary.triangleCount}, wt=${summary.isWatertight}".format(elapsedMs)
+                        "verts=${summary.vertexCount}, tris=${summary.triangleCount}, wt=${summary.isWatertight}, " +
+                        "recordedKfs=$recordedCount".format(elapsedMs)
                 )
                 _jobState.value = ReconstructionJobState.Completed(
                     jobId = jobId,
@@ -491,6 +514,7 @@ class ReconstructionService : Service() {
     }
 
     private fun initEngineInternal(config: ScanConfig): Boolean {
+        prepareActiveRecordingSession(config)
         val initialized = engine.init(
             assetManager = applicationContext.assets,
             cacheDir = applicationContext.cacheDir.absolutePath,
@@ -505,6 +529,10 @@ class ReconstructionService : Service() {
     }
 
     private fun applyAllEngineSettings(config: ScanConfig, captureEnabled: Boolean) {
+        lastRecordAllKeyframes = config.recordAllKeyframes
+        if (config.recordAllKeyframes) {
+            activeKeyframesDir().mkdirs()
+        }
         engine.setMaxDepthMeters(config.maxDepthMeters)
         engine.setMinDepthMeters(config.minDepthMeters)
         engine.setMaxCachedKeyframesForReintegration(config.maxCachedKeyframesForReintegration)
@@ -521,7 +549,95 @@ class ReconstructionService : Service() {
         engine.setMeshSmoothingMode(config.meshSmoothingMode)
         engine.setExportOptions(config.exportOptions)
         engine.setMeshPreviewEnabled(config.showMeshPreview)
+        engine.setKeyframeRecordingConfig(
+            config.recordAllKeyframes,
+            activeKeyframesDir().absolutePath
+        )
         engine.setCaptureEnabled(captureEnabled)
+    }
+
+    private fun activeRecordingDir(): File =
+        File(applicationContext.filesDir, "scans/$ACTIVE_RECORDING_DIR_NAME")
+
+    private fun activeKeyframesDir(): File =
+        File(activeRecordingDir(), "keyframes")
+
+    private fun activeNativeLogFile(): File =
+        File(activeRecordingDir(), "native.log")
+
+    private fun prepareActiveRecordingSession(config: ScanConfig) {
+        lastRecordAllKeyframes = config.recordAllKeyframes
+        resetActiveRecordingFiles(config.recordAllKeyframes)
+    }
+
+    private fun resetActiveRecordingFiles(recordKeyframes: Boolean) {
+        NativeReconstructionEngine.setLogFilePath("")
+        val activeDir = activeRecordingDir()
+        runCatching {
+            if (activeDir.exists()) {
+                activeDir.deleteRecursively()
+            }
+            activeDir.mkdirs()
+            if (recordKeyframes) {
+                activeKeyframesDir().mkdirs()
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to reset active recording dir: ${err.message}")
+        }
+        NativeReconstructionEngine.setLogFilePath(activeNativeLogFile().absolutePath)
+    }
+
+    private fun finalizeScanArtifacts(
+        scanId: String,
+        scanDir: File,
+        configSnapshot: ScanConfig,
+        exportOptions: MeshExportOptions,
+        summary: MeshExportSummary,
+        elapsedMs: Double,
+        keyframeCountHint: Int,
+        recordedKeyframeCount: Int
+    ) {
+        runCatching {
+            val logsDir = File(scanDir, "logs").apply { mkdirs() }
+            val nativeLog = activeNativeLogFile()
+            if (nativeLog.exists()) {
+                nativeLog.copyTo(File(logsDir, "native.log"), overwrite = true)
+            }
+            ScanArchivePackager.captureLogcatSnapshot(File(logsDir, "logcat.txt"))
+            ScanArchivePackager.writeScanConfigJson(
+                File(logsDir, "scan_config.json"),
+                configSnapshot,
+                exportOptions
+            )
+            ScanArchivePackager.writeExportSummaryJson(
+                File(logsDir, "export_summary.json"),
+                scanId,
+                summary,
+                elapsedMs,
+                keyframeCountHint,
+                recordedKeyframeCount
+            )
+
+            val stagedKfs = activeKeyframesDir()
+            if (stagedKfs.exists() && stagedKfs.listFiles()?.isNotEmpty() == true) {
+                val destKfs = File(scanDir, "keyframes")
+                if (destKfs.exists()) {
+                    destKfs.deleteRecursively()
+                }
+                val moved = stagedKfs.renameTo(destKfs)
+                if (!moved) {
+                    stagedKfs.copyRecursively(destKfs, overwrite = true)
+                    stagedKfs.deleteRecursively()
+                }
+            }
+
+            ScanArchivePackager.pruneOldScanDirectories(
+                scansRoot = File(applicationContext.filesDir, "scans"),
+                keepDirNames = setOf(scanId, ACTIVE_RECORDING_DIR_NAME)
+            )
+        }.onFailure { err ->
+            Log.w(TAG, "finalizeScanArtifacts encountered error: ${err.message}")
+        }
     }
 
     private fun startSelfAsForeground(statusText: String) {
@@ -666,6 +782,7 @@ class ReconstructionService : Service() {
         private const val NOTIFICATION_ID_RESULT = 2002
         private const val ACTION_START_FOREGROUND = "app.kiddos.pocketscan.action.START_FOREGROUND"
         private const val EXTRA_STATUS_TEXT = "extra_status_text"
+        private const val ACTIVE_RECORDING_DIR_NAME = "active_recording"
         const val EXTRA_OPEN_COMPLETED_SCAN = "extra_open_completed_scan"
     }
 }

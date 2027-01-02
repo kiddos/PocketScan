@@ -23,6 +23,8 @@ class ModelFileProvider : FileProvider() {
             return when {
                 lower.endsWith(".glb") -> "model/gltf-binary"
                 lower.endsWith(".obj") -> "model/obj"
+                lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> "application/gzip"
+                lower.endsWith(".tar") -> "application/x-tar"
                 else -> null
             }
         }

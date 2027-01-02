@@ -1253,6 +1253,49 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExp
     return pocketscan::ConstructMeshExportSummaryJvmObject(env, summary);
 }
 
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetKeyframeRecordingConfig(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled,
+    jstring output_dir) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return;
+    }
+    const std::string dir = pocketscan::JStringToStdString(env, output_dir);
+    pipeline->SetKeyframeRecordingConfig(enabled == JNI_TRUE, dir);
+}
+
+JNIEXPORT jint JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeGetRecordedKeyframeCount(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle) {
+    auto* pipeline = pocketscan::FromHandle(handle);
+    if (pipeline == nullptr) {
+        return 0;
+    }
+    return static_cast<jint>(pipeline->GetRecordedKeyframeCount());
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetLogFilePath(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jstring path) {
+    const std::string log_path = pocketscan::JStringToStdString(env, path);
+    pocketscan::log::SetLogFilePath(log_path);
+}
+
+JNIEXPORT void JNICALL
+Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeFlushLogFile(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/) {
+    pocketscan::log::FlushLogFile();
+}
+
 JNIEXPORT jobject JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh(
     JNIEnv* env,

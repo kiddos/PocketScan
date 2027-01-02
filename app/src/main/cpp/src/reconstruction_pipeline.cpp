@@ -229,6 +229,7 @@ bool ReconstructionPipeline::Init(const PipelineConfig& config) {
     bundle_adjuster_.Reset();
     sift_anchor_estimator_.Reset();
     ClearCachedKeyframes();
+    keyframe_recorder_.Reset();
     ClearPreviewMesh();
 
     capture_to_depth_queue_.Clear();
@@ -367,6 +368,7 @@ bool ReconstructionPipeline::Reconfigure(const PipelineConfig& config) {
     bundle_adjuster_.Reset();
     sift_anchor_estimator_.Reset();
     ClearCachedKeyframes();
+    keyframe_recorder_.Reset();
     ClearPreviewMesh();
 
     keyframe_count_.store(0, std::memory_order_relaxed);
@@ -434,6 +436,7 @@ void ReconstructionPipeline::Shutdown() {
     capture_to_depth_queue_.Clear();
     depth_to_tsdf_queue_.Clear();
     ClearCachedKeyframes();
+    keyframe_recorder_.Shutdown();
     depth_estimator_.Shutdown();
 }
 
@@ -794,6 +797,7 @@ void ReconstructionPipeline::ResetVolume() {
     bundle_adjuster_.Reset();
     sift_anchor_estimator_.Reset();
     ClearCachedKeyframes();
+    keyframe_recorder_.Reset();
     ClearPreviewMesh();
     tsdf_manager_.Reset();
 
@@ -1102,6 +1106,9 @@ MeshExportSummary ReconstructionPipeline::ExtractAndExportMesh(
 
     const float export_ms =
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t_export_start).count();
+    if (keyframe_recorder_.IsEnabled()) {
+        keyframe_recorder_.WriteOptimizedPoses(pose_graph_);
+    }
     LOGI("ExtractAndExportMesh done in %.1fms (flush=%.1fms, ba=%.1fms, reint=%.1fms, tsdf_export=%.1fms): "
          "success=%d, verts=%d, tris=%d, watertight=%d, boundary=%d, rss=%.1fMB, err=\"%s\"",
          export_ms, flush_ms, ba_ms, reint_ms, tsdf_export_ms,
@@ -1242,6 +1249,12 @@ void ReconstructionPipeline::SetMeshPreviewEnabled(bool enabled) noexcept {
         last_preview_keyframe_count_ = 0;
         last_preview_extract_time_ = {};
     }
+}
+
+void ReconstructionPipeline::SetKeyframeRecordingConfig(
+    bool enabled,
+    const std::string& output_dir) {
+    keyframe_recorder_.Configure(enabled, output_dir);
 }
 
 void ReconstructionPipeline::SetCaptureEnabled(bool enabled) noexcept {
@@ -1557,6 +1570,13 @@ void ReconstructionPipeline::ProcessHardwareDepthKeyframe(KeyframePacket&& packe
     }
 
     const uint64_t hw_frame_id = metric_kf.frame_id;
+    if (keyframe_recorder_.IsEnabled()) {
+        keyframe_recorder_.EnqueueRawKeyframe(packet);
+        keyframe_recorder_.EnqueueMetricDepth(
+            metric_kf.frame_id,
+            metric_kf.depth_intrinsics,
+            metric_kf.metric_depth_m);
+    }
     TsdfQueueItem item;
     item.metric_kf = std::move(metric_kf);
     item.add_to_pose_graph = true;
@@ -1589,6 +1609,10 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
         (!packet.dense_depth_mm.empty() || !packet.raw_depth_mm.empty())) {
         ProcessHardwareDepthKeyframe(std::move(packet));
         return;
+    }
+
+    if (keyframe_recorder_.IsEnabled()) {
+        keyframe_recorder_.EnqueueRawKeyframe(packet);
     }
 
     int dst_w = target_depth_width_.load(std::memory_order_relaxed);
@@ -1793,6 +1817,12 @@ void ReconstructionPipeline::ProcessKeyframeOnDepthWorker(KeyframePacket&& packe
     }
 
     const uint64_t kf_id = packet.frame_id;
+    if (keyframe_recorder_.IsEnabled()) {
+        keyframe_recorder_.EnqueueMetricDepth(
+            metric_kf.frame_id,
+            metric_kf.depth_intrinsics,
+            metric_kf.metric_depth_m);
+    }
     TsdfQueueItem item;
     item.metric_kf = std::move(metric_kf);
     item.add_to_pose_graph = true;

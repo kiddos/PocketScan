@@ -555,6 +555,7 @@ data class ScanConfig(
     val roiBox: RoiBoundingBox = RoiBoundingBox(),
     val showDepthPip: Boolean = true,
     val showMeshPreview: Boolean = true,
+    val recordAllKeyframes: Boolean = false,
     val depthRefinementMode: DepthRefinementMode = DepthRefinementMode.SURFACE_BEND,
     val meshSmoothingMode: MeshSmoothingMode = MeshSmoothingMode.BI_LAPLACIAN,
     val exportOptions: MeshExportOptions = MeshExportOptions(),

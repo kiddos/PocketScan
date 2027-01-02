@@ -65,6 +65,7 @@ class ScanConfigRepositoryTest {
             maxSpatialRefBankSize = 36,
             showDepthPip = false,
             showMeshPreview = false,
+            recordAllKeyframes = true,
             depthRefinementMode = DepthRefinementMode.JOINT_BILATERAL,
             meshSmoothingMode = MeshSmoothingMode.SD_NORMAL_FILTER,
             baSettings = BaSettings(

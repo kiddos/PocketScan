@@ -384,12 +384,19 @@ class ArScanFragment : Fragment() {
             overlayRenderer?.setShowMeshPreview(isChecked)
             service?.setMeshPreviewEnabled(isChecked)
         }
+
+        binding.cbRecordKeyframes.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressToggleCallback) return@setOnCheckedChangeListener
+            scanConfig = configRepository.update { it.copy(recordAllKeyframes = isChecked) }
+            service?.applyLiveConfig(scanConfig)
+        }
     }
 
     private fun syncDisplayToggles(config: ScanConfig) {
         suppressToggleCallback = true
         binding.cbShowDepthPip.isChecked = config.showDepthPip
         binding.cbShowMeshPreview.isChecked = config.showMeshPreview
+        binding.cbRecordKeyframes.isChecked = config.recordAllKeyframes
         overlayRenderer?.setShowDepthPip(config.showDepthPip)
         overlayRenderer?.setShowMeshPreview(config.showMeshPreview)
         suppressToggleCallback = false
@@ -401,7 +408,8 @@ class ArScanFragment : Fragment() {
             ctx,
             listOf(
                 binding.btnHintMeshPreview to ParameterHints.showMeshPreview,
-                binding.btnHintDepthPip to ParameterHints.showDepthPip
+                binding.btnHintDepthPip to ParameterHints.showDepthPip,
+                binding.btnHintRecordKeyframes to ParameterHints.recordAllKeyframes
             )
         )
     }

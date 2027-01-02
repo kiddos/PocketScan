@@ -265,8 +265,29 @@
                 android:id="@+id/btnHintDepthPip"
                 android:layout_width="26dp"
                 android:layout_height="26dp"
+                android:layout_marginEnd="10dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Depth PiP hint"
+                android:padding="4dp"
+                android:src="@drawable/ic_help_outline" />
+
+            <CheckBox
+                android:id="@+id/cbRecordKeyframes"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:checked="false"
+                android:minHeight="0dp"
+                android:paddingVertical="4dp"
+                android:text="Record KFs"
+                android:textColor="#D1D5DB"
+                android:textSize="12sp" />
+
+            <ImageView
+                android:id="@+id/btnHintRecordKeyframes"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Record Keyframes hint"
                 android:padding="4dp"
                 android:src="@drawable/ic_help_outline" />
         </LinearLayout>

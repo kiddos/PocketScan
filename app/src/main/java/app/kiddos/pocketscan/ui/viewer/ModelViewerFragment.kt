@@ -30,6 +30,7 @@ import app.kiddos.pocketscan.engine.MeshExtractionMethod
 import app.kiddos.pocketscan.engine.MeshSmoothingMode
 import app.kiddos.pocketscan.engine.NativeReconstructionEngine
 import app.kiddos.pocketscan.engine.PoissonQualityPreset
+import app.kiddos.pocketscan.engine.ScanArchivePackager
 import app.kiddos.pocketscan.service.ReconstructionJobState
 import app.kiddos.pocketscan.service.ReconstructionService
 import app.kiddos.pocketscan.ui.common.ExportMeshOptionsSheet
@@ -664,6 +665,10 @@ class ModelViewerFragment : Fragment() {
                 extension = ".obj"
             )
         }
+
+        binding.btnShareBundle.setOnClickListener {
+            showShareBundleDialog()
+        }
     }
 
     private fun observeReconstructionService() {
@@ -692,6 +697,7 @@ class ModelViewerFragment : Fragment() {
                     binding.btnMeshMode.isEnabled = false
                     binding.btnShareGlb.isEnabled = false
                     binding.btnShareObj.isEnabled = false
+                    binding.btnShareBundle.isEnabled = false
                 }
             }
             is ReconstructionJobState.Completed -> {
@@ -702,6 +708,7 @@ class ModelViewerFragment : Fragment() {
                     binding.btnMeshMode.isEnabled = true
                     binding.btnShareGlb.isEnabled = true
                     binding.btnShareObj.isEnabled = true
+                    binding.btnShareBundle.isEnabled = true
 
                     val glbFile = resolveGlbFile()
                     if (job.scanId == scanId && glbFile.exists()) {
@@ -734,6 +741,7 @@ class ModelViewerFragment : Fragment() {
                     binding.btnMeshMode.isEnabled = true
                     binding.btnShareGlb.isEnabled = true
                     binding.btnShareObj.isEnabled = true
+                    binding.btnShareBundle.isEnabled = true
                     Log.w("PocketScanViewer", "reprocessMeshInViewer failed: ${job.errorMessage}")
                     Toast.makeText(
                         requireContext(),
@@ -781,6 +789,7 @@ class ModelViewerFragment : Fragment() {
         binding.btnMeshMode.isEnabled = false
         binding.btnShareGlb.isEnabled = false
         binding.btnShareObj.isEnabled = false
+        binding.btnShareBundle.isEnabled = false
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             val tStart = System.nanoTime()
@@ -805,6 +814,7 @@ class ModelViewerFragment : Fragment() {
                 binding.btnMeshMode.isEnabled = true
                 binding.btnShareGlb.isEnabled = true
                 binding.btnShareObj.isEnabled = true
+                binding.btnShareBundle.isEnabled = true
 
                 if (summary.success && glbFile.exists()) {
                     vertexCount = summary.vertexCount
@@ -1098,6 +1108,115 @@ class ModelViewerFragment : Fragment() {
         wireframeMaterialInstance = null
         gridMaterialInstance = null
         customSkybox = null
+    }
+
+    private fun showShareBundleDialog() {
+        val scanDir = File(requireContext().filesDir, "scans/$scanId")
+        if (!scanDir.exists() || !scanDir.isDirectory) {
+            Toast.makeText(
+                requireContext(),
+                "Scan directory not found",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        val ctx = requireContext()
+        val horizontalMarginPx = (24 * resources.displayMetrics.density).toInt()
+        val topMarginPx = (8 * resources.displayMetrics.density).toInt()
+
+        val defaultName = if (scanId.isNotBlank()) scanId else lastShareBaseName
+        val editText = TextInputEditText(ctx).apply {
+            setText(defaultName)
+            setSelection(0, defaultName.length)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        val inputLayout = TextInputLayout(ctx).apply {
+            hint = "Bundle name"
+            suffixText = ".tar.gz"
+            isErrorEnabled = true
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            addView(editText)
+        }
+        val container = FrameLayout(ctx).apply {
+            setPadding(horizontalMarginPx, topMarginPx, horizontalMarginPx, 0)
+            addView(inputLayout)
+        }
+
+        val dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle("Share Scan Bundle (.tar.gz)")
+            .setMessage("Includes 3D mesh (.glb/.obj), logs, config, and recorded keyframes (if enabled).")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Package & Share") { _, _ ->
+                val baseName = editText.text?.toString()?.trim().orEmpty()
+                if (validateShareBaseName(baseName) == null) {
+                    lastShareBaseName = baseName
+                    packageAndShareBundle(scanDir, "$baseName.tar.gz")
+                }
+            }
+            .create()
+
+        dialog.setOnShowListener {
+            val positiveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            fun updateValidationState(text: CharSequence?) {
+                val error = validateShareBaseName(text?.toString().orEmpty())
+                inputLayout.error = error
+                positiveButton.isEnabled = (error == null)
+            }
+            updateValidationState(editText.text)
+            editText.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    updateValidationState(s)
+                }
+            })
+        }
+
+        dialog.show()
+    }
+
+    private fun packageAndShareBundle(scanDir: File, shareFileName: String) {
+        if (isReprocessing) return
+        val ctx = requireContext()
+        val shareDir = File(ctx.cacheDir, "share").apply { mkdirs() }
+        val outputTarGz = File(shareDir, shareFileName)
+
+        binding.viewerProgressOverlay.visibility = View.VISIBLE
+        binding.tvViewerProgressStatus.text = "Packaging scan bundle..."
+        binding.btnMeshMode.isEnabled = false
+        binding.btnShareGlb.isEnabled = false
+        binding.btnShareObj.isEnabled = false
+        binding.btnShareBundle.isEnabled = false
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ScanArchivePackager.createScanBundle(scanDir, outputTarGz)
+            }
+            if (_binding == null) return@launch
+            binding.viewerProgressOverlay.visibility = View.GONE
+            binding.btnMeshMode.isEnabled = true
+            binding.btnShareGlb.isEnabled = true
+            binding.btnShareObj.isEnabled = true
+            binding.btnShareBundle.isEnabled = true
+
+            if (result.success && outputTarGz.exists()) {
+                shareModelFile(
+                    file = outputTarGz,
+                    mimeType = "application/gzip",
+                    chooserTitle = "Share Scan Bundle (.tar.gz)",
+                    shareFileName = shareFileName
+                )
+            } else {
+                Toast.makeText(
+                    requireContext(),
+                    "Failed to create bundle: ${result.errorMessage}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     private fun showShareFileNameDialog(

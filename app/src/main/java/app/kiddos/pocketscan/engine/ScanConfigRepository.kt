@@ -77,6 +77,7 @@ object ScanConfigPrefsCodec {
     private const val KEY_MAX_SPATIAL_REF_BANK_SIZE = "mv.max_spatial_ref_bank_size"
     private const val KEY_SHOW_DEPTH_PIP = "display.show_depth_pip"
     private const val KEY_SHOW_MESH_PREVIEW = "display.show_mesh_preview"
+    private const val KEY_RECORD_ALL_KEYFRAMES = "scan.record_all_keyframes"
     private const val KEY_DEPTH_REFINEMENT_MODE = "scan.depth_refinement_mode"
     private const val KEY_MESH_SMOOTHING_MODE = "mesh.smoothing_mode"
 
@@ -309,6 +310,7 @@ object ScanConfigPrefsCodec {
             roiBox = d.roiBox,
             showDepthPip = storage.getBoolean(KEY_SHOW_DEPTH_PIP, d.showDepthPip),
             showMeshPreview = storage.getBoolean(KEY_SHOW_MESH_PREVIEW, d.showMeshPreview),
+            recordAllKeyframes = storage.getBoolean(KEY_RECORD_ALL_KEYFRAMES, d.recordAllKeyframes),
             depthRefinementMode = DepthRefinementMode.fromOrdinal(
                 storage.getInt(KEY_DEPTH_REFINEMENT_MODE, d.depthRefinementMode.ordinal)
             ),
@@ -341,6 +343,7 @@ object ScanConfigPrefsCodec {
             putInt(KEY_MAX_SPATIAL_REF_BANK_SIZE, config.maxSpatialRefBankSize)
             putBoolean(KEY_SHOW_DEPTH_PIP, config.showDepthPip)
             putBoolean(KEY_SHOW_MESH_PREVIEW, config.showMeshPreview)
+            putBoolean(KEY_RECORD_ALL_KEYFRAMES, config.recordAllKeyframes)
             putInt(KEY_DEPTH_REFINEMENT_MODE, config.depthRefinementMode.ordinal)
             putInt(KEY_MESH_SMOOTHING_MODE, config.meshSmoothingMode.ordinal)
 

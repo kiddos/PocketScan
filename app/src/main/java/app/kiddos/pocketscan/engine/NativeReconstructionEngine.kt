@@ -779,6 +779,32 @@ class NativeReconstructionEngine {
         poissonDirichletBoundary: Boolean,
         holeFairingIterations: Int
     )
+    fun setKeyframeRecordingConfig(enabled: Boolean, outputDir: String) {
+        readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeSetKeyframeRecordingConfig(nativeHandle, enabled, outputDir)
+            }
+        }
+    }
+
+    fun getRecordedKeyframeCount(): Int {
+        return readLock.withLock {
+            if (nativeHandle != 0L) {
+                nativeGetRecordedKeyframeCount(nativeHandle)
+            } else {
+                0
+            }
+        }
+    }
+
+    external fun nativeSetKeyframeRecordingConfig(
+        handle: Long,
+        enabled: Boolean,
+        outputDir: String
+    )
+    external fun nativeGetRecordedKeyframeCount(handle: Long): Int
+    external fun nativeSetLogFilePath(path: String)
+    external fun nativeFlushLogFile()
     external fun nativeReprocessMesh(
         rawMeshPath: String,
         outputGlbPath: String,
@@ -807,6 +833,16 @@ class NativeReconstructionEngine {
 
         init {
             System.loadLibrary("pocketscan")
+        }
+
+        fun setLogFilePath(path: String) {
+            runCatching { NativeReconstructionEngine().nativeSetLogFilePath(path) }
+                .onFailure { Log.w(TAG, "setLogFilePath failed: ${it.message}") }
+        }
+
+        fun flushLogFile() {
+            runCatching { NativeReconstructionEngine().nativeFlushLogFile() }
+                .onFailure { Log.w(TAG, "flushLogFile failed: ${it.message}") }
         }
 
         fun reprocessMesh(
