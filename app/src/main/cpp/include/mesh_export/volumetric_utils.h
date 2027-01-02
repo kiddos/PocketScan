@@ -94,17 +94,10 @@ struct GridEdgeKey {
         return x0 == o.x0 && y0 == o.y0 && z0 == o.z0 &&
                x1 == o.x1 && y1 == o.y1 && z1 == o.z1;
     }
-};
 
-struct GridEdgeKeyHash {
-    size_t operator()(const GridEdgeKey& k) const noexcept {
-        uint64_t h = static_cast<uint64_t>(static_cast<uint32_t>(k.x0)) * kGridHashPrimeX0;
-        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.y0)) * kGridHashPrimeY0;
-        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.z0)) * kGridHashPrimeZ0;
-        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.x1)) * kGridHashPrimeX1;
-        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.y1)) * kGridHashPrimeY1;
-        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.z1)) * kGridHashPrimeZ1;
-        return static_cast<size_t>(h);
+    template <typename H>
+    friend H AbslHashValue(H h, const GridEdgeKey& k) {
+        return H::combine(std::move(h), k.x0, k.y0, k.z0, k.x1, k.y1, k.z1);
     }
 };
 

@@ -9,9 +9,9 @@
 #include <memory>
 #include <queue>
 #include <random>
-#include <unordered_set>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "mesh_export/mesh_export_log.h"
 #include "mesh_export/mesh_topology.h"
 #include "mesh_export/screened_poisson.h"
@@ -574,7 +574,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
         int count = 0;
         int v_idx = -1;
     };
-    std::unordered_map<uint64_t, DualAccum> dual_cells;
+    absl::flat_hash_map<uint64_t, DualAccum> dual_cells;
     auto cell_key = [](int cx, int cy, int cz) -> uint64_t {
         return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << kCellKeyShiftX) |
                (static_cast<uint64_t>(static_cast<uint32_t>(cy)) << kCellKeyShiftY) |

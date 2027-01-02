@@ -8,9 +8,10 @@
 #include <cstdint>
 #include <limits>
 #include <new>
-#include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "absl/container/flat_hash_map.h"
 
 #define LOGI(...) POCKETSCAN_LOGI("PocketScanPipeline", __VA_ARGS__)
 #define LOGW(...) POCKETSCAN_LOGW("PocketScanPipeline", __VA_ARGS__)
@@ -1373,7 +1374,7 @@ void ReconstructionPipeline::MaybeUpdatePreviewMesh(int integrated_keyframes) {
         for (int attempt = 0; attempt < kPreviewClusterMaxAttempts; ++attempt) {
             clusters.clear();
             candidate_indices.clear();
-            std::unordered_map<uint64_t, int32_t> cell_map;
+            absl::flat_hash_map<uint64_t, int32_t> cell_map;
             cell_map.reserve(std::min<size_t>(mesh->vertices_.size(), max_preview_tris));
 
             const double inv_cell = 1.0 / cell_size;

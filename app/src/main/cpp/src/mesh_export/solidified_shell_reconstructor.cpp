@@ -8,9 +8,9 @@
 #include <limits>
 #include <memory>
 #include <queue>
-#include <unordered_map>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "mesh_export/mesh_export_log.h"
 #include "mesh_export/mesh_topology.h"
 #include "mesh_export/volumetric_utils.h"
@@ -23,6 +23,17 @@ constexpr double kBboxSentinel = 1e9;
 constexpr double kMinExtentEps = 1e-4;
 constexpr double kMinSurfaceAreaEps = 1e-4;
 constexpr float kMillimetersToMeters = 0.001f;
+
+struct BlockKey {
+    int32_t x, y, z;
+    bool operator==(const BlockKey& o) const noexcept {
+        return x == o.x && y == o.y && z == o.z;
+    }
+    template <typename H>
+    friend H AbslHashValue(H h, const BlockKey& k) {
+        return H::combine(std::move(h), k.x, k.y, k.z);
+    }
+};
 constexpr float kDistImproveEps = 1e-6f;
 constexpr float kMinClosingRadiusM = 1e-4f;
 constexpr float kEdgeInterpDenomEps = 1e-8f;
@@ -104,20 +115,6 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
     constexpr int kBlk = kBlockSize;
     constexpr int kBlkVol = kBlockVolume;
 
-    struct BlockKey {
-        int32_t x, y, z;
-        bool operator==(const BlockKey& o) const noexcept {
-            return x == o.x && y == o.y && z == o.z;
-        }
-    };
-    struct BlockKeyHash {
-        size_t operator()(const BlockKey& k) const noexcept {
-            return static_cast<size_t>(
-                (static_cast<uint64_t>(static_cast<uint32_t>(k.x)) * kGridHashPrimeX0) ^
-                (static_cast<uint64_t>(static_cast<uint32_t>(k.y)) * kGridHashPrimeY0) ^
-                (static_cast<uint64_t>(static_cast<uint32_t>(k.z)) * kGridHashPrimeZ0));
-        }
-    };
     struct UdfVoxel {
         float dist = std::numeric_limits<float>::infinity();
         float d_ext = std::numeric_limits<float>::infinity();
@@ -126,7 +123,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
         uint8_t flags = 0;  // bit 0 = seeded, bit 1 = in_dilated
     };
 
-    std::unordered_map<BlockKey, std::vector<UdfVoxel>, BlockKeyHash> blocks;
+    absl::flat_hash_map<BlockKey, std::vector<UdfVoxel>> blocks;
     auto get_or_alloc_voxel = [&](int gx, int gy, int gz) -> UdfVoxel& {
         const int bx = FloorDiv(gx, kBlk);
         const int by = FloorDiv(gy, kBlk);
@@ -345,7 +342,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
     }
 
     auto out_mesh = std::make_shared<open3d::geometry::TriangleMesh>();
-    std::unordered_map<GridEdgeKey, int, GridEdgeKeyHash> edge_verts;
+    absl::flat_hash_map<GridEdgeKey, int> edge_verts;
     edge_verts.reserve(blk_keys.size() * kEdgeVertReservePerBlock);
 
     auto get_or_create_edge_vert = [&](const MtCorner& a, const MtCorner& b, Eigen::Vector3d& out_pos) -> int {

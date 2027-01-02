@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "depth_estimator.h"
 #include "keyframe_packet.h"
 #include "metric_depth_aligner.h"
@@ -597,7 +598,7 @@ TEST(MeshPostProcessingTest, SdNormalFilterPreservesSharpCubeEdgesBetterThanTaub
         auto subdivide_once = [](std::shared_ptr<open3d::geometry::TriangleMesh> m) {
             auto out = std::make_shared<open3d::geometry::TriangleMesh>();
             out->vertices_ = m->vertices_;
-            std::unordered_map<uint64_t, int> edge_mid;
+            absl::flat_hash_map<uint64_t, int> edge_mid;
             auto get_mid = [&](int a, int b) -> int {
                 const uint32_t u = static_cast<uint32_t>(std::min(a, b));
                 const uint32_t v = static_cast<uint32_t>(std::max(a, b));
@@ -657,7 +658,7 @@ TEST(MeshPostProcessingTest, SdNormalFilterPreservesSharpCubeEdgesBetterThanTaub
                 tri_normals[f] = cr.normalized();
             }
         }
-        std::unordered_map<uint64_t, size_t> edge_face;
+        absl::flat_hash_map<uint64_t, size_t> edge_face;
         double sum_deg = 0.0;
         int cnt = 0;
         for (size_t f = 0; f < m.triangles_.size(); ++f) {

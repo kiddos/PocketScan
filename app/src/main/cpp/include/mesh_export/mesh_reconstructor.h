@@ -4,11 +4,11 @@
 #include <open3d/Open3D.h>
 
 #include <cstddef>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "keyframe_packet.h"
 
 namespace pocketscan {
@@ -138,7 +138,7 @@ public:
 
 private:
     mutable std::mutex mutex_;
-    std::map<MeshExportMode, std::shared_ptr<const IMeshReconstructor>> reconstructors_;
+    absl::flat_hash_map<MeshExportMode, std::shared_ptr<const IMeshReconstructor>> reconstructors_;
 };
 
 }  // namespace pocketscan

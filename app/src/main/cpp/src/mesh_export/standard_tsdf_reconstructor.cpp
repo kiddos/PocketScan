@@ -8,8 +8,9 @@
 #include <cmath>
 #include <cstdint>
 #include <queue>
-#include <unordered_map>
 #include <vector>
+
+#include "absl/container/flat_hash_map.h"
 
 namespace pocketscan {
 
@@ -148,7 +149,7 @@ void ApplySdNormalFiltering(
 
     std::vector<std::vector<size_t>> face_adj(n_faces);
     {
-        std::unordered_map<uint64_t, size_t> edge_to_face;
+        absl::flat_hash_map<uint64_t, size_t> edge_to_face;
         edge_to_face.reserve(n_faces * 2);
         for (size_t f = 0; f < n_faces; ++f) {
             const auto& tri = mesh.triangles_[f];

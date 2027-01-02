@@ -59,6 +59,28 @@ set(Eigen3_DIR "${POCKETSCAN_EIGEN3_CMAKE_DIR}" CACHE PATH "" FORCE)
 set(EIGEN3_INCLUDE_DIR "${eigen3_SOURCE_DIR}" CACHE PATH "" FORCE)
 list(APPEND CMAKE_FIND_ROOT_PATH "${POCKETSCAN_EIGEN3_CMAKE_DIR}")
 
+# Configure minimal static Abseil C++ (LTS 20250814.1) for flat_hash_map/flat_hash_set
+set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
+set(ABSL_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(ABSL_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    abseil
+    URL https://github.com/abseil/abseil-cpp/releases/download/20250814.1/abseil-cpp-20250814.1.tar.gz
+    URL_HASH SHA256=1692f77d1739bacf3f94337188b78583cf09bab7e420d2dc6c5605a4f86785a1
+    ${POCKETSCAN_FETCH_TIMESTAMP_ARGS}
+)
+FetchContent_GetProperties(abseil)
+if(NOT abseil_POPULATED)
+    FetchContent_Populate(abseil)
+    add_subdirectory("${abseil_SOURCE_DIR}" "${abseil_BINARY_DIR}" EXCLUDE_FROM_ALL)
+endif()
+
+set(POCKETSCAN_ABSL_LIBS
+    absl::flat_hash_map
+    absl::flat_hash_set
+    absl::hash
+)
+
 # Configure BSD-only static g2o targets
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(G2O_USE_LGPL_LIBS OFF CACHE BOOL "" FORCE)
@@ -251,7 +273,7 @@ target_compile_definitions(pocketscan_poisson_recon PRIVATE RELEASE)
 target_compile_options(pocketscan_poisson_recon PRIVATE
     -fno-fast-math -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable -Wno-deprecated-declarations -Wno-reorder
 )
-target_link_libraries(pocketscan_poisson_recon PUBLIC Open3D)
+target_link_libraries(pocketscan_poisson_recon PUBLIC Open3D ${POCKETSCAN_ABSL_LIBS})
 if(OpenMP_CXX_FOUND)
     target_link_libraries(pocketscan_poisson_recon PUBLIC OpenMP::OpenMP_CXX)
 endif()
@@ -267,7 +289,7 @@ add_library(pocketscan_mesh_recon STATIC
     src/mesh_export/cutaway_solid_reconstructor.cpp
 )
 target_link_libraries(pocketscan_mesh_recon
-    PUBLIC Open3D
+    PUBLIC Open3D ${POCKETSCAN_ABSL_LIBS}
     PRIVATE pocketscan_poisson_recon
 )
 if(OpenMP_CXX_FOUND)
@@ -315,6 +337,7 @@ if(ANDROID)
         litert_runtime
         Open3D
         pocketscan_mesh_recon
+        ${POCKETSCAN_ABSL_LIBS}
         ${POCKETSCAN_G2O_LIBS}
     )
 endif()
@@ -368,6 +391,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_capture_preprocess_tests
         PRIVATE
         vlfeat_sift
+        ${POCKETSCAN_ABSL_LIBS}
         GTest::gtest_main
     )
     if(ANDROID)
@@ -402,6 +426,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_depth_alignment_tests
         PRIVATE
         vlfeat_sift
+        ${POCKETSCAN_ABSL_LIBS}
         GTest::gtest_main
     )
     if(ANDROID)
@@ -438,6 +463,7 @@ if(POCKETSCAN_BUILD_TESTS)
     target_link_libraries(pocketscan_depth_benchmark_tests
         PRIVATE
         vlfeat_sift
+        ${POCKETSCAN_ABSL_LIBS}
         GTest::gtest_main
     )
     if(ANDROID)

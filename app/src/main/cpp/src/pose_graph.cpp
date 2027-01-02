@@ -2,8 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <unordered_map>
 
+#include "absl/container/flat_hash_map.h"
 #include "se3_math.h"
 
 namespace pocketscan {
@@ -419,7 +419,7 @@ size_t PoseGraph::ApplyOptimizedPosesToKeyframes(
         float affine_a;
         float affine_b;
     };
-    std::unordered_map<uint64_t, OptState> state_map;
+    absl::flat_hash_map<uint64_t, OptState> state_map;
     state_map.reserve(nodes_.size());
     for (const auto& node : nodes_) {
         state_map[node.frame_id] = {node.T_wc, node.affine_a, node.affine_b};

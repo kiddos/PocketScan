@@ -3,9 +3,10 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
+
+#include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
 
 namespace pocketscan {
 
@@ -294,9 +295,9 @@ bool DetectBuiltinImageNetNormalization(const uint8_t* data, size_t size) {
     constexpr int32_t kOpDiv = 42;
     constexpr int32_t kOpCast = 53;
 
-    std::unordered_set<int32_t> active_tensors;
+    absl::flat_hash_set<int32_t> active_tensors;
     active_tensors.insert(input_indices[0]);
-    std::unordered_map<int32_t, std::array<float, 3>> resolved_const_vec3;
+    absl::flat_hash_map<int32_t, std::array<float, 3>> resolved_const_vec3;
 
     auto get_vec3 = [&](int32_t tid, std::array<float, 3>& out_v) -> bool {
         auto it = resolved_const_vec3.find(tid);

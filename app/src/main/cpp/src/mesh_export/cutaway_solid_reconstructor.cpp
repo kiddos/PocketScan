@@ -8,9 +8,9 @@
 #include <limits>
 #include <memory>
 #include <queue>
-#include <unordered_map>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "mesh_export/mesh_export_log.h"
 #include "mesh_export/mesh_topology.h"
 #include "mesh_export/volumetric_utils.h"
@@ -574,7 +574,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
     const Eigen::Vector3d kCutawayGray = Eigen::Vector3d::Constant(cfg.cutaway_gray_d);
     auto out_mesh = std::make_shared<open3d::geometry::TriangleMesh>();
     std::vector<bool> locked_verts;
-    std::unordered_map<GridEdgeKey, int, GridEdgeKeyHash> edge_verts;
+    absl::flat_hash_map<GridEdgeKey, int> edge_verts;
 
     auto eval_cell = [&](int x, int y, int z, MtCorner& out) {
         out.gx = x;

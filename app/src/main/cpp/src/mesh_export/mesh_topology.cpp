@@ -5,12 +5,11 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <queue>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
 #include "mesh_export/mesh_export_log.h"
 
 namespace pocketscan {
@@ -27,6 +26,17 @@ constexpr double kScoreSentinel = 1e30;
 constexpr double kDegenerateEarScore = 1e20;
 constexpr double kVolumeDivisor = 6.0;
 constexpr size_t kEarClipGuardPadding = 16;
+
+struct TriKey {
+    int a, b, c;
+    bool operator==(const TriKey& o) const noexcept {
+        return a == o.a && b == o.b && c == o.c;
+    }
+    template <typename H>
+    friend H AbslHashValue(H h, const TriKey& k) {
+        return H::combine(std::move(h), k.a, k.b, k.c);
+    }
+};
 
 struct MeshTopologyConfig {
     int non_manifold_repair_passes = 3;
@@ -246,7 +256,7 @@ MeshWatertightStats InspectMeshTopology(const open3d::geometry::TriangleMesh& me
         return stats;
     }
 
-    std::unordered_map<uint64_t, int> edge_counts;
+    absl::flat_hash_map<uint64_t, int> edge_counts;
     edge_counts.reserve(mesh.triangles_.size() * 2);
 
     double vol6 = 0.0;
@@ -294,15 +304,7 @@ size_t RepairNonManifoldEdges(open3d::geometry::TriangleMesh& mesh) {
 
     // 1. Deduplicate identical triangles (same sorted 3 vertex indices)
     {
-        struct TriKey {
-            int a, b, c;
-            bool operator<(const TriKey& o) const {
-                if (a != o.a) return a < o.a;
-                if (b != o.b) return b < o.b;
-                return c < o.c;
-            }
-        };
-        std::map<TriKey, bool> seen;
+        absl::flat_hash_set<TriKey> seen;
         std::vector<Eigen::Vector3i> unique_tris;
         unique_tris.reserve(mesh.triangles_.size());
         for (const auto& t : mesh.triangles_) {
@@ -313,8 +315,7 @@ size_t RepairNonManifoldEdges(open3d::geometry::TriangleMesh& mesh) {
             int s[3] = {t.x(), t.y(), t.z()};
             std::sort(s, s + 3);
             TriKey key{s[0], s[1], s[2]};
-            if (seen.find(key) == seen.end()) {
-                seen[key] = true;
+            if (seen.insert(key).second) {
                 unique_tris.push_back(t);
             } else {
                 ++total_removed;
@@ -334,7 +335,7 @@ size_t RepairNonManifoldEdges(open3d::geometry::TriangleMesh& mesh) {
             int u, v;  // directed edge in this triangle
             double area;
         };
-        std::unordered_map<uint64_t, std::vector<EdgeTriRef>> edge_tris;
+        absl::flat_hash_map<uint64_t, std::vector<EdgeTriRef>> edge_tris;
         edge_tris.reserve(n_tris * 2);
 
         for (size_t ti = 0; ti < n_tris; ++ti) {
@@ -411,7 +412,7 @@ bool EnsureOutwardWinding(open3d::geometry::TriangleMesh& mesh) {
         int u;
         int v;
     };
-    std::unordered_map<uint64_t, std::vector<AdjEntry>> edge_map;
+    absl::flat_hash_map<uint64_t, std::vector<AdjEntry>> edge_map;
     edge_map.reserve(n_tris * 2);
 
     for (size_t ti = 0; ti < n_tris; ++ti) {
@@ -521,7 +522,7 @@ size_t ApplyHorizontalPlaneCutAndCap(
         }
     }
 
-    std::unordered_map<uint64_t, int> edge_cut_cache;
+    absl::flat_hash_map<uint64_t, int> edge_cut_cache;
     edge_cut_cache.reserve(mesh.triangles_.size() / 4);
 
     auto get_or_create_cut_vertex = [&](int u, int v) -> int {
@@ -637,7 +638,7 @@ size_t ApplyHorizontalPlaneCutAndCap(
 
     // Collect boundary half-edges lying on y = y_cut and chain closed loops
     const double on_plane_tol = kOnPlaneTolScale * std::max(1.0, y_span);
-    std::unordered_set<uint64_t> dir_edges;
+    absl::flat_hash_set<uint64_t> dir_edges;
     dir_edges.reserve(mesh.triangles_.size() * 3);
     for (const auto& t : mesh.triangles_) {
         dir_edges.insert(MakeDirectedEdgeKey(t.x(), t.y()));
@@ -645,8 +646,8 @@ size_t ApplyHorizontalPlaneCutAndCap(
         dir_edges.insert(MakeDirectedEdgeKey(t.z(), t.x()));
     }
 
-    std::unordered_map<int, std::vector<int>> plane_adj;
-    std::unordered_set<uint64_t> plane_half_edges;
+    absl::flat_hash_map<int, std::vector<int>> plane_adj;
+    absl::flat_hash_set<uint64_t> plane_half_edges;
     for (const auto& t : mesh.triangles_) {
         const int idx[3] = {t.x(), t.y(), t.z()};
         for (int e = 0; e < 3; ++e) {
@@ -670,7 +671,7 @@ size_t ApplyHorizontalPlaneCutAndCap(
 
     // Chain closed loops on y = y_cut
     std::vector<std::vector<int>> closed_loops;
-    std::unordered_set<uint64_t> used_edges;
+    absl::flat_hash_set<uint64_t> used_edges;
     for (const auto& kv : plane_adj) {
         const int start_u = kv.first;
         for (int first_v : kv.second) {
@@ -868,7 +869,7 @@ size_t FillMeshHoles(
     const bool has_colors = (mesh.vertex_colors_.size() == mesh.vertices_.size());
     const bool has_normals = (mesh.vertex_normals_.size() == mesh.vertices_.size());
 
-    std::unordered_set<uint64_t> dir_edges;
+    absl::flat_hash_set<uint64_t> dir_edges;
     dir_edges.reserve(mesh.triangles_.size() * 3);
     for (const auto& t : mesh.triangles_) {
         dir_edges.insert(MakeDirectedEdgeKey(t.x(), t.y()));
@@ -876,7 +877,7 @@ size_t FillMeshHoles(
         dir_edges.insert(MakeDirectedEdgeKey(t.z(), t.x()));
     }
 
-    std::unordered_map<int, std::vector<int>> boundary_adj;
+    absl::flat_hash_map<int, std::vector<int>> boundary_adj;
     std::vector<std::pair<int, int>> boundary_edges;
     for (const auto& t : mesh.triangles_) {
         const int idx[3] = {t.x(), t.y(), t.z()};
@@ -894,7 +895,7 @@ size_t FillMeshHoles(
         return 0;
     }
 
-    std::unordered_set<uint64_t> visited_edges;
+    absl::flat_hash_set<uint64_t> visited_edges;
     visited_edges.reserve(boundary_edges.size());
 
     size_t holes_filled = 0;
@@ -1036,13 +1037,13 @@ size_t FillMeshHoles(
         // Optional interior midpoint subdivision + Laplacian fairing for larger holes
         if (fairing_iterations > 0 && loop.size() >= cfg.hole_fairing_min_loop &&
             avg_edge > kMinNormalNormEps && !patch_tris.empty()) {
-            std::unordered_set<int> boundary_set(loop.begin(), loop.end());
+            absl::flat_hash_set<int> boundary_set(loop.begin(), loop.end());
             std::vector<int> interior_verts;
             const size_t max_new_verts = std::min(loop.size() * 2, cfg.hole_fairing_max_new_verts);
 
             for (int sub_pass = 0; sub_pass < cfg.hole_fairing_subdivision_passes && interior_verts.size() < max_new_verts; ++sub_pass) {
                 // Find longest interior edge in patch_tris
-                std::unordered_map<uint64_t, int> split_mid;
+                absl::flat_hash_map<uint64_t, int> split_mid;
                 std::vector<Eigen::Vector3i> next_patch;
                 next_patch.reserve(patch_tris.size() * 2);
                 bool any_split = false;
@@ -1105,7 +1106,7 @@ size_t FillMeshHoles(
             }
 
             if (!interior_verts.empty()) {
-                std::unordered_map<int, std::vector<int>> patch_adj;
+                absl::flat_hash_map<int, std::vector<int>> patch_adj;
                 for (const auto& pt : patch_tris) {
                     const int tv[3] = {pt.x(), pt.y(), pt.z()};
                     for (int e = 0; e < 3; ++e) {

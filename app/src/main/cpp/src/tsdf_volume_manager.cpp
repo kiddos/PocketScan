@@ -11,7 +11,6 @@
 #include <filesystem>
 #include <queue>
 #include <system_error>
-#include <unordered_map>
 #ifdef __ANDROID__
 #include <unistd.h>
 #endif
