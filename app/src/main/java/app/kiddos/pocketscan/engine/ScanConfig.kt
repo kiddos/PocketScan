@@ -223,7 +223,12 @@ data class MeshExportOptions(
     val shellThicknessMm: Float = 12f,
     val shellClosingRadiusMm: Float = 6f,
     val cutawayPaddingMm: Float = 20f,
-    val cutawaySealPinholes: Boolean = true
+    val cutawaySealPinholes: Boolean = true,
+    val poissonPointWeight: Float = 4.0f,
+    val poissonSamplesPerNode: Float = 1.5f,
+    val poissonScale: Float = 1.10f,
+    val poissonDirichletBoundary: Boolean = false,
+    val holeFairingIterations: Int = 5
 )
 
 /**

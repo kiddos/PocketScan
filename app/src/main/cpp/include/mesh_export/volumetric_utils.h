@@ -9,6 +9,17 @@
 
 namespace pocketscan {
 
+// Numerical and hashing constants
+constexpr float kClosestPointDenomEps = 1e-12f;
+constexpr uint64_t kGridHashPrimeX0 = 73856093ULL;
+constexpr uint64_t kGridHashPrimeY0 = 19349663ULL;
+constexpr uint64_t kGridHashPrimeZ0 = 83492791ULL;
+constexpr uint64_t kGridHashPrimeX1 = 2654435761ULL;
+constexpr uint64_t kGridHashPrimeY1 = 1597334677ULL;
+constexpr uint64_t kGridHashPrimeZ1 = 3812015801ULL;
+constexpr double kDefaultMaskedTaubinLambda = 0.5;
+constexpr double kDefaultMaskedTaubinMu = -0.53;
+
 // Exact Ericson Voronoi-region closest point on triangle (a, b, c) with barycentric weights.
 inline Eigen::Vector3f ClosestPointOnTriangle(
     const Eigen::Vector3f& p,
@@ -39,7 +50,7 @@ inline Eigen::Vector3f ClosestPointOnTriangle(
     const float vc = d1 * d4 - d3 * d2;
     if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
         const float denom = d1 - d3;
-        v = (denom > 1e-12f) ? (d1 / denom) : 0.0f;
+        v = (denom > kClosestPointDenomEps) ? (d1 / denom) : 0.0f;
         u = 1.0f - v; w = 0.0f;
         return a + v * ab;
     }
@@ -55,7 +66,7 @@ inline Eigen::Vector3f ClosestPointOnTriangle(
     const float vb = d5 * d2 - d1 * d6;
     if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
         const float denom = d2 - d6;
-        w = (denom > 1e-12f) ? (d2 / denom) : 0.0f;
+        w = (denom > kClosestPointDenomEps) ? (d2 / denom) : 0.0f;
         u = 1.0f - w; v = 0.0f;
         return a + w * ac;
     }
@@ -63,13 +74,13 @@ inline Eigen::Vector3f ClosestPointOnTriangle(
     const float va = d3 * d6 - d5 * d4;
     if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
         const float denom = (d4 - d3) + (d5 - d6);
-        w = (denom > 1e-12f) ? ((d4 - d3) / denom) : 0.0f;
+        w = (denom > kClosestPointDenomEps) ? ((d4 - d3) / denom) : 0.0f;
         u = 0.0f; v = 1.0f - w;
         return b + w * (c - b);
     }
 
     const float denom = va + vb + vc;
-    const float inv_denom = (denom > 1e-12f) ? (1.0f / denom) : 0.0f;
+    const float inv_denom = (denom > kClosestPointDenomEps) ? (1.0f / denom) : 0.0f;
     v = vb * inv_denom;
     w = vc * inv_denom;
     u = 1.0f - v - w;
@@ -87,12 +98,12 @@ struct GridEdgeKey {
 
 struct GridEdgeKeyHash {
     size_t operator()(const GridEdgeKey& k) const noexcept {
-        uint64_t h = static_cast<uint64_t>(static_cast<uint32_t>(k.x0)) * 73856093ULL;
-        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.y0)) * 19349663ULL;
-        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.z0)) * 83492791ULL;
-        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.x1)) * 2654435761ULL;
-        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.y1)) * 1597334677ULL;
-        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.z1)) * 3812015801ULL;
+        uint64_t h = static_cast<uint64_t>(static_cast<uint32_t>(k.x0)) * kGridHashPrimeX0;
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.y0)) * kGridHashPrimeY0;
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.z0)) * kGridHashPrimeZ0;
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.x1)) * kGridHashPrimeX1;
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.y1)) * kGridHashPrimeY1;
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(k.z1)) * kGridHashPrimeZ1;
         return static_cast<size_t>(h);
     }
 };
@@ -221,7 +232,7 @@ void ApplyMaskedTaubinSmoothing(
     open3d::geometry::TriangleMesh& mesh,
     const std::vector<bool>& locked,
     int iterations,
-    double lambda = 0.5,
-    double mu = -0.53);
+    double lambda = kDefaultMaskedTaubinLambda,
+    double mu = kDefaultMaskedTaubinMu);
 
 }  // namespace pocketscan

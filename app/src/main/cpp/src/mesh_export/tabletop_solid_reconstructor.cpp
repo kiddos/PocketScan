@@ -18,13 +18,95 @@
 
 namespace pocketscan {
 
+namespace {
+
+constexpr double kPiD = 3.14159265358979323846;
+constexpr double kDegToRadD = kPiD / 180.0;
+constexpr double kBboxSentinel = 1e9;
+constexpr double kMinExtentEps = 1e-4;
+constexpr double kMinNormalNormEps = 1e-8;
+constexpr double kMinFaceNormalNormEps = 1e-12;
+constexpr double kCutRatioEps = 1e-6;
+constexpr uint64_t kCellKeyShiftX = 40;
+constexpr uint64_t kCellKeyShiftY = 20;
+
+struct TabletopSolidConfig {
+    // Support plane detection
+    size_t min_mesh_verts = 100;
+    double dist_thresh_y_span_ratio = 0.015;
+    double min_dist_thresh_m = 0.005;
+    double max_dist_thresh_m = 0.015;
+    double min_tilt_deg = 1.0;
+    double max_tilt_deg = 45.0;
+    double y_candidate_fraction = 0.55;
+    double min_candidate_ny = 0.70;
+    size_t min_candidates = 30;
+    size_t max_ransac_candidates = 4000;
+    size_t max_all_subsample = 2000;
+    unsigned int ransac_seed = 42;
+    int ransac_iterations = 250;
+    double above_plane_band_factor = 2.5;
+    size_t min_above_plane_pct = 55;
+    size_t min_best_score = 20;
+    size_t min_inliers_cap = 200;
+    size_t min_inliers_floor = 30;
+    size_t min_inliers_vert_divisor = 20;
+    double min_inlier_ratio = 0.08;
+    size_t min_above_obj_divisor = 25;
+
+    // Support plane removal
+    double min_plane_margin_m = 0.004;
+    double flat_face_ny_thresh = 0.85;
+    size_t min_kept_tris = 32;
+    size_t min_keep_cluster_cap = 1200;
+    size_t min_keep_cluster_floor = 80;
+    size_t min_keep_cluster_divisor = 20;
+
+    // Visibility envelope mesh
+    double env_pad_ratio = 0.06;
+    double min_env_pad_m = 0.02;
+    double max_env_pad_m = 0.08;
+    int min_grid_dim_cap = 20;
+    int max_grid_dim_cap = 80;
+    int min_grid_dim_floor = 16;
+    double min_env_voxel_m = 0.006;
+    double below_plane_voxel_factor = -1.25;
+    size_t max_camera_views = 32;
+    size_t few_views_threshold = 4;
+    double min_free_clearance_m = 0.025;
+    double free_clearance_voxel_factor = 1.5;
+    double min_valid_depth_m = 0.05;
+    double surface_nets_near_w = 0.4;
+    double surface_nets_far_w = 0.6;
+    int env_max_grid_dim = 64;
+    int env_taubin_iterations = 3;
+    double taubin_lambda = 0.5;
+    double taubin_mu = -0.53;
+
+    // Tabletop reconstruction & cleanup
+    double max_cut_ratio = 0.80;
+    double min_object_height_m = 0.01;
+    double min_trim_offset_m = 0.0015;
+    double default_trim_offset_m = 0.0005;
+    size_t debris_min_keep_cap = 500;
+    size_t debris_min_keep_floor = 20;
+    size_t debris_max_tri_divisor = 50;
+    int hole_fill_passes = 2;
+    int hole_fill_max_edges = 100000;
+    int hole_fill_retry_fairing_iters = 2;
+    int hole_fill_post_decimate_fairing_iters = 1;
+};
+
+}  // namespace
+
 SupportPlaneResult DetectHorizontalSupportPlane(
     const open3d::geometry::TriangleMesh& mesh,
     double max_tilt_deg,
     double inlier_dist_m) {
+    const TabletopSolidConfig cfg{};
     SupportPlaneResult result;
     const size_t n_verts = mesh.vertices_.size();
-    if (n_verts < 100 || mesh.triangles_.empty()) {
+    if (n_verts < cfg.min_mesh_verts || mesh.triangles_.empty()) {
         return result;
     }
 
@@ -45,15 +127,15 @@ SupportPlaneResult DetectHorizontalSupportPlane(
         y_max = std::max(y_max, v.y());
     }
     const double y_span = y_max - y_min;
-    if (y_span < 1e-4) {
+    if (y_span < kMinExtentEps) {
         return result;
     }
 
     const double dist_thresh = std::clamp(
-        std::max(inlier_dist_m, 0.015 * y_span),
-        0.005, 0.015);
-    const double min_ny = std::cos(std::clamp(max_tilt_deg, 1.0, 45.0) * 3.14159265358979323846 / 180.0);
-    const double y_cand_max = y_min + 0.55 * y_span;
+        std::max(inlier_dist_m, cfg.dist_thresh_y_span_ratio * y_span),
+        cfg.min_dist_thresh_m, cfg.max_dist_thresh_m);
+    const double min_ny = std::cos(std::clamp(max_tilt_deg, cfg.min_tilt_deg, cfg.max_tilt_deg) * kDegToRadD);
+    const double y_cand_max = y_min + cfg.y_candidate_fraction * y_span;
 
     std::vector<size_t> cand_indices;
     cand_indices.reserve(n_verts / 2);
@@ -61,44 +143,44 @@ SupportPlaneResult DetectHorizontalSupportPlane(
         const auto& v = mesh.vertices_[i];
         const auto& n = (*normals_ptr)[i];
         if (!v.allFinite() || !n.allFinite()) continue;
-        if (v.y() <= y_cand_max && std::abs(n.y()) >= 0.70) {
+        if (v.y() <= y_cand_max && std::abs(n.y()) >= cfg.min_candidate_ny) {
             cand_indices.push_back(i);
         }
     }
-    if (cand_indices.size() < 30) {
+    if (cand_indices.size() < cfg.min_candidates) {
         return result;
     }
 
-    // Subsample deterministically to <= 4000 points for fast RANSAC scoring
+    // Subsample deterministically for fast RANSAC scoring
     std::vector<Eigen::Vector3d> cands;
-    const size_t max_cands = 4000;
+    const size_t max_cands = cfg.max_ransac_candidates;
     const size_t stride = std::max<size_t>(1, cand_indices.size() / max_cands);
     cands.reserve(std::min(max_cands, cand_indices.size()));
     for (size_t i = 0; i < cand_indices.size(); i += stride) {
         cands.push_back(mesh.vertices_[cand_indices[i]]);
     }
-    if (cands.size() < 30) {
+    if (cands.size() < cfg.min_candidates) {
         return result;
     }
 
-    // Also subsample all mesh vertices to verify supporting-plane property (>= 60% above/on plane)
+    // Subsample all mesh vertices to verify supporting-plane property
     std::vector<Eigen::Vector3d> all_sub;
-    const size_t all_stride = std::max<size_t>(1, n_verts / 2000);
-    all_sub.reserve(std::min<size_t>(2000, n_verts));
+    const size_t all_stride = std::max<size_t>(1, n_verts / cfg.max_all_subsample);
+    all_sub.reserve(std::min(cfg.max_all_subsample, n_verts));
     for (size_t i = 0; i < n_verts; i += all_stride) {
         if (mesh.vertices_[i].allFinite()) {
             all_sub.push_back(mesh.vertices_[i]);
         }
     }
 
-    std::mt19937 rng(42);
+    std::mt19937 rng(cfg.ransac_seed);
     std::uniform_int_distribution<size_t> dist(0, cands.size() - 1);
 
     size_t best_score = 0;
     Eigen::Vector3d best_n = Eigen::Vector3d::UnitY();
     double best_d = 0.0;
 
-    for (int iter = 0; iter < 250; ++iter) {
+    for (int iter = 0; iter < cfg.ransac_iterations; ++iter) {
         const size_t i0 = dist(rng);
         const size_t i1 = dist(rng);
         const size_t i2 = dist(rng);
@@ -109,7 +191,7 @@ SupportPlaneResult DetectHorizontalSupportPlane(
         const Eigen::Vector3d& p2 = cands[i2];
         Eigen::Vector3d n = (p1 - p0).cross(p2 - p0);
         const double n_len = n.norm();
-        if (n_len < 1e-8) continue;
+        if (n_len < kMinNormalNormEps) continue;
         n /= n_len;
         if (n.y() < 0.0) n = -n;
         if (n.y() < min_ny) continue;
@@ -124,14 +206,14 @@ SupportPlaneResult DetectHorizontalSupportPlane(
         }
         if (inliers <= best_score) continue;
 
-        // Require at least 55% of overall scene vertices to lie on or above this plane
+        // Require sufficient fraction of overall scene vertices to lie on or above this plane
         size_t above_or_on = 0;
         for (const auto& p : all_sub) {
-            if (n.dot(p) + d >= -2.5 * dist_thresh) {
+            if (n.dot(p) + d >= -cfg.above_plane_band_factor * dist_thresh) {
                 ++above_or_on;
             }
         }
-        if (above_or_on * 100 < all_sub.size() * 55) {
+        if (above_or_on * 100 < all_sub.size() * cfg.min_above_plane_pct) {
             continue;
         }
 
@@ -140,7 +222,7 @@ SupportPlaneResult DetectHorizontalSupportPlane(
         best_d = d;
     }
 
-    if (best_score < 20) {
+    if (best_score < cfg.min_best_score) {
         return result;
     }
 
@@ -157,9 +239,11 @@ SupportPlaneResult DetectHorizontalSupportPlane(
         }
     }
 
-    const size_t min_inliers = std::min<size_t>(200, std::max<size_t>(30, n_verts / 20));
+    const size_t min_inliers = std::min(
+        cfg.min_inliers_cap,
+        std::max(cfg.min_inliers_floor, n_verts / cfg.min_inliers_vert_divisor));
     const double ratio = static_cast<double>(inlier_pts.size()) / static_cast<double>(n_verts);
-    if (inlier_pts.size() < min_inliers || ratio < 0.08) {
+    if (inlier_pts.size() < min_inliers || ratio < cfg.min_inlier_ratio) {
         return result;
     }
 
@@ -180,11 +264,11 @@ SupportPlaneResult DetectHorizontalSupportPlane(
     // Verify substantial 3D object geometry exists above the table plane
     size_t above_obj_verts = 0;
     for (const auto& v : mesh.vertices_) {
-        if (v.allFinite() && (best_n.dot(v) + best_d) > 2.5 * dist_thresh) {
+        if (v.allFinite() && (best_n.dot(v) + best_d) > cfg.above_plane_band_factor * dist_thresh) {
             ++above_obj_verts;
         }
     }
-    if (above_obj_verts < std::max<size_t>(30, n_verts / 25)) {
+    if (above_obj_verts < std::max(cfg.min_inliers_floor, n_verts / cfg.min_above_obj_divisor)) {
         return result;
     }
 
@@ -213,7 +297,8 @@ size_t RemoveSupportPlaneAndKeepObjects(
     const std::vector<Eigen::Vector3d> orig_nrms = mesh.vertex_normals_;
     const std::vector<Eigen::Vector3i> orig_tris = mesh.triangles_;
 
-    const double margin = std::max(0.004, plane_margin_m);
+    const TabletopSolidConfig cfg{};
+    const double margin = std::max(cfg.min_plane_margin_m, plane_margin_m);
     std::vector<double> heights(mesh.vertices_.size(), 0.0);
     for (size_t i = 0; i < mesh.vertices_.size(); ++i) {
         heights[i] = plane.normal.dot(mesh.vertices_[i]) + plane.d;
@@ -235,14 +320,14 @@ size_t RemoveSupportPlaneAndKeepObjects(
             const Eigen::Vector3d& p2 = mesh.vertices_[static_cast<size_t>(t.z())];
             const Eigen::Vector3d fn = (p1 - p0).cross(p2 - p0);
             const double fn_len = fn.norm();
-            if (fn_len > 1e-12 && std::abs(fn.dot(plane.normal)) / fn_len > 0.85) {
+            if (fn_len > kMinFaceNormalNormEps && std::abs(fn.dot(plane.normal)) / fn_len > cfg.flat_face_ny_thresh) {
                 continue;
             }
         }
         kept_tris.push_back(t);
     }
 
-    if (kept_tris.size() < 32) {
+    if (kept_tris.size() < cfg.min_kept_tris) {
         return 0;
     }
 
@@ -252,7 +337,7 @@ size_t RemoveSupportPlaneAndKeepObjects(
     // Keep all significant 3D object clusters above the table plane
     auto [cids, ccounts, careas] = mesh.ClusterConnectedTriangles();
     if (ccounts.size() > 1) {
-        std::vector<double> cluster_max_h(ccounts.size(), -1e9);
+        std::vector<double> cluster_max_h(ccounts.size(), -kBboxSentinel);
         for (size_t ti = 0; ti < mesh.triangles_.size(); ++ti) {
             const size_t cid = static_cast<size_t>(cids[ti]);
             const auto& t = mesh.triangles_[ti];
@@ -264,15 +349,17 @@ size_t RemoveSupportPlaneAndKeepObjects(
 
         size_t max_tri = 0;
         for (size_t c = 0; c < ccounts.size(); ++c) {
-            if (cluster_max_h[c] > 2.5 * margin) {
+            if (cluster_max_h[c] > cfg.above_plane_band_factor * margin) {
                 max_tri = std::max(max_tri, ccounts[c]);
             }
         }
-        const size_t min_keep = std::min<size_t>(1200, std::max<size_t>(80, max_tri / 20));
+        const size_t min_keep = std::min(
+            cfg.min_keep_cluster_cap,
+            std::max(cfg.min_keep_cluster_floor, max_tri / cfg.min_keep_cluster_divisor));
         std::vector<size_t> to_remove;
         for (size_t ti = 0; ti < cids.size(); ++ti) {
             const size_t cid = static_cast<size_t>(cids[ti]);
-            if (ccounts[cid] < min_keep || cluster_max_h[cid] <= 2.5 * margin) {
+            if (ccounts[cid] < min_keep || cluster_max_h[cid] <= cfg.above_plane_band_factor * margin) {
                 to_remove.push_back(ti);
             }
         }
@@ -282,7 +369,7 @@ size_t RemoveSupportPlaneAndKeepObjects(
         }
     }
 
-    if (mesh.vertices_.size() < 32 || mesh.triangles_.size() < 32) {
+    if (mesh.vertices_.size() < cfg.min_kept_tris || mesh.triangles_.size() < cfg.min_kept_tris) {
         mesh.vertices_ = orig_verts;
         mesh.vertex_colors_ = orig_cols;
         mesh.vertex_normals_ = orig_nrms;
@@ -307,8 +394,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
         return nullptr;
     }
 
-    Eigen::Vector3d bb_min(1e9, 1e9, 1e9);
-    Eigen::Vector3d bb_max(-1e9, -1e9, -1e9);
+    const TabletopSolidConfig cfg{};
+    Eigen::Vector3d bb_min(kBboxSentinel, kBboxSentinel, kBboxSentinel);
+    Eigen::Vector3d bb_max(-kBboxSentinel, -kBboxSentinel, -kBboxSentinel);
     for (const auto& v : object_mesh.vertices_) {
         if (!v.allFinite()) continue;
         bb_min = bb_min.cwiseMin(v);
@@ -316,20 +404,20 @@ std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
     }
     const Eigen::Vector3d extent = bb_max - bb_min;
     const double max_ext = extent.maxCoeff();
-    if (max_ext < 1e-4) {
+    if (max_ext < kMinExtentEps) {
         return nullptr;
     }
 
-    const double pad = std::clamp(0.06 * max_ext, 0.02, 0.08);
+    const double pad = std::clamp(cfg.env_pad_ratio * max_ext, cfg.min_env_pad_m, cfg.max_env_pad_m);
     bb_min -= Eigen::Vector3d::Constant(pad);
     bb_max += Eigen::Vector3d::Constant(pad);
     const Eigen::Vector3d padded_ext = bb_max - bb_min;
 
-    const int clamped_max_dim = std::clamp(max_grid_dim, 20, 80);
-    const double h = std::max(0.006, padded_ext.maxCoeff() / static_cast<double>(clamped_max_dim - 2));
-    const int nx = std::clamp(static_cast<int>(std::ceil(padded_ext.x() / h)) + 2, 16, clamped_max_dim);
-    const int ny = std::clamp(static_cast<int>(std::ceil(padded_ext.y() / h)) + 2, 16, clamped_max_dim);
-    const int nz = std::clamp(static_cast<int>(std::ceil(padded_ext.z() / h)) + 2, 16, clamped_max_dim);
+    const int clamped_max_dim = std::clamp(max_grid_dim, cfg.min_grid_dim_cap, cfg.max_grid_dim_cap);
+    const double h = std::max(cfg.min_env_voxel_m, padded_ext.maxCoeff() / static_cast<double>(clamped_max_dim - 2));
+    const int nx = std::clamp(static_cast<int>(std::ceil(padded_ext.x() / h)) + 2, cfg.min_grid_dim_floor, clamped_max_dim);
+    const int ny = std::clamp(static_cast<int>(std::ceil(padded_ext.y() / h)) + 2, cfg.min_grid_dim_floor, clamped_max_dim);
+    const int nz = std::clamp(static_cast<int>(std::ceil(padded_ext.z() / h)) + 2, cfg.min_grid_dim_floor, clamped_max_dim);
 
     auto grid_idx = [nx, ny](int x, int y, int z) -> size_t {
         return (static_cast<size_t>(z) * static_cast<size_t>(ny) + static_cast<size_t>(y)) *
@@ -367,7 +455,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
 
     // 2. Mark voxels strictly below the fitted tabletop plane as FREE
     if (support_plane != nullptr && support_plane->found) {
-        const double below_thresh = -1.25 * h;
+        const double below_thresh = cfg.below_plane_voxel_factor * h;
         for (int z = 1; z < nz - 1; ++z) {
             const double wz = bb_min.z() + (z + 0.5) * h;
             for (int y = 1; y < ny - 1; ++y) {
@@ -393,7 +481,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
     };
     std::vector<CamView> views;
     if (!keyframes.empty()) {
-        const size_t max_kfs = 32;
+        const size_t max_kfs = cfg.max_camera_views;
         const size_t kf_stride = std::max<size_t>(1, keyframes.size() / max_kfs);
         views.reserve(max_kfs);
         for (size_t i = 0; i < keyframes.size(); i += kf_stride) {
@@ -412,8 +500,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
     }
 
     if (!views.empty()) {
-        const int min_free_votes = (views.size() <= 4) ? 1 : 2;
-        const double clearance = std::max(0.025, 1.5 * h);
+        const int min_free_votes = (views.size() <= cfg.few_views_threshold) ? 1 : 2;
+        const double clearance = std::max(cfg.min_free_clearance_m, cfg.free_clearance_voxel_factor * h);
         for (int z = 1; z < nz - 1; ++z) {
             const double wz = bb_min.z() + (z + 0.5) * h;
             for (int y = 1; y < ny - 1; ++y) {
@@ -426,12 +514,12 @@ std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
                     int occ_votes = 0;
                     for (const auto& cam : views) {
                         const Eigen::Vector3d pc = cam.R_cw * pw + cam.t_cw;
-                        if (pc.z() <= 0.05) continue;
+                        if (pc.z() <= cfg.min_valid_depth_m) continue;
                         const int u = static_cast<int>(std::round(pc.x() * cam.K.fx / pc.z() + cam.K.cx));
                         const int v = static_cast<int>(std::round(pc.y() * cam.K.fy / pc.z() + cam.K.cy));
                         if (u < 0 || u >= cam.K.width || v < 0 || v >= cam.K.height) continue;
                         const float d = cam.depth[v * cam.K.width + u];
-                        if (d <= 0.05f) continue;
+                        if (d <= static_cast<float>(cfg.min_valid_depth_m)) continue;
                         if (pc.z() < static_cast<double>(d) - clearance) {
                             ++free_votes;
                         } else {
@@ -488,8 +576,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
     };
     std::unordered_map<uint64_t, DualAccum> dual_cells;
     auto cell_key = [](int cx, int cy, int cz) -> uint64_t {
-        return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 40) |
-               (static_cast<uint64_t>(static_cast<uint32_t>(cy)) << 20) |
+        return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << kCellKeyShiftX) |
+               (static_cast<uint64_t>(static_cast<uint32_t>(cy)) << kCellKeyShiftY) |
                static_cast<uint64_t>(static_cast<uint32_t>(cz));
     };
     struct Quad {
@@ -512,7 +600,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
 
                     const Eigen::Vector3d p0 = bb_min + Eigen::Vector3d(x + 0.5, y + 0.5, z + 0.5) * h;
                     const Eigen::Vector3d p1 = bb_min + Eigen::Vector3d(x1 + 0.5, y1 + 0.5, z1 + 0.5) * h;
-                    const Eigen::Vector3d crossing = ext0 ? (0.4 * p0 + 0.6 * p1) : (0.6 * p0 + 0.4 * p1);
+                    const Eigen::Vector3d crossing = ext0
+                        ? (cfg.surface_nets_near_w * p0 + cfg.surface_nets_far_w * p1)
+                        : (cfg.surface_nets_far_w * p0 + cfg.surface_nets_near_w * p1);
 
                     Quad q;
                     q.flip = ext0;
@@ -573,10 +663,11 @@ std::shared_ptr<open3d::geometry::TriangleMesh> BuildVisibilityEnvelopeMesh(
     env->RemoveUnreferencedVertices();
     RepairNonManifoldEdges(*env);
     if (InspectMeshTopology(*env).boundary_edge_count > 0) {
-        FillMeshHoles(*env, 100000, /*force_watertight=*/true, /*fairing_iterations=*/1);
+        FillMeshHoles(*env, cfg.hole_fill_max_edges, /*force_watertight=*/true,
+                      /*fairing_iterations=*/cfg.hole_fill_post_decimate_fairing_iters);
     }
     EnsureOutwardWinding(*env);
-    env = env->FilterSmoothTaubin(3, 0.5, -0.53);
+    env = env->FilterSmoothTaubin(cfg.env_taubin_iterations, cfg.taubin_lambda, cfg.taubin_mu);
     EnsureOutwardWinding(*env);
     env->ComputeVertexNormals(true);
 
@@ -597,6 +688,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
         return raw_mesh;
     }
 
+    const TabletopSolidConfig cfg{};
     const auto t_start = std::chrono::steady_clock::now();
     POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid start: in=(%zu verts, %zu tris), auto_table=%d, cut_ratio=%.3f, poisson_depth=%d, flat_base=%d, kfs=%zu, cached_env=%d, max_tris=%zu",
          raw_mesh->vertices_.size(), raw_mesh->triangles_.size(),
@@ -631,7 +723,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
     const bool used_cached_env = (env_ptr != nullptr);
     if (env_ptr == nullptr && keyframes != nullptr && !keyframes->empty()) {
         built_env = BuildVisibilityEnvelopeMesh(
-            *raw_mesh, *keyframes, plane.found ? &plane : nullptr, /*max_grid_dim=*/64);
+            *raw_mesh, *keyframes, plane.found ? &plane : nullptr, /*max_grid_dim=*/cfg.env_max_grid_dim);
         if (built_env) {
             env_ptr = built_env.get();
             if (out_built_envelope != nullptr) {
@@ -651,7 +743,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
         input_y_min = std::min(input_y_min, v.y());
         input_y_max = std::max(input_y_max, v.y());
     }
-    const double cut_ratio = std::clamp(static_cast<double>(options.plane_cut_height_ratio), 0.0, 0.80);
+    const double cut_ratio = std::clamp(static_cast<double>(options.plane_cut_height_ratio), 0.0, cfg.max_cut_ratio);
     const double input_y_cut = input_y_min + cut_ratio * (input_y_max - input_y_min);
 
     const auto t_s3 = std::chrono::steady_clock::now();
@@ -675,7 +767,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
         const Eigen::Vector3d p_on_plane = -plane.d * plane.normal;
         const double y_table_rot = (R_align * p_on_plane).y();
 
-        double y_max_rot = -1e9;
+        double y_max_rot = -kBboxSentinel;
         for (auto& v : mesh->vertices_) {
             v = R_align * v;
             y_max_rot = std::max(y_max_rot, v.y());
@@ -683,10 +775,10 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
         for (auto& n : mesh->vertex_normals_) {
             n = R_align * n;
         }
-        const double obj_height = std::max(0.01, y_max_rot - y_table_rot);
-        const double trim_offset = (cut_ratio > 1e-6)
-            ? std::max(0.0015, cut_ratio * obj_height)
-            : 0.0005;
+        const double obj_height = std::max(cfg.min_object_height_m, y_max_rot - y_table_rot);
+        const double trim_offset = (cut_ratio > kCutRatioEps)
+            ? std::max(cfg.min_trim_offset_m, cut_ratio * obj_height)
+            : cfg.default_trim_offset_m;
         ApplyHorizontalPlaneCutAndCap(*mesh, options.plane_cut_height_ratio, y_table_rot + trim_offset);
 
         for (auto& v : mesh->vertices_) {
@@ -708,7 +800,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
         auto [cids, ccounts, careas] = mesh->ClusterConnectedTriangles();
         if (ccounts.size() > 1) {
             const size_t max_tri = *std::max_element(ccounts.begin(), ccounts.end());
-            const size_t min_keep = std::min<size_t>(500, std::max<size_t>(20, max_tri / 50));
+            const size_t min_keep = std::min(
+                cfg.debris_min_keep_cap,
+                std::max(cfg.debris_min_keep_floor, max_tri / cfg.debris_max_tri_divisor));
             std::vector<size_t> to_remove;
             for (size_t i = 0; i < cids.size(); ++i) {
                 if (ccounts[static_cast<size_t>(cids[i])] < min_keep) {
@@ -725,12 +819,13 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
     }
 
     RepairNonManifoldEdges(*mesh);
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < cfg.hole_fill_passes; ++pass) {
         const size_t b_before = InspectMeshTopology(*mesh).boundary_edge_count;
         if (b_before == 0) {
             break;
         }
-        FillMeshHoles(*mesh, 100000, /*force_watertight=*/true, pass == 0 ? options.hole_fairing_iterations : 2);
+        FillMeshHoles(*mesh, cfg.hole_fill_max_edges, /*force_watertight=*/true,
+                      pass == 0 ? options.hole_fairing_iterations : cfg.hole_fill_retry_fairing_iters);
         RepairNonManifoldEdges(*mesh);
         const size_t b_after = InspectMeshTopology(*mesh).boundary_edge_count;
         POCKETSCAN_MESH_LOGI("ReconstructTabletopSolid hole-fill pass %d: boundary %zu -> %zu", pass, b_before, b_after);
@@ -747,7 +842,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructTabletopSolid(
 
     RepairNonManifoldEdges(*mesh);
     if (InspectMeshTopology(*mesh).boundary_edge_count > 0) {
-        FillMeshHoles(*mesh, 100000, /*force_watertight=*/true, /*fairing_iterations=*/1);
+        FillMeshHoles(*mesh, cfg.hole_fill_max_edges, /*force_watertight=*/true,
+                      /*fairing_iterations=*/cfg.hole_fill_post_decimate_fairing_iters);
         RepairNonManifoldEdges(*mesh);
     }
     EnsureOutwardWinding(*mesh);

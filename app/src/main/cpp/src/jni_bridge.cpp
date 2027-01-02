@@ -1153,7 +1153,12 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOpti
     jfloat shell_thickness_mm,
     jfloat shell_closing_radius_mm,
     jfloat cutaway_padding_mm,
-    jboolean cutaway_seal_pinholes) {
+    jboolean cutaway_seal_pinholes,
+    jfloat poisson_point_weight,
+    jfloat poisson_samples_per_node,
+    jfloat poisson_scale,
+    jboolean poisson_dirichlet_boundary,
+    jint hole_fairing_iterations) {
     auto* pipeline = pocketscan::FromHandle(handle);
     if (pipeline == nullptr) {
         return;
@@ -1170,6 +1175,11 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOpti
     opts.shell_closing_radius_mm = std::clamp(static_cast<float>(shell_closing_radius_mm), 0.0f, 20.0f);
     opts.cutaway_padding_mm = std::clamp(static_cast<float>(cutaway_padding_mm), 0.0f, 80.0f);
     opts.cutaway_seal_pinholes = (cutaway_seal_pinholes == JNI_TRUE);
+    opts.poisson_point_weight = std::clamp(static_cast<float>(poisson_point_weight), 0.0f, 16.0f);
+    opts.poisson_samples_per_node = std::clamp(static_cast<float>(poisson_samples_per_node), 1.0f, 8.0f);
+    opts.poisson_scale = std::clamp(static_cast<float>(poisson_scale), 1.01f, 1.50f);
+    opts.poisson_dirichlet_boundary = (poisson_dirichlet_boundary == JNI_TRUE);
+    opts.hole_fairing_iterations = std::clamp(static_cast<int>(hole_fairing_iterations), 0, 10);
     pipeline->SetExportOptions(opts);
     const int clamped_extractor = std::clamp(static_cast<int>(extraction_method), 0, 1);
     pipeline->SetMeshExtractionMethod(
@@ -1238,7 +1248,12 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     jfloat shell_thickness_mm,
     jfloat shell_closing_radius_mm,
     jfloat cutaway_padding_mm,
-    jboolean cutaway_seal_pinholes) {
+    jboolean cutaway_seal_pinholes,
+    jfloat poisson_point_weight,
+    jfloat poisson_samples_per_node,
+    jfloat poisson_scale,
+    jboolean poisson_dirichlet_boundary,
+    jint hole_fairing_iterations) {
     const std::string raw_path = pocketscan::JStringToStdString(env, raw_mesh_path);
     const std::string glb_path = pocketscan::JStringToStdString(env, output_glb_path);
     const std::string obj_path = pocketscan::JStringToStdString(env, output_obj_path);
@@ -1258,6 +1273,11 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     cfg.export_options.shell_closing_radius_mm = std::clamp(static_cast<float>(shell_closing_radius_mm), 0.0f, 20.0f);
     cfg.export_options.cutaway_padding_mm = std::clamp(static_cast<float>(cutaway_padding_mm), 0.0f, 80.0f);
     cfg.export_options.cutaway_seal_pinholes = (cutaway_seal_pinholes == JNI_TRUE);
+    cfg.export_options.poisson_point_weight = std::clamp(static_cast<float>(poisson_point_weight), 0.0f, 16.0f);
+    cfg.export_options.poisson_samples_per_node = std::clamp(static_cast<float>(poisson_samples_per_node), 1.0f, 8.0f);
+    cfg.export_options.poisson_scale = std::clamp(static_cast<float>(poisson_scale), 1.01f, 1.50f);
+    cfg.export_options.poisson_dirichlet_boundary = (poisson_dirichlet_boundary == JNI_TRUE);
+    cfg.export_options.hole_fairing_iterations = std::clamp(static_cast<int>(hole_fairing_iterations), 0, 10);
 
     LOGI("nativeReprocessMesh start: raw=\"%s\", glb=\"%s\", obj=\"%s\", mode=%d, smooth=%d, cut=%.3f, hole=%d, wt=%d, p_depth=%d, flat_base=%d, auto_table=%d, shell_t=%.1f, shell_c=%.1f, cut_pad=%.1f, cut_seal=%d",
          raw_path.c_str(), glb_path.c_str(), obj_path.c_str(),

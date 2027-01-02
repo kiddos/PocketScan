@@ -1061,6 +1061,47 @@ class SettingsFragment : Fragment() {
             repository.update { it.copy(exportOptions = it.exportOptions.copy(poissonFlatBaseCut = v)) }
         }
 
+        addSlider(
+            label = "Poisson Point Weight",
+            maxProgress = 32,
+            initialProgress = (exp.poissonPointWeight * 2f).roundToInt().coerceIn(0, 32),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.poissonPointWeight,
+            formatValue = { p -> String.format(Locale.US, "%.1f", p * 0.5f) }
+        ) { p ->
+            repository.update { it.copy(exportOptions = it.exportOptions.copy(poissonPointWeight = p * 0.5f)) }
+        }
+
+        addSlider(
+            label = "Poisson Samples Per Node",
+            maxProgress = 14,
+            initialProgress = ((exp.poissonSamplesPerNode - 1.0f) * 2f).roundToInt().coerceIn(0, 14),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.poissonSamplesPerNode,
+            formatValue = { p -> String.format(Locale.US, "%.1f", 1.0f + p * 0.5f) }
+        ) { p ->
+            repository.update { it.copy(exportOptions = it.exportOptions.copy(poissonSamplesPerNode = 1.0f + p * 0.5f)) }
+        }
+
+        addSlider(
+            label = "Poisson Bounding Scale",
+            maxProgress = 49,
+            initialProgress = ((exp.poissonScale - 1.01f) * 100f).roundToInt().coerceIn(0, 49),
+            valueColor = "#60A5FA",
+            hint = ParameterHints.poissonScale,
+            formatValue = { p -> String.format(Locale.US, "%.2f", 1.01f + p * 0.01f) }
+        ) { p ->
+            repository.update { it.copy(exportOptions = it.exportOptions.copy(poissonScale = 1.01f + p * 0.01f)) }
+        }
+
+        addSwitch(
+            label = "Poisson Dirichlet Boundary",
+            checked = exp.poissonDirichletBoundary,
+            hint = ParameterHints.poissonDirichletBoundary
+        ) { v ->
+            repository.update { it.copy(exportOptions = it.exportOptions.copy(poissonDirichletBoundary = v)) }
+        }
+
         addDivider()
         addSubheader("Solidified Shell (Partial Scans)")
 
@@ -1128,6 +1169,17 @@ class SettingsFragment : Fragment() {
             hint = ParameterHints.forceWatertight
         ) { v ->
             repository.update { it.copy(exportOptions = it.exportOptions.copy(forceWatertight = v)) }
+        }
+
+        addSlider(
+            label = "Hole Fairing Iterations",
+            maxProgress = 10,
+            initialProgress = exp.holeFairingIterations.coerceIn(0, 10),
+            valueColor = "#E0E7FF",
+            hint = ParameterHints.holeFairingIterations,
+            formatValue = { p -> "$p" }
+        ) { p ->
+            repository.update { it.copy(exportOptions = it.exportOptions.copy(holeFairingIterations = p)) }
         }
     }
 

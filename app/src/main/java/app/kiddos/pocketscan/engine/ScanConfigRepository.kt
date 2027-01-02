@@ -156,6 +156,11 @@ object ScanConfigPrefsCodec {
     private const val KEY_EXPORT_SHELL_CLOSING_MM = "export.shell_closing_mm"
     private const val KEY_EXPORT_CUTAWAY_PADDING_MM = "export.cutaway_padding_mm"
     private const val KEY_EXPORT_CUTAWAY_SEAL_PINHOLES = "export.cutaway_seal_pinholes"
+    private const val KEY_EXPORT_POISSON_POINT_WEIGHT = "export.poisson_point_weight"
+    private const val KEY_EXPORT_POISSON_SAMPLES_PER_NODE = "export.poisson_samples_per_node"
+    private const val KEY_EXPORT_POISSON_SCALE = "export.poisson_scale"
+    private const val KEY_EXPORT_POISSON_DIRICHLET = "export.poisson_dirichlet_boundary"
+    private const val KEY_EXPORT_HOLE_FAIRING_ITERS = "export.hole_fairing_iters"
 
     fun load(storage: ScanConfigStorage): ScanConfig {
         val d = ScanConfig()
@@ -250,7 +255,12 @@ object ScanConfigPrefsCodec {
             shellThicknessMm = storage.getFloat(KEY_EXPORT_SHELL_THICKNESS_MM, dExp.shellThicknessMm),
             shellClosingRadiusMm = storage.getFloat(KEY_EXPORT_SHELL_CLOSING_MM, dExp.shellClosingRadiusMm),
             cutawayPaddingMm = storage.getFloat(KEY_EXPORT_CUTAWAY_PADDING_MM, dExp.cutawayPaddingMm),
-            cutawaySealPinholes = storage.getBoolean(KEY_EXPORT_CUTAWAY_SEAL_PINHOLES, dExp.cutawaySealPinholes)
+            cutawaySealPinholes = storage.getBoolean(KEY_EXPORT_CUTAWAY_SEAL_PINHOLES, dExp.cutawaySealPinholes),
+            poissonPointWeight = storage.getFloat(KEY_EXPORT_POISSON_POINT_WEIGHT, dExp.poissonPointWeight).coerceIn(0.0f, 16.0f),
+            poissonSamplesPerNode = storage.getFloat(KEY_EXPORT_POISSON_SAMPLES_PER_NODE, dExp.poissonSamplesPerNode).coerceIn(1.0f, 8.0f),
+            poissonScale = storage.getFloat(KEY_EXPORT_POISSON_SCALE, dExp.poissonScale).coerceIn(1.01f, 1.50f),
+            poissonDirichletBoundary = storage.getBoolean(KEY_EXPORT_POISSON_DIRICHLET, dExp.poissonDirichletBoundary),
+            holeFairingIterations = storage.getInt(KEY_EXPORT_HOLE_FAIRING_ITERS, dExp.holeFairingIterations).coerceIn(0, 10)
         )
 
         val maxDepthM = storage.getFloat(KEY_MAX_DEPTH_M, d.maxDepthMeters).coerceIn(1.0f, 6.0f)
@@ -380,6 +390,11 @@ object ScanConfigPrefsCodec {
             putFloat(KEY_EXPORT_SHELL_CLOSING_MM, exp.shellClosingRadiusMm)
             putFloat(KEY_EXPORT_CUTAWAY_PADDING_MM, exp.cutawayPaddingMm)
             putBoolean(KEY_EXPORT_CUTAWAY_SEAL_PINHOLES, exp.cutawaySealPinholes)
+            putFloat(KEY_EXPORT_POISSON_POINT_WEIGHT, exp.poissonPointWeight)
+            putFloat(KEY_EXPORT_POISSON_SAMPLES_PER_NODE, exp.poissonSamplesPerNode)
+            putFloat(KEY_EXPORT_POISSON_SCALE, exp.poissonScale)
+            putBoolean(KEY_EXPORT_POISSON_DIRICHLET, exp.poissonDirichletBoundary)
+            putInt(KEY_EXPORT_HOLE_FAIRING_ITERS, exp.holeFairingIterations)
         }
     }
 }

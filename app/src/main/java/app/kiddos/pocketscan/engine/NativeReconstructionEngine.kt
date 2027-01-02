@@ -578,7 +578,12 @@ class NativeReconstructionEngine {
                     options.shellThicknessMm,
                     options.shellClosingRadiusMm,
                     options.cutawayPaddingMm,
-                    options.cutawaySealPinholes
+                    options.cutawaySealPinholes,
+                    options.poissonPointWeight,
+                    options.poissonSamplesPerNode,
+                    options.poissonScale,
+                    options.poissonDirichletBoundary,
+                    options.holeFairingIterations
                 )
             }
         }
@@ -745,7 +750,12 @@ class NativeReconstructionEngine {
         shellThicknessMm: Float,
         shellClosingRadiusMm: Float,
         cutawayPaddingMm: Float,
-        cutawaySealPinholes: Boolean
+        cutawaySealPinholes: Boolean,
+        poissonPointWeight: Float,
+        poissonSamplesPerNode: Float,
+        poissonScale: Float,
+        poissonDirichletBoundary: Boolean,
+        holeFairingIterations: Int
     )
     external fun nativeReprocessMesh(
         rawMeshPath: String,
@@ -762,7 +772,12 @@ class NativeReconstructionEngine {
         shellThicknessMm: Float,
         shellClosingRadiusMm: Float,
         cutawayPaddingMm: Float,
-        cutawaySealPinholes: Boolean
+        cutawaySealPinholes: Boolean,
+        poissonPointWeight: Float,
+        poissonSamplesPerNode: Float,
+        poissonScale: Float,
+        poissonDirichletBoundary: Boolean,
+        holeFairingIterations: Int
     ): MeshExportSummary
 
     companion object {
@@ -796,7 +811,12 @@ class NativeReconstructionEngine {
                 shellThicknessMm = options.shellThicknessMm,
                 shellClosingRadiusMm = options.shellClosingRadiusMm,
                 cutawayPaddingMm = options.cutawayPaddingMm,
-                cutawaySealPinholes = options.cutawaySealPinholes
+                cutawaySealPinholes = options.cutawaySealPinholes,
+                poissonPointWeight = options.poissonPointWeight,
+                poissonSamplesPerNode = options.poissonSamplesPerNode,
+                poissonScale = options.poissonScale,
+                poissonDirichletBoundary = options.poissonDirichletBoundary,
+                holeFairingIterations = options.holeFairingIterations
             )
             val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
             Log.i(TAG, "reprocessMesh done in %.1fms: success=${summary.success}, verts=${summary.vertexCount}, tris=${summary.triangleCount}, wt=${summary.isWatertight}, boundary=${summary.boundaryEdgeCount}, err=\"${summary.errorMessage}\"".format(elapsedMs))

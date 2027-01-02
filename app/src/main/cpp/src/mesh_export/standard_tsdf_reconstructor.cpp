@@ -13,6 +13,31 @@
 
 namespace pocketscan {
 
+namespace {
+
+constexpr double kPiD = 3.14159265358979323846;
+constexpr double kDegToRadD = kPiD / 180.0;
+constexpr double kMinMeshScaleEps = 1e-9;
+constexpr double kMinNormalNormEps = 1e-12;
+constexpr double kMinClosenessWeightEps = 1e-6;
+constexpr double kMinSdParamEps = 1e-4;
+constexpr double kMinEdgeDistFallback = 1e-3;
+constexpr double kMinAreaEps = 1e-6;
+constexpr double kEdgeSalienceEps = 1e-9;
+constexpr double kFractionToPercent = 100.0;
+constexpr uint64_t kEdgeKeyShiftBits = 32;
+
+struct SdNormalFilterConfig {
+    size_t min_verts_faces = 4;
+    size_t patch_reserve = 32;
+    size_t max_bfs_neighbors = 24;
+    int max_normal_solver_iterations = 30;
+    double normal_stop_angle_deg = 0.2;
+    double spatial_radius_sigma_sq = 9.0;
+};
+
+}  // namespace
+
 void ApplyBiLaplacianSmoothing(
     open3d::geometry::TriangleMesh& mesh,
     int iterations,
@@ -87,7 +112,8 @@ void ApplySdNormalFiltering(
     const MeshSmoothingOptions& config) {
     const size_t n_verts = mesh.vertices_.size();
     const size_t n_faces = mesh.triangles_.size();
-    if (n_verts < 4 || n_faces < 4 || config.sd_outer_iterations <= 0) {
+    const SdNormalFilterConfig sd_cfg{};
+    if (n_verts < sd_cfg.min_verts_faces || n_faces < sd_cfg.min_verts_faces || config.sd_outer_iterations <= 0) {
         return;
     }
 
@@ -100,7 +126,7 @@ void ApplySdNormalFiltering(
     }
     const Eigen::Vector3d bb_center = 0.5 * (bb_min + bb_max);
     const double scale = (bb_max - bb_min).maxCoeff();
-    if (scale <= 1e-9) {
+    if (scale <= kMinMeshScaleEps) {
         return;
     }
     const double inv_scale = 1.0 / scale;
@@ -129,7 +155,7 @@ void ApplySdNormalFiltering(
             for (int e = 0; e < 3; ++e) {
                 const uint32_t u = static_cast<uint32_t>(tri(e));
                 const uint32_t v = static_cast<uint32_t>(tri((e + 1) % 3));
-                const uint64_t key = (static_cast<uint64_t>(std::min(u, v)) << 32) |
+                const uint64_t key = (static_cast<uint64_t>(std::min(u, v)) << kEdgeKeyShiftBits) |
                                      static_cast<uint64_t>(std::max(u, v));
                 auto it = edge_to_face.find(key);
                 if (it == edge_to_face.end()) {
@@ -146,7 +172,7 @@ void ApplySdNormalFiltering(
     }
 
     // Pre-factorize M = A^T A + w_c I via SimplicialLDLT (exact closed-form per-triangle entries)
-    const double w_c = std::max(1e-6, config.sd_closeness_weight) *
+    const double w_c = std::max(kMinClosenessWeightEps, config.sd_closeness_weight) *
                        (static_cast<double>(n_faces) / static_cast<double>(n_verts));
     Eigen::SparseMatrix<double> M(static_cast<Eigen::Index>(n_verts), static_cast<Eigen::Index>(n_verts));
     {
@@ -188,18 +214,19 @@ void ApplySdNormalFiltering(
     std::vector<int> seen_stamp(n_faces, 0);
     int cur_stamp = 1;
     std::vector<size_t> patch_faces;
-    patch_faces.reserve(32);
+    patch_faces.reserve(sd_cfg.patch_reserve);
 
-    constexpr size_t kMaxBfsNeighbors = 24;
     struct NeighborEntry {
         size_t j;
         double w_static;
     };
     std::vector<std::vector<NeighborEntry>> neighborhoods(n_faces);
 
-    const double two_mu_sq = 2.0 * std::max(1e-4, config.sd_mu) * std::max(1e-4, config.sd_mu);
-    const double two_nu_sq = 2.0 * std::max(1e-4, config.sd_nu) * std::max(1e-4, config.sd_nu);
-    const double stop_rms_sq = std::pow(2.0 * std::sin(0.2 * 3.14159265358979323846 / 180.0), 2);
+    const double mu_eff = std::max(kMinSdParamEps, config.sd_mu);
+    const double nu_eff = std::max(kMinSdParamEps, config.sd_nu);
+    const double two_mu_sq = 2.0 * mu_eff * mu_eff;
+    const double two_nu_sq = 2.0 * nu_eff * nu_eff;
+    const double stop_rms_sq = std::pow(2.0 * std::sin(sd_cfg.normal_stop_angle_deg * kDegToRadD), 2);
 
     for (int outer = 0; outer < config.sd_outer_iterations; ++outer) {
         double total_area = 0.0;
@@ -212,10 +239,10 @@ void ApplySdNormalFiltering(
             const Eigen::Vector3d cr = (p1 - p0).cross(p2 - p0);
             const double cr_norm = cr.norm();
             face_area[f] = 0.5 * cr_norm;
-            face_normal_0[f] = (cr_norm > 1e-12) ? Eigen::Vector3d(cr / cr_norm) : Eigen::Vector3d(0.0, 0.0, 1.0);
+            face_normal_0[f] = (cr_norm > kMinNormalNormEps) ? Eigen::Vector3d(cr / cr_norm) : Eigen::Vector3d(0.0, 0.0, 1.0);
             total_area += face_area[f];
         }
-        const double inv_mean_area = (total_area > 1e-12) ? (static_cast<double>(n_faces) / total_area) : 1.0;
+        const double inv_mean_area = (total_area > kMinNormalNormEps) ? (static_cast<double>(n_faces) / total_area) : 1.0;
         for (size_t f = 0; f < n_faces; ++f) {
             face_area[f] *= inv_mean_area;
         }
@@ -231,10 +258,10 @@ void ApplySdNormalFiltering(
                 }
             }
         }
-        const double mean_dc = (edge_dist_cnt > 0) ? (sum_edge_dist / static_cast<double>(edge_dist_cnt)) : 1e-3;
-        const double eta_eff = std::max(1e-6, config.sd_eta * mean_dc);
+        const double mean_dc = (edge_dist_cnt > 0) ? (sum_edge_dist / static_cast<double>(edge_dist_cnt)) : kMinEdgeDistFallback;
+        const double eta_eff = std::max(kMinClosenessWeightEps, config.sd_eta * mean_dc);
         const double two_eta_sq = 2.0 * eta_eff * eta_eff;
-        const double radius_sq = 9.0 * eta_eff * eta_eff;
+        const double radius_sq = sd_cfg.spatial_radius_sigma_sq * eta_eff * eta_eff;
 
         // 1. Zhang et al. 2015 patch-based guidance normals
         for (size_t f = 0; f < n_faces; ++f) {
@@ -268,8 +295,8 @@ void ApplySdNormalFiltering(
                     max_normal_diff = std::max(max_normal_diff, (face_normal_0[fa] - face_normal_0[fb]).norm());
                 }
             }
-            patch_mean_normal[f] = (sum_n.norm() > 1e-12) ? sum_n.normalized() : face_normal_0[f];
-            patch_consistency[f] = (max_edge_sal / (1e-9 + sum_edge_sal)) * max_normal_diff;
+            patch_mean_normal[f] = (sum_n.norm() > kMinNormalNormEps) ? sum_n.normalized() : face_normal_0[f];
+            patch_consistency[f] = (max_edge_sal / (kEdgeSalienceEps + sum_edge_sal)) * max_normal_diff;
         }
         for (size_t f = 0; f < n_faces; ++f) {
             double best_c = patch_consistency[f];
@@ -297,7 +324,7 @@ void ApplySdNormalFiltering(
                 seen_stamp[nb] = stamp;
                 q.push(nb);
             }
-            while (!q.empty() && neighborhoods[f].size() < kMaxBfsNeighbors) {
+            while (!q.empty() && neighborhoods[f].size() < sd_cfg.max_bfs_neighbors) {
                 const size_t curr = q.front();
                 q.pop();
                 const double d2 = (face_centroid[f] - face_centroid[curr]).squaredNorm();
@@ -317,15 +344,15 @@ void ApplySdNormalFiltering(
                 }
             }
         }
-        const double lambda_eff = (spatial_weight_sum > 1e-12)
+        const double lambda_eff = (spatial_weight_sum > kMinNormalNormEps)
             ? (config.sd_lambda * static_cast<double>(n_faces) / spatial_weight_sum)
             : config.sd_lambda;
-        const double data_coeff = two_nu_sq / std::max(1e-6, lambda_eff);
+        const double data_coeff = two_nu_sq / std::max(kMinClosenessWeightEps, lambda_eff);
 
         // 3. Fixed-point normal solver
         std::vector<Eigen::Vector3d> n_curr = face_normal_0;
         std::vector<Eigen::Vector3d> n_next(n_faces);
-        for (int it = 0; it < 30; ++it) {
+        for (int it = 0; it < sd_cfg.max_normal_solver_iterations; ++it) {
             double diff_sq_sum = 0.0;
 #pragma omp parallel for reduction(+:diff_sq_sum) schedule(static)
             for (size_t f = 0; f < n_faces; ++f) {
@@ -335,7 +362,7 @@ void ApplySdNormalFiltering(
                     const double w = nb.w_static * std::exp(-dn2 / two_nu_sq);
                     acc += w * n_curr[nb.j];
                 }
-                n_next[f] = (acc.norm() > 1e-12) ? acc.normalized() : n_curr[f];
+                n_next[f] = (acc.norm() > kMinNormalNormEps) ? acc.normalized() : n_curr[f];
                 diff_sq_sum += face_area[f] * (n_next[f] - n_curr[f]).squaredNorm();
             }
             n_curr.swap(n_next);
@@ -430,8 +457,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> StandardTsdfReconstructor::Recon
             const double dec_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dec).count();
             const double area_after = m ? compute_area_m2(*m) : 0.0;
-            const double area_delta_pct = area_before > 1e-6
-                ? (100.0 * (area_after - area_before) / area_before)
+            const double area_delta_pct = area_before > kMinAreaEps
+                ? (kFractionToPercent * (area_after - area_before) / area_before)
                 : 0.0;
             POCKETSCAN_MESH_LOGI("StandardTsdfReconstructor decimate (%s): %zu -> %zu tris (target=%zu), area=%.2f->%.2fm2 (%.1f%%) in %.1fms",
                                  label, before, m ? m->triangles_.size() : 0u, ctx.max_triangles,

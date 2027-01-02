@@ -540,7 +540,12 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeSetExportOpti
     jfloat shell_thickness_mm,
     jfloat shell_closing_radius_mm,
     jfloat cutaway_padding_mm,
-    jboolean cutaway_seal_pinholes);
+    jboolean cutaway_seal_pinholes,
+    jfloat poisson_point_weight = 4.0f,
+    jfloat poisson_samples_per_node = 1.5f,
+    jfloat poisson_scale = 1.10f,
+    jboolean poisson_dirichlet_boundary = JNI_FALSE,
+    jint hole_fairing_iterations = 5);
 
 JNIEXPORT jobject JNICALL
 Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeExtractAndExportMeshWithCache(
@@ -569,7 +574,12 @@ Java_app_kiddos_pocketscan_engine_NativeReconstructionEngine_nativeReprocessMesh
     jfloat shell_thickness_mm,
     jfloat shell_closing_radius_mm,
     jfloat cutaway_padding_mm,
-    jboolean cutaway_seal_pinholes);
+    jboolean cutaway_seal_pinholes,
+    jfloat poisson_point_weight = 4.0f,
+    jfloat poisson_samples_per_node = 1.5f,
+    jfloat poisson_scale = 1.10f,
+    jboolean poisson_dirichlet_boundary = JNI_FALSE,
+    jint hole_fairing_iterations = 5);
 
 JNIEXPORT jstring JNICALL
 Java_app_kiddos_pocketscan_MainActivity_stringFromJNI(

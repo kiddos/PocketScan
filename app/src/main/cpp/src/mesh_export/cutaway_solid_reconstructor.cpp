@@ -17,6 +17,51 @@
 
 namespace pocketscan {
 
+namespace {
+
+constexpr double kBboxSentinel = 1e9;
+constexpr double kMillimetersToMeters = 0.001;
+constexpr double kMinVolumeEps = 1e-6;
+constexpr double kBytesPerMiB = 1024.0 * 1024.0;
+constexpr float kMinFaceNormalLenEps = 1e-10f;
+constexpr double kRayParallelEps = 1e-9;
+constexpr float kEdgeInterpDenomEps = 1e-8f;
+constexpr double kEdgeInterpClampEps = 1e-3;
+
+struct CutawaySolidConfig {
+    double max_padding_mm = 80.0;
+    double roi_mesh_margin_m = 0.004;
+    double target_voxel_count = 3500000.0;
+    double min_voxel_size_m = 0.005;
+    double max_voxel_size_m = 0.018;
+    double max_grid_dim_ratio = 220.0;
+    int min_grid_dim = 8;
+    uint8_t default_gray_u8 = 184;
+    float default_gray_f = 0.7f;
+    double cutaway_gray_d = 0.72;
+    double surface_hit_voxel_factor = 0.95;
+    size_t max_camera_views = 32;
+    size_t few_views_threshold = 4;
+    double min_free_clearance_m = 0.025;
+    double occ_pad_voxel_factor = 1.5;
+    double min_valid_depth_m = 0.05;
+    int ray_seed_grid_x = 16;
+    int ray_seed_grid_y = 12;
+    size_t min_island_voxels = 64;
+    size_t island_max_comp_divisor = 50;
+    double min_surface_dist_voxel_factor = 0.05;
+    int blur_passes = 2;
+    float blur_side_weight = 0.25f;
+    float blur_center_weight = 0.50f;
+    int taubin_iterations = 5;
+    double taubin_lambda = 0.5;
+    double taubin_mu = -0.53;
+    int hole_fill_max_edges = 100000;
+    int hole_fill_fairing_iterations = 1;
+};
+
+}  // namespace
+
 std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
     std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh,
     const MeshExportOptions& options,
@@ -36,14 +81,15 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
         raw_mesh->ComputeVertexNormals(true);
     }
 
-    Eigen::Vector3d mesh_min(1e9, 1e9, 1e9);
-    Eigen::Vector3d mesh_max(-1e9, -1e9, -1e9);
+    const CutawaySolidConfig cfg{};
+    Eigen::Vector3d mesh_min(kBboxSentinel, kBboxSentinel, kBboxSentinel);
+    Eigen::Vector3d mesh_max(-kBboxSentinel, -kBboxSentinel, -kBboxSentinel);
     for (const auto& v : raw_mesh->vertices_) {
         if (!v.allFinite()) continue;
         mesh_min = mesh_min.cwiseMin(v);
         mesh_max = mesh_max.cwiseMax(v);
     }
-    const double pad_m = std::clamp(static_cast<double>(options.cutaway_padding_mm), 0.0, 80.0) * 0.001;
+    const double pad_m = std::clamp(static_cast<double>(options.cutaway_padding_mm), 0.0, cfg.max_padding_mm) * kMillimetersToMeters;
     Eigen::Vector3d cut_min = mesh_min - Eigen::Vector3d::Constant(pad_m);
     Eigen::Vector3d cut_max = mesh_max + Eigen::Vector3d::Constant(pad_m);
 
@@ -51,26 +97,26 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
         const Eigen::Vector3d rmin = roi_box->min().cast<double>();
         const Eigen::Vector3d rmax = roi_box->max().cast<double>();
         for (int a = 0; a < 3; ++a) {
-            cut_min[a] = std::min(std::max(cut_min[a], rmin[a]), mesh_min[a] - 0.004);
-            cut_max[a] = std::max(std::min(cut_max[a], rmax[a]), mesh_max[a] + 0.004);
+            cut_min[a] = std::min(std::max(cut_min[a], rmin[a]), mesh_min[a] - cfg.roi_mesh_margin_m);
+            cut_max[a] = std::max(std::min(cut_max[a], rmax[a]), mesh_max[a] + cfg.roi_mesh_margin_m);
         }
     }
 
     const Eigen::Vector3d cut_ext = cut_max - cut_min;
-    const double vol = std::max(1e-6, cut_ext.x() * cut_ext.y() * cut_ext.z());
-    double h = std::clamp(std::cbrt(vol / 3500000.0), 0.005, 0.018);
+    const double vol = std::max(kMinVolumeEps, cut_ext.x() * cut_ext.y() * cut_ext.z());
+    double h = std::clamp(std::cbrt(vol / cfg.target_voxel_count), cfg.min_voxel_size_m, cfg.max_voxel_size_m);
     const double max_ext = cut_ext.maxCoeff();
-    if (max_ext / h > 220.0) {
-        h = max_ext / 220.0;
+    if (max_ext / h > cfg.max_grid_dim_ratio) {
+        h = max_ext / cfg.max_grid_dim_ratio;
     }
 
     // 2-voxel exterior air padding on all 6 sides: cut_box spans [2 .. n-3]
-    const int nx = std::max(8, static_cast<int>(std::ceil(cut_ext.x() / h)) + 4);
-    const int ny = std::max(8, static_cast<int>(std::ceil(cut_ext.y() / h)) + 4);
-    const int nz = std::max(8, static_cast<int>(std::ceil(cut_ext.z() / h)) + 4);
+    const int nx = std::max(cfg.min_grid_dim, static_cast<int>(std::ceil(cut_ext.x() / h)) + 4);
+    const int ny = std::max(cfg.min_grid_dim, static_cast<int>(std::ceil(cut_ext.y() / h)) + 4);
+    const int nz = std::max(cfg.min_grid_dim, static_cast<int>(std::ceil(cut_ext.z() / h)) + 4);
     const Eigen::Vector3d origin = cut_min - Eigen::Vector3d::Constant(2.0 * h);
     const size_t total = static_cast<size_t>(nx) * ny * nz;
-    const double grid_mb = (static_cast<double>(total) * (4.0 + 4.0 + 1.0 + 1.0 + 3.0)) / (1024.0 * 1024.0);
+    const double grid_mb = (static_cast<double>(total) * (4.0 + 4.0 + 1.0 + 1.0 + 3.0)) / kBytesPerMiB;
     POCKETSCAN_MESH_LOGI("ReconstructCutawaySolid start: in=(%zu verts, %zu tris), grid=%dx%dx%d, h=%.4fm, grid_mb=%.1f, kfs=%zu, roi=%d, pad=%.1fmm, seal=%d, max_tris=%zu",
          raw_mesh->vertices_.size(), raw_mesh->triangles_.size(),
          nx, ny, nz, h, grid_mb, keyframes ? keyframes->size() : 0u,
@@ -97,7 +143,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
     std::vector<float> surf_signed(total, static_cast<float>(h));
     std::vector<uint8_t> state(total, kUnknown);
     std::vector<uint8_t> has_color(total, 0);
-    std::vector<uint8_t> rgb(total * 3u, 184);
+    std::vector<uint8_t> rgb(total * 3u, cfg.default_gray_u8);
 
     const bool mesh_has_colors = (raw_mesh->vertex_colors_.size() == raw_mesh->vertices_.size());
     const float inv_h = static_cast<float>(1.0 / h);
@@ -112,7 +158,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
 
         Eigen::Vector3f fn = (b - a).cross(c - a);
         const float fn_len = fn.norm();
-        if (fn_len < 1e-10f) continue;
+        if (fn_len < kMinFaceNormalLenEps) continue;
         fn /= fn_len;
         // Align face normal with averaged vertex normal (already camera-oriented)
         if (raw_mesh->vertex_normals_.size() == raw_mesh->vertices_.size()) {
@@ -122,9 +168,10 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
             if (fn.dot(vn_avg) < 0.0f) fn = -fn;
         }
 
-        const Eigen::Vector3f ca = mesh_has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.x())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
-        const Eigen::Vector3f cb = mesh_has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.y())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
-        const Eigen::Vector3f cc = mesh_has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.z())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
+        const Eigen::Vector3f default_col = Eigen::Vector3f::Constant(cfg.default_gray_f);
+        const Eigen::Vector3f ca = mesh_has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.x())].cast<float>() : default_col;
+        const Eigen::Vector3f cb = mesh_has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.y())].cast<float>() : default_col;
+        const Eigen::Vector3f cc = mesh_has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.z())].cast<float>() : default_col;
 
         const Eigen::Vector3f tmin = a.cwiseMin(b).cwiseMin(c) - Eigen::Vector3f::Constant(raster_pad);
         const Eigen::Vector3f tmax = a.cwiseMax(b).cwiseMax(c) + Eigen::Vector3f::Constant(raster_pad);
@@ -153,7 +200,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
                         rgb[id * 3u + 1] = static_cast<uint8_t>(std::clamp(col.y() * 255.0f, 0.0f, 255.0f));
                         rgb[id * 3u + 2] = static_cast<uint8_t>(std::clamp(col.z() * 255.0f, 0.0f, 255.0f));
                         has_color[id] = 1;
-                        if (d <= static_cast<float>(0.95 * h)) {
+                        if (d <= static_cast<float>(cfg.surface_hit_voxel_factor * h)) {
                             state[id] = kSurface;
                         }
                     }
@@ -205,7 +252,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
     };
     std::vector<CamView> views;
     if (keyframes != nullptr && !keyframes->empty()) {
-        const size_t max_kfs = 32;
+        const size_t max_kfs = cfg.max_camera_views;
         const size_t stride = std::max<size_t>(1, keyframes->size() / max_kfs);
         views.reserve(max_kfs);
         for (size_t i = 0; i < keyframes->size(); i += stride) {
@@ -230,9 +277,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
     std::queue<std::tuple<int, int, int>> bfs;
 
     if (!views.empty()) {
-        const int min_free_votes = (views.size() <= 4) ? 1 : 2;
-        const double clearance = std::max(0.025, 2.0 * h);
-        const double occ_pad = 1.5 * h;
+        const int min_free_votes = (views.size() <= cfg.few_views_threshold) ? 1 : 2;
+        const double clearance = std::max(cfg.min_free_clearance_m, 2.0 * h);
+        const double occ_pad = cfg.occ_pad_voxel_factor * h;
 
 #pragma omp parallel for schedule(static)
         for (int z = 2; z < nz - 2; ++z) {
@@ -248,12 +295,12 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
                     int o_cnt = 0;
                     for (const auto& cam : views) {
                         const Eigen::Vector3d pc = cam.R_cw * pw + cam.t_cw;
-                        if (pc.z() <= 0.05) continue;
+                        if (pc.z() <= cfg.min_valid_depth_m) continue;
                         const int u = static_cast<int>(std::round(pc.x() * cam.K.fx / pc.z() + cam.K.cx));
                         const int v = static_cast<int>(std::round(pc.y() * cam.K.fy / pc.z() + cam.K.cy));
                         if (u < 0 || u >= cam.K.width || v < 0 || v >= cam.K.height) continue;
                         const float d = cam.depth[v * cam.K.width + u];
-                        if (d <= 0.05f) continue;
+                        if (d <= static_cast<float>(cfg.min_valid_depth_m)) continue;
                         if (pc.z() < static_cast<double>(d) - clearance) {
                             ++f_cnt;
                         } else if (pc.z() >= static_cast<double>(d) - occ_pad) {
@@ -286,26 +333,26 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
             try_seed(cx, cy, cz);
 
             // 2. Slab ray-box entry points for a coarse grid of rays into cut_box
-            const int rx_n = 16;
-            const int ry_n = 12;
+            const int rx_n = cfg.ray_seed_grid_x;
+            const int ry_n = cfg.ray_seed_grid_y;
             for (int ry = 0; ry < ry_n; ++ry) {
                 const int v = (ry * (cam.K.height - 1)) / std::max(1, ry_n - 1);
                 for (int rx = 0; rx < rx_n; ++rx) {
                     const int u = (rx * (cam.K.width - 1)) / std::max(1, rx_n - 1);
                     const float d = cam.depth[v * cam.K.width + u];
-                    if (d <= 0.05f) continue;
+                    if (d <= static_cast<float>(cfg.min_valid_depth_m)) continue;
                     const Eigen::Vector3d dir_c(
                         (u - cam.K.cx) / cam.K.fx,
                         (v - cam.K.cy) / cam.K.fy,
                         1.0);
                     const double z_scale = 1.0;
                     const Eigen::Vector3d dir_w = cam.R_wc * (dir_c * z_scale);
-                    double tmin_r = 0.05;
+                    double tmin_r = cfg.min_valid_depth_m;
                     double tmax_r = static_cast<double>(d) - clearance;
                     if (tmax_r <= tmin_r) continue;
                     bool hit = true;
                     for (int a = 0; a < 3; ++a) {
-                        if (std::abs(dir_w[a]) < 1e-9) {
+                        if (std::abs(dir_w[a]) < kRayParallelEps) {
                             if (cam.cam_pos[a] < cut_min[a] || cam.cam_pos[a] > cut_max[a]) {
                                 hit = false;
                                 break;
@@ -443,7 +490,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
         }
         if (comp_sizes.size() > 1) {
             const size_t max_comp = *std::max_element(comp_sizes.begin(), comp_sizes.end());
-            const size_t min_keep = std::max<size_t>(64, max_comp / 50);
+            const size_t min_keep = std::max(cfg.min_island_voxels, max_comp / cfg.island_max_comp_divisor);
             for (int z = 2; z < nz - 2; ++z) {
                 for (int y = 2; y < ny - 2; ++y) {
                     for (int x = 2; x < nx - 2; ++x) {
@@ -465,7 +512,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
             for (int x = 2; x < nx - 2; ++x) {
                 const size_t id = gidx(x, y, z);
                 const float mag = has_color[id]
-                    ? std::clamp(surf_dist[id], static_cast<float>(0.05 * h), static_cast<float>(h))
+                    ? std::clamp(surf_dist[id], static_cast<float>(cfg.min_surface_dist_voxel_factor * h), static_cast<float>(h))
                     : static_cast<float>(h);
                 phi_grid[id] = (state[id] == kExterior) ? mag : -mag;
             }
@@ -473,13 +520,15 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
     }
     {
         std::vector<float> phi_tmp(total, static_cast<float>(h));
-        for (int pass = 0; pass < 2; ++pass) {
+        for (int pass = 0; pass < cfg.blur_passes; ++pass) {
             // X pass
             for (int z = 2; z < nz - 2; ++z) {
                 for (int y = 2; y < ny - 2; ++y) {
                     for (int x = 2; x < nx - 2; ++x) {
                         const size_t id = gidx(x, y, z);
-                        phi_tmp[id] = 0.25f * phi_grid[id - 1] + 0.50f * phi_grid[id] + 0.25f * phi_grid[id + 1];
+                        phi_tmp[id] = cfg.blur_side_weight * phi_grid[id - 1] +
+                                      cfg.blur_center_weight * phi_grid[id] +
+                                      cfg.blur_side_weight * phi_grid[id + 1];
                     }
                 }
             }
@@ -489,7 +538,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
                 for (int y = 2; y < ny - 2; ++y) {
                     for (int x = 2; x < nx - 2; ++x) {
                         const size_t id = gidx(x, y, z);
-                        phi_grid[id] = 0.25f * phi_tmp[id - sy] + 0.50f * phi_tmp[id] + 0.25f * phi_tmp[id + sy];
+                        phi_grid[id] = cfg.blur_side_weight * phi_tmp[id - sy] +
+                                       cfg.blur_center_weight * phi_tmp[id] +
+                                       cfg.blur_side_weight * phi_tmp[id + sy];
                     }
                 }
             }
@@ -499,7 +550,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
                 for (int y = 2; y < ny - 2; ++y) {
                     for (int x = 2; x < nx - 2; ++x) {
                         const size_t id = gidx(x, y, z);
-                        phi_tmp[id] = 0.25f * phi_grid[id - sz] + 0.50f * phi_grid[id] + 0.25f * phi_grid[id + sz];
+                        phi_tmp[id] = cfg.blur_side_weight * phi_grid[id - sz] +
+                                      cfg.blur_center_weight * phi_grid[id] +
+                                      cfg.blur_side_weight * phi_grid[id + sz];
                     }
                 }
             }
@@ -518,7 +571,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
     }
 
     // Pass 3: Extract solid cutaway block via Kuhn 6-tetrahedra Marching Tetrahedra
-    const Eigen::Vector3d kCutawayGray(0.72, 0.72, 0.72);
+    const Eigen::Vector3d kCutawayGray = Eigen::Vector3d::Constant(cfg.cutaway_gray_d);
     auto out_mesh = std::make_shared<open3d::geometry::TriangleMesh>();
     std::vector<bool> locked_verts;
     std::unordered_map<GridEdgeKey, int, GridEdgeKeyHash> edge_verts;
@@ -559,8 +612,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
             return it->second;
         }
         const float denom = b.phi - a.phi;
-        const double mu = (std::abs(denom) > 1e-8f)
-                              ? std::clamp(static_cast<double>(-a.phi / denom), 1e-3, 1.0 - 1e-3)
+        const double mu = (std::abs(denom) > kEdgeInterpDenomEps)
+                              ? std::clamp(static_cast<double>(-a.phi / denom), kEdgeInterpClampEps, 1.0 - kEdgeInterpClampEps)
                               : 0.5;
         out_pos = a.pos + mu * (b.pos - a.pos);
         const bool on_box_face =
@@ -614,14 +667,15 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructCutawaySolid(
     const size_t extracted_verts = out_mesh->vertices_.size();
     const size_t extracted_tris = out_mesh->triangles_.size();
     const auto t_pp = std::chrono::steady_clock::now();
-    ApplyMaskedTaubinSmoothing(*out_mesh, locked_verts, 5, 0.5, -0.53);
+    ApplyMaskedTaubinSmoothing(*out_mesh, locked_verts, cfg.taubin_iterations, cfg.taubin_lambda, cfg.taubin_mu);
     out_mesh->RemoveDuplicatedVertices();
     out_mesh->RemoveDegenerateTriangles();
     out_mesh->RemoveUnreferencedVertices();
     RepairNonManifoldEdges(*out_mesh);
     const size_t b_before = InspectMeshTopology(*out_mesh).boundary_edge_count;
     if (b_before > 0) {
-        FillMeshHoles(*out_mesh, 100000, /*force_watertight=*/true, /*fairing_iterations=*/1);
+        FillMeshHoles(*out_mesh, cfg.hole_fill_max_edges, /*force_watertight=*/true,
+                      /*fairing_iterations=*/cfg.hole_fill_fairing_iterations);
         RepairNonManifoldEdges(*out_mesh);
         POCKETSCAN_MESH_LOGI("ReconstructCutawaySolid hole-fill: boundary %zu -> %zu",
              b_before, InspectMeshTopology(*out_mesh).boundary_edge_count);

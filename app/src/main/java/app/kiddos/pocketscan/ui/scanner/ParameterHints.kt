@@ -457,6 +457,41 @@ object ParameterHints {
         howToChange = "Leave Off for open rooms/walls; turn On only when you need a closed mesh without switching to Tabletop Solid."
     )
 
+    val poissonPointWeight = ParameterHint(
+        title = "Poisson Point Weight",
+        defaultAndRange = "Default: 4.0 • Range: 0.0 – 16.0 (0.5 step)",
+        significance = "Controls how tightly the Screened Poisson surface interpolates observed input points versus smoothing out noise.",
+        howToChange = "Higher values preserve crisp geometry and edges; lower values produce smoother surfaces on noisy scans."
+    )
+
+    val poissonSamplesPerNode = ParameterHint(
+        title = "Poisson Samples Per Node",
+        defaultAndRange = "Default: 1.5 • Range: 1.0 – 8.0 (0.5 step)",
+        significance = "Minimum number of input points falling into an octree node before it is solved. Acts as a noise-robustness regularizer.",
+        howToChange = "Keep near 1.5 for clean scans; raise (3.0–6.0) to suppress bumps on sparse or noisy depth maps."
+    )
+
+    val poissonScale = ParameterHint(
+        title = "Poisson Bounding Scale",
+        defaultAndRange = "Default: 1.10 • Range: 1.01 – 1.50 (0.01 step)",
+        significance = "Ratio between the Screened Poisson solver cube and the mesh bounding box.",
+        howToChange = "Keep near 1.10–1.15 so the solved surface is not clipped at the boundary."
+    )
+
+    val poissonDirichletBoundary = ParameterHint(
+        title = "Poisson Dirichlet Boundary",
+        defaultAndRange = "Default: Off (Neumann) • Toggle: On / Off",
+        significance = "Switches the Screened Poisson solver from Neumann (free) to Dirichlet (zero-value) boundary conditions.",
+        howToChange = "Leave Off for standard tabletop/object solids; enable if you want the solver to force closure toward the outer box."
+    )
+
+    val holeFairingIterations = ParameterHint(
+        title = "Hole Fairing Iterations",
+        defaultAndRange = "Default: 5 • Range: 0 – 10 (1 step)",
+        significance = "Number of Laplacian smoothing passes applied to interior vertices of newly filled mesh holes.",
+        howToChange = "Set to 0 for flat caps; raise (5–10) to blend large patches smoothly into surrounding curvature."
+    )
+
     fun showDialog(context: Context, hint: ParameterHint) {
         val body = SpannableStringBuilder()
 

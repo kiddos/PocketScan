@@ -20,6 +20,25 @@ namespace pocketscan {
 
 namespace {
 
+struct ScreenedPoissonConfig {
+    size_t min_input_points = 16;
+    unsigned int max_threads = 4u;
+    unsigned int fallback_threads = 2u;
+    size_t min_envelope_vertices = 8;
+    size_t min_envelope_triangles = 8;
+    int min_depth = 5;
+    int max_depth = 11;
+    unsigned int max_full_depth = 5u;
+    unsigned int max_envelope_depth = 6u;
+    float min_scale_with_envelope = 1.15f;
+    float min_scale_no_envelope = 1.01f;
+    int hole_fill_max_edges = 100000;
+    int hole_fill_fairing_iterations = 2;
+    double default_gray = 0.7;
+};
+
+constexpr double kMinNormalLenEps = 1e-6;
+
 // ============================================================================
 // In-Memory Streams for Kazhdan PoissonRecon
 // ============================================================================
@@ -160,7 +179,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructScreenedPoisson(
     const open3d::geometry::TriangleMesh& input_mesh,
     const MeshExportOptions& options,
     const open3d::geometry::TriangleMesh* envelope_mesh) {
-    if (input_mesh.vertices_.size() < 16 || input_mesh.triangles_.empty()) {
+    const ScreenedPoissonConfig cfg{};
+    if (input_mesh.vertices_.size() < cfg.min_input_points || input_mesh.triangles_.empty()) {
         return nullptr;
     }
 
@@ -183,7 +203,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructScreenedPoisson(
         const auto& n = prepared.vertex_normals_[i];
         if (!p.allFinite() || !n.allFinite()) continue;
         const double n_len = n.norm();
-        if (n_len <= 1e-6) continue;
+        if (n_len <= kMinNormalLenEps) continue;
         pts.push_back(p);
         nrms.push_back(n / n_len);
         if (has_colors) {
@@ -193,18 +213,19 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructScreenedPoisson(
                 std::clamp(c.y(), 0.0, 1.0),
                 std::clamp(c.z(), 0.0, 1.0));
         } else {
-            cols.emplace_back(0.7, 0.7, 0.7);
+            cols.emplace_back(cfg.default_gray, cfg.default_gray, cfg.default_gray);
         }
     }
 
-    if (pts.size() < 16) {
+    if (pts.size() < cfg.min_input_points) {
         return nullptr;
     }
 
     std::lock_guard<std::mutex> poisson_lock(GetPoissonReconMutex());
 
     const unsigned int hw_threads = std::thread::hardware_concurrency();
-    const unsigned int num_threads = std::max(1u, std::min(4u, hw_threads == 0 ? 2u : hw_threads));
+    const unsigned int num_threads = std::max(
+        1u, std::min(cfg.max_threads, hw_threads == 0 ? cfg.fallback_threads : hw_threads));
     PoissonRecon::ThreadPool::SetNumThreads(num_threads);
     if (num_threads > 1) {
         PoissonRecon::ThreadPool::ParallelizationType = PoissonRecon::ThreadPool::ASYNC;
@@ -225,18 +246,20 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructScreenedPoisson(
 
         const bool use_envelope =
             (envelope_mesh != nullptr &&
-             envelope_mesh->vertices_.size() >= 8 &&
-             envelope_mesh->triangles_.size() >= 8);
+             envelope_mesh->vertices_.size() >= cfg.min_envelope_vertices &&
+             envelope_mesh->triangles_.size() >= cfg.min_envelope_triangles);
 
         Reconstructor::Poisson::SolutionParameters<float> s_params;
-        s_params.depth = static_cast<unsigned int>(std::clamp(options.poisson_depth, 5, 11));
-        s_params.fullDepth = std::min<unsigned int>(5u, s_params.depth);
+        s_params.depth = static_cast<unsigned int>(std::clamp(options.poisson_depth, cfg.min_depth, cfg.max_depth));
+        s_params.fullDepth = std::min<unsigned int>(cfg.max_full_depth, s_params.depth);
         s_params.pointWeight = std::max(0.0f, options.poisson_point_weight);
         s_params.samplesPerNode = std::max(1.0f, options.poisson_samples_per_node);
-        s_params.scale = std::max(use_envelope ? 1.15f : 1.01f, options.poisson_scale);
+        s_params.scale = std::max(
+            use_envelope ? cfg.min_scale_with_envelope : cfg.min_scale_no_envelope,
+            options.poisson_scale);
         if (use_envelope) {
             s_params.dirichletErode = true;
-            s_params.envelopeDepth = std::min<unsigned int>(6u, s_params.depth);
+            s_params.envelopeDepth = std::min<unsigned int>(cfg.max_envelope_depth, s_params.depth);
         }
         s_params.verbose = false;
 
@@ -355,7 +378,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructScreenedPoisson(
     out_mesh->RemoveUnreferencedVertices();
     RepairNonManifoldEdges(*out_mesh);
     if (InspectMeshTopology(*out_mesh).boundary_edge_count > 0) {
-        FillMeshHoles(*out_mesh, 100000, /*force_watertight=*/true, /*fairing_iterations=*/2);
+        FillMeshHoles(*out_mesh, cfg.hole_fill_max_edges, /*force_watertight=*/true,
+                      /*fairing_iterations=*/cfg.hole_fill_fairing_iterations);
     }
     EnsureOutwardWinding(*out_mesh);
     out_mesh->ComputeVertexNormals(true);

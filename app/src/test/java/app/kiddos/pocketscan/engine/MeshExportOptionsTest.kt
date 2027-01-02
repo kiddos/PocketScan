@@ -40,6 +40,11 @@ class MeshExportOptionsTest {
         assertEquals(6f, defaults.shellClosingRadiusMm, 1e-6f)
         assertEquals(20f, defaults.cutawayPaddingMm, 1e-6f)
         assertTrue(defaults.cutawaySealPinholes)
+        assertEquals(4.0f, defaults.poissonPointWeight, 1e-6f)
+        assertEquals(1.5f, defaults.poissonSamplesPerNode, 1e-6f)
+        assertEquals(1.10f, defaults.poissonScale, 1e-6f)
+        assertFalse(defaults.poissonDirichletBoundary)
+        assertEquals(5, defaults.holeFairingIterations)
     }
 
     @Test

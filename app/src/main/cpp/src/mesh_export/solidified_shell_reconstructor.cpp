@@ -17,6 +17,44 @@
 
 namespace pocketscan {
 
+namespace {
+
+constexpr double kBboxSentinel = 1e9;
+constexpr double kMinExtentEps = 1e-4;
+constexpr double kMinSurfaceAreaEps = 1e-4;
+constexpr float kMillimetersToMeters = 0.001f;
+constexpr float kDistImproveEps = 1e-6f;
+constexpr float kMinClosingRadiusM = 1e-4f;
+constexpr float kEdgeInterpDenomEps = 1e-8f;
+constexpr double kEdgeInterpClampEps = 1e-3;
+constexpr double kBytesPerMiB = 1024.0 * 1024.0;
+constexpr int kBlockSize = 8;
+constexpr int kBlockVolume = kBlockSize * kBlockSize * kBlockSize;
+constexpr size_t kEdgeVertReservePerBlock = 64;
+
+struct SolidifiedShellConfig {
+    float min_thickness_mm = 4.0f;
+    float max_thickness_mm = 30.0f;
+    float min_closing_radius_mm = 0.0f;
+    float max_closing_radius_mm = 20.0f;
+    double target_surface_elements = 220000.0;
+    float half_thickness_voxel_ratio = 0.65f;
+    float min_voxel_size_m = 0.003f;
+    float max_voxel_size_m = 0.012f;
+    float eff_half_thickness_voxel_factor = 1.15f;
+    float raster_pad_voxel_factor = 1.25f;
+    float skip_dist_voxel_factor = 0.15f;
+    int max_wavefront_rings = 16;
+    float default_gray = 0.7f;
+    int taubin_iterations = 3;
+    double taubin_lambda = 0.5;
+    double taubin_mu = -0.53;
+    int hole_fill_max_edges = 100000;
+    int hole_fill_fairing_iterations = 1;
+};
+
+}  // namespace
+
 std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
     std::shared_ptr<open3d::geometry::TriangleMesh> raw_mesh,
     const MeshExportOptions& options,
@@ -27,8 +65,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
 
     const auto t_start = std::chrono::steady_clock::now();
 
-    const float half_t = 0.5f * std::clamp(options.shell_thickness_mm, 4.0f, 30.0f) * 0.001f;
-    const float r_close = std::clamp(options.shell_closing_radius_mm, 0.0f, 20.0f) * 0.001f;
+    const SolidifiedShellConfig cfg{};
+    const float half_t = 0.5f * std::clamp(options.shell_thickness_mm, cfg.min_thickness_mm, cfg.max_thickness_mm) * kMillimetersToMeters;
+    const float r_close = std::clamp(options.shell_closing_radius_mm, cfg.min_closing_radius_mm, cfg.max_closing_radius_mm) * kMillimetersToMeters;
 
     double surf_area = 0.0;
     for (const auto& tri : raw_mesh->triangles_) {
@@ -38,21 +77,21 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
         surf_area += 0.5 * ((b - a).cross(c - a)).norm();
     }
 
-    Eigen::Vector3d bb_min(1e9, 1e9, 1e9);
-    Eigen::Vector3d bb_max(-1e9, -1e9, -1e9);
+    Eigen::Vector3d bb_min(kBboxSentinel, kBboxSentinel, kBboxSentinel);
+    Eigen::Vector3d bb_max(-kBboxSentinel, -kBboxSentinel, -kBboxSentinel);
     for (const auto& v : raw_mesh->vertices_) {
         if (!v.allFinite()) continue;
         bb_min = bb_min.cwiseMin(v);
         bb_max = bb_max.cwiseMax(v);
     }
     const double max_ext = (bb_max - bb_min).maxCoeff();
-    if (max_ext < 1e-4) {
+    if (max_ext < kMinExtentEps) {
         return raw_mesh;
     }
 
-    const float h_area = static_cast<float>(std::sqrt(std::max(1e-4, surf_area) / 220000.0));
-    const float h = std::clamp(std::max(half_t * 0.65f, h_area), 0.003f, 0.012f);
-    const float eff_half_t = std::max(half_t, 1.15f * h);
+    const float h_area = static_cast<float>(std::sqrt(std::max(kMinSurfaceAreaEps, surf_area) / cfg.target_surface_elements));
+    const float h = std::clamp(std::max(half_t * cfg.half_thickness_voxel_ratio, h_area), cfg.min_voxel_size_m, cfg.max_voxel_size_m);
+    const float eff_half_t = std::max(half_t, cfg.eff_half_thickness_voxel_factor * h);
     const float R = eff_half_t + r_close;
     const float inv_h = 1.0f / h;
     const float band = R + 2.0f * h;
@@ -62,8 +101,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
          options.shell_thickness_mm, options.shell_closing_radius_mm, band, max_triangles);
 
     // Sparse 8^3 block-hashed narrow-band UDF grid
-    constexpr int kBlk = 8;
-    constexpr int kBlkVol = kBlk * kBlk * kBlk;
+    constexpr int kBlk = kBlockSize;
+    constexpr int kBlkVol = kBlockVolume;
 
     struct BlockKey {
         int32_t x, y, z;
@@ -74,9 +113,9 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
     struct BlockKeyHash {
         size_t operator()(const BlockKey& k) const noexcept {
             return static_cast<size_t>(
-                (static_cast<uint64_t>(static_cast<uint32_t>(k.x)) * 73856093ULL) ^
-                (static_cast<uint64_t>(static_cast<uint32_t>(k.y)) * 19349663ULL) ^
-                (static_cast<uint64_t>(static_cast<uint32_t>(k.z)) * 83492791ULL));
+                (static_cast<uint64_t>(static_cast<uint32_t>(k.x)) * kGridHashPrimeX0) ^
+                (static_cast<uint64_t>(static_cast<uint32_t>(k.y)) * kGridHashPrimeY0) ^
+                (static_cast<uint64_t>(static_cast<uint32_t>(k.z)) * kGridHashPrimeZ0));
         }
     };
     struct UdfVoxel {
@@ -122,7 +161,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
     };
     std::vector<SeedCoord> queue_a;
     queue_a.reserve(raw_mesh->triangles_.size() * 2);
-    const float raster_pad = 1.25f * h;
+    const float raster_pad = cfg.raster_pad_voxel_factor * h;
 
     for (const auto& tri : raw_mesh->triangles_) {
         const Eigen::Vector3f a = raw_mesh->vertices_[static_cast<size_t>(tri.x())].cast<float>();
@@ -130,9 +169,10 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
         const Eigen::Vector3f c = raw_mesh->vertices_[static_cast<size_t>(tri.z())].cast<float>();
         if (!a.allFinite() || !b.allFinite() || !c.allFinite()) continue;
 
-        const Eigen::Vector3f ca = has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.x())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
-        const Eigen::Vector3f cb = has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.y())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
-        const Eigen::Vector3f cc = has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.z())].cast<float>() : Eigen::Vector3f(0.7f, 0.7f, 0.7f);
+        const Eigen::Vector3f default_col = Eigen::Vector3f::Constant(cfg.default_gray);
+        const Eigen::Vector3f ca = has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.x())].cast<float>() : default_col;
+        const Eigen::Vector3f cb = has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.y())].cast<float>() : default_col;
+        const Eigen::Vector3f cc = has_colors ? raw_mesh->vertex_colors_[static_cast<size_t>(tri.z())].cast<float>() : default_col;
 
         const Eigen::Vector3f tmin = a.cwiseMin(b).cwiseMin(c) - Eigen::Vector3f::Constant(raster_pad);
         const Eigen::Vector3f tmax = a.cwiseMax(b).cwiseMax(c) + Eigen::Vector3f::Constant(raster_pad);
@@ -143,7 +183,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
         const int gy1 = static_cast<int>(std::floor(tmax.y() * inv_h));
         const int gz1 = static_cast<int>(std::floor(tmax.z() * inv_h));
 
-        const float skip_dist = 0.15f * h;
+        const float skip_dist = cfg.skip_dist_voxel_factor * h;
         for (int gz = gz0; gz <= gz1; ++gz) {
             for (int gy = gy0; gy <= gy1; ++gy) {
                 for (int gx = gx0; gx <= gx1; ++gx) {
@@ -176,7 +216,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
          std::chrono::duration<double, std::milli>(t_p1_end - t_start).count());
     std::vector<SeedCoord> queue_b;
     queue_b.reserve(queue_a.size());
-    const int max_rings = std::min(16, static_cast<int>(std::ceil(band * inv_h)) + 2);
+    const int max_rings = std::min(cfg.max_wavefront_rings, static_cast<int>(std::ceil(band * inv_h)) + 2);
     for (int ring = 0; ring < max_rings && !queue_a.empty(); ++ring) {
         queue_b.clear();
         for (const auto& sc : queue_a) {
@@ -195,7 +235,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
                         const float d_cand = (np - src_p).norm();
                         if (d_cand > band) continue;
                         UdfVoxel& nv = get_or_alloc_voxel(nx, ny, nz);
-                        if (d_cand + 1e-6f < nv.dist) {
+                        if (d_cand + kDistImproveEps < nv.dist) {
                             nv.dist = d_cand;
                             nv.nearest_p = src_p;
                             nv.color = src_c;
@@ -209,7 +249,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
     }
 
     // Pass 3: Exact morphological erosion via Dijkstra inside S_dil = { dist <= R }
-    const bool do_closing = (r_close > 1e-4f);
+    const bool do_closing = (r_close > kMinClosingRadiusM);
     if (do_closing) {
         struct HeapNode {
             float d_ext;
@@ -256,7 +296,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
             pq.pop();
             if (cur.d_ext > max_d_ext) break;
             const UdfVoxel* cv = get_voxel_const(cur.gx, cur.gy, cur.gz);
-            if (!cv || cur.d_ext > cv->d_ext + 1e-6f) continue;
+            if (!cv || cur.d_ext > cv->d_ext + kDistImproveEps) continue;
 
             for (int dz = -1; dz <= 1; ++dz) {
                 for (int dy = -1; dy <= 1; ++dy) {
@@ -269,7 +309,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
                         if (!nv_c || (nv_c->flags & 2u) == 0u) continue;
                         const float step_len = h * std::sqrt(static_cast<float>(dx * dx + dy * dy + dz * dz));
                         const float nd = cur.d_ext + step_len;
-                        if (nd + 1e-6f < nv_c->d_ext) {
+                        if (nd + kDistImproveEps < nv_c->d_ext) {
                             UdfVoxel& nv = get_or_alloc_voxel(nx, ny, nz);
                             nv.d_ext = nd;
                             pq.push({nd, nx, ny, nz});
@@ -306,7 +346,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
 
     auto out_mesh = std::make_shared<open3d::geometry::TriangleMesh>();
     std::unordered_map<GridEdgeKey, int, GridEdgeKeyHash> edge_verts;
-    edge_verts.reserve(blk_keys.size() * 64);
+    edge_verts.reserve(blk_keys.size() * kEdgeVertReservePerBlock);
 
     auto get_or_create_edge_vert = [&](const MtCorner& a, const MtCorner& b, Eigen::Vector3d& out_pos) -> int {
         const GridEdgeKey ek = MakeCanonicalGridEdgeKey(a.gx, a.gy, a.gz, b.gx, b.gy, b.gz);
@@ -316,8 +356,8 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
             return it->second;
         }
         const float denom = b.phi - a.phi;
-        const double mu = (std::abs(denom) > 1e-8f)
-                              ? std::clamp(static_cast<double>(-a.phi / denom), 1e-3, 1.0 - 1e-3)
+        const double mu = (std::abs(denom) > kEdgeInterpDenomEps)
+                              ? std::clamp(static_cast<double>(-a.phi / denom), kEdgeInterpClampEps, 1.0 - kEdgeInterpClampEps)
                               : 0.5;
         out_pos = a.pos + mu * (b.pos - a.pos);
         const Eigen::Vector3d col = a.color + mu * (b.color - a.color);
@@ -375,11 +415,12 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
     out_mesh->RemoveDuplicatedVertices();
     out_mesh->RemoveDegenerateTriangles();
     out_mesh->RemoveUnreferencedVertices();
-    out_mesh = out_mesh->FilterSmoothTaubin(3, 0.5, -0.53);
+    out_mesh = out_mesh->FilterSmoothTaubin(cfg.taubin_iterations, cfg.taubin_lambda, cfg.taubin_mu);
     RepairNonManifoldEdges(*out_mesh);
     const size_t b_before = InspectMeshTopology(*out_mesh).boundary_edge_count;
     if (b_before > 0) {
-        FillMeshHoles(*out_mesh, 100000, /*force_watertight=*/true, /*fairing_iterations=*/1);
+        FillMeshHoles(*out_mesh, cfg.hole_fill_max_edges, /*force_watertight=*/true,
+                      /*fairing_iterations=*/cfg.hole_fill_fairing_iterations);
         RepairNonManifoldEdges(*out_mesh);
         POCKETSCAN_MESH_LOGI("ReconstructSolidifiedShell hole-fill: boundary %zu -> %zu",
              b_before, InspectMeshTopology(*out_mesh).boundary_edge_count);
@@ -396,7 +437,7 @@ std::shared_ptr<open3d::geometry::TriangleMesh> ReconstructSolidifiedShell(
     out_mesh->ComputeVertexNormals(true);
 
     const double blk_mb = (static_cast<double>(blocks.size()) * static_cast<double>(kBlkVol) *
-                           static_cast<double>(sizeof(UdfVoxel))) / (1024.0 * 1024.0);
+                           static_cast<double>(sizeof(UdfVoxel))) / kBytesPerMiB;
     const MeshWatertightStats final_topo = InspectMeshTopology(*out_mesh);
     POCKETSCAN_MESH_LOGI("ReconstructSolidifiedShell done in %.1fms: h=%.4fm t=%.1fmm close=%.1fmm blks=%zu(%.1fMB) extracted=(%zu,%zu) -> (%zu verts, %zu tris), watertight=%d, boundary=%zu, non_manifold=%zu, rss=%.1fMB",
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count(),

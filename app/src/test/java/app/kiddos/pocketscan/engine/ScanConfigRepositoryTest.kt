@@ -143,7 +143,12 @@ class ScanConfigRepositoryTest {
                 shellThicknessMm = 18f,
                 shellClosingRadiusMm = 11f,
                 cutawayPaddingMm = 45f,
-                cutawaySealPinholes = false
+                cutawaySealPinholes = false,
+                poissonPointWeight = 6.5f,
+                poissonSamplesPerNode = 3.0f,
+                poissonScale = 1.25f,
+                poissonDirichletBoundary = true,
+                holeFairingIterations = 8
             )
         )
 

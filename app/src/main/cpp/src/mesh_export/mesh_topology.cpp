@@ -17,14 +17,43 @@ namespace pocketscan {
 
 namespace {
 
+constexpr uint64_t kEdgeKeyShiftBits = 32;
+constexpr double kGeomEps = 1e-12;
+constexpr double kRayIntersectDenomEps = 1e-30;
+constexpr double kMinNormalNormEps = 1e-9;
+constexpr double kMinSpanEps = 1e-6;
+constexpr double kOnPlaneTolScale = 1e-5;
+constexpr double kScoreSentinel = 1e30;
+constexpr double kDegenerateEarScore = 1e20;
+constexpr double kVolumeDivisor = 6.0;
+constexpr size_t kEarClipGuardPadding = 16;
+
+struct MeshTopologyConfig {
+    int non_manifold_repair_passes = 3;
+    double max_plane_cut_ratio = 0.80;
+    size_t debris_min_keep_cap = 500;
+    size_t debris_min_keep_floor = 20;
+    size_t debris_max_tri_divisor = 50;
+    double hole_orient_bonus = 2.0;
+    double hole_manifold_penalty = -4.0;
+    size_t hole_fairing_min_loop = 6;
+    size_t hole_fairing_max_new_verts = 512;
+    int hole_fairing_subdivision_passes = 2;
+    double hole_split_edge_factor = 1.5;
+    size_t normal_orient_max_kfs = 24;
+    double normal_orient_min_depth_m = 0.05;
+    double normal_orient_depth_rel_tol = 0.08;
+    double normal_orient_flip_vote_ratio = -0.25;
+};
+
 inline uint64_t MakeUndirectedEdgeKey(int a, int b) noexcept {
     const uint32_t lo = static_cast<uint32_t>(std::min(a, b));
     const uint32_t hi = static_cast<uint32_t>(std::max(a, b));
-    return (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi);
+    return (static_cast<uint64_t>(lo) << kEdgeKeyShiftBits) | static_cast<uint64_t>(hi);
 }
 
 inline uint64_t MakeDirectedEdgeKey(int u, int v) noexcept {
-    return (static_cast<uint64_t>(static_cast<uint32_t>(u)) << 32) |
+    return (static_cast<uint64_t>(static_cast<uint32_t>(u)) << kEdgeKeyShiftBits) |
            static_cast<uint64_t>(static_cast<uint32_t>(v));
 }
 
@@ -43,8 +72,8 @@ bool PointInTriangle2D(
     const double d1 = TriangleArea2D(p, a, b);
     const double d2 = TriangleArea2D(p, b, c);
     const double d3 = TriangleArea2D(p, c, a);
-    const bool has_neg = (d1 < -1e-12) || (d2 < -1e-12) || (d3 < -1e-12);
-    const bool has_pos = (d1 > 1e-12) || (d2 > 1e-12) || (d3 > 1e-12);
+    const bool has_neg = (d1 < -kGeomEps) || (d2 < -kGeomEps) || (d3 < -kGeomEps);
+    const bool has_pos = (d1 > kGeomEps) || (d2 > kGeomEps) || (d3 > kGeomEps);
     return !(has_neg && has_pos);
 }
 
@@ -57,7 +86,7 @@ bool PointInPolygon2D(
         const double xi = poly[i].x(), yi = poly[i].y();
         const double xj = poly[j].x(), yj = poly[j].y();
         const bool intersect = ((yi > p.y()) != (yj > p.y())) &&
-                               (p.x() < (xj - xi) * (p.y() - yi) / ((yj - yi) + 1e-30) + xi);
+                               (p.x() < (xj - xi) * (p.y() - yi) / ((yj - yi) + kRayIntersectDenomEps) + xi);
         if (intersect) {
             inside = !inside;
         }
@@ -77,8 +106,8 @@ bool SegmentsIntersect2D(
     const double o2 = orient(a1, a2, b2);
     const double o3 = orient(b1, b2, a1);
     const double o4 = orient(b1, b2, a2);
-    return ((o1 > 1e-12 && o2 < -1e-12) || (o1 < -1e-12 && o2 > 1e-12)) &&
-           ((o3 > 1e-12 && o4 < -1e-12) || (o3 < -1e-12 && o4 > 1e-12));
+    return ((o1 > kGeomEps && o2 < -kGeomEps) || (o1 < -kGeomEps && o2 > kGeomEps)) &&
+           ((o3 > kGeomEps && o4 < -kGeomEps) || (o3 < -kGeomEps && o4 > kGeomEps));
 }
 
 double SignedArea2D(const std::vector<Eigen::Vector2d>& poly) noexcept {
@@ -130,12 +159,12 @@ void TriangulateSimplePolygon2D(
     };
 
     size_t guard = 0;
-    const size_t max_iters = poly_indices.size() * poly_indices.size() + 16;
+    const size_t max_iters = poly_indices.size() * poly_indices.size() + kEarClipGuardPadding;
     while (poly_indices.size() > 3 && guard++ < max_iters) {
         const size_t n = poly_indices.size();
         bool ear_found = false;
         size_t best_ear = 0;
-        double best_score = -1e30;
+        double best_score = -kScoreSentinel;
 
         for (size_t i = 0; i < n; ++i) {
             const size_t prev = (i + n - 1) % n;
@@ -149,7 +178,7 @@ void TriangulateSimplePolygon2D(
             const Eigen::Vector2d c = to2d(i_next);
 
             const double cross = TriangleArea2D(a, b, c);
-            if (cross <= 1e-12) {
+            if (cross <= kGeomEps) {
                 continue;
             }
 
@@ -171,7 +200,7 @@ void TriangulateSimplePolygon2D(
             const double l0 = (b - a).norm();
             const double l1 = (c - b).norm();
             const double l2 = (a - c).norm();
-            const double perim = l0 + l1 + l2 + 1e-12;
+            const double perim = l0 + l1 + l2 + kGeomEps;
             const double score = cross / (perim * perim);
             if (!ear_found || score > best_score) {
                 ear_found = true;
@@ -182,7 +211,7 @@ void TriangulateSimplePolygon2D(
 
         if (!ear_found) {
             // Degenerate fallback: pick vertex with largest positive cross (or any non-collinear)
-            double max_cross = -1e30;
+            double max_cross = -kScoreSentinel;
             for (size_t i = 0; i < n; ++i) {
                 const size_t prev = (i + n - 1) % n;
                 const size_t next = (i + 1) % n;
@@ -250,7 +279,7 @@ MeshWatertightStats InspectMeshTopology(const open3d::geometry::TriangleMesh& me
         }
     }
 
-    stats.signed_volume = vol6 / 6.0;
+    stats.signed_volume = vol6 / kVolumeDivisor;
     stats.is_manifold = (!mesh.triangles_.empty() && stats.non_manifold_edge_count == 0);
     stats.is_watertight = (stats.is_manifold && stats.boundary_edge_count == 0);
     return stats;
@@ -294,8 +323,9 @@ size_t RepairNonManifoldEdges(open3d::geometry::TriangleMesh& mesh) {
         mesh.triangles_ = std::move(unique_tris);
     }
 
+    const MeshTopologyConfig cfg{};
     // 2. Iteratively trim excess triangles on edges with > 2 incident faces
-    for (int pass = 0; pass < 3; ++pass) {
+    for (int pass = 0; pass < cfg.non_manifold_repair_passes; ++pass) {
         const size_t n_tris = mesh.triangles_.size();
         if (n_tris == 0) break;
 
@@ -442,7 +472,7 @@ bool EnsureOutwardWinding(open3d::geometry::TriangleMesh& mesh) {
             comp_vol6 += v0.dot(v1.cross(v2));
         }
 
-        if (comp_vol6 < -1e-12) {
+        if (comp_vol6 < -kGeomEps) {
             for (size_t ti : comp) {
                 std::swap(mesh.triangles_[ti].y(), mesh.triangles_[ti].z());
             }
@@ -468,13 +498,14 @@ size_t ApplyHorizontalPlaneCutAndCap(
         y_min = std::min(y_min, v.y());
         y_max = std::max(y_max, v.y());
     }
+    const MeshTopologyConfig cfg{};
     const double y_span = y_max - y_min;
-    if (y_span < 1e-6) {
+    if (y_span < kMinSpanEps) {
         return 0;
     }
 
-    const double ratio = std::clamp(static_cast<double>(height_ratio), 0.0, 0.80);
-    const double snap_eps = 1e-6 * y_span;
+    const double ratio = std::clamp(static_cast<double>(height_ratio), 0.0, cfg.max_plane_cut_ratio);
+    const double snap_eps = kMinSpanEps * y_span;
     const double y_cut = std::isfinite(y_cut_override) ? y_cut_override : (y_min + ratio * y_span);
     if (std::isfinite(y_cut_override) && (y_cut <= y_min + snap_eps || y_cut >= y_max - snap_eps)) {
         return 0;
@@ -502,7 +533,7 @@ size_t ApplyHorizontalPlaneCutAndCap(
         const auto& pu = mesh.vertices_[static_cast<size_t>(u)];
         const auto& pv = mesh.vertices_[static_cast<size_t>(v)];
         const double denom = pv.y() - pu.y();
-        const double t = (std::abs(denom) > 1e-12)
+        const double t = (std::abs(denom) > kGeomEps)
                              ? std::clamp((y_cut - pu.y()) / denom, 0.0, 1.0)
                              : 0.5;
         Eigen::Vector3d p_new = pu + t * (pv - pu);
@@ -518,7 +549,7 @@ size_t ApplyHorizontalPlaneCutAndCap(
             const auto& nu = mesh.vertex_normals_[static_cast<size_t>(u)];
             const auto& nv = mesh.vertex_normals_[static_cast<size_t>(v)];
             Eigen::Vector3d n_new = nu + t * (nv - nu);
-            if (n_new.norm() > 1e-9) n_new.normalize();
+            if (n_new.norm() > kMinNormalNormEps) n_new.normalize();
             mesh.vertex_normals_.push_back(n_new);
         }
         edge_cut_cache.emplace(key, new_idx);
@@ -588,7 +619,9 @@ size_t ApplyHorizontalPlaneCutAndCap(
         auto [cids, ccounts, careas] = mesh.ClusterConnectedTriangles();
         if (ccounts.size() > 1) {
             const size_t max_tri = *std::max_element(ccounts.begin(), ccounts.end());
-            const size_t min_keep = std::min<size_t>(500, std::max<size_t>(20, max_tri / 50));
+            const size_t min_keep = std::min(
+                cfg.debris_min_keep_cap,
+                std::max(cfg.debris_min_keep_floor, max_tri / cfg.debris_max_tri_divisor));
             std::vector<size_t> to_remove;
             for (size_t i = 0; i < cids.size(); ++i) {
                 if (ccounts[static_cast<size_t>(cids[i])] < min_keep) {
@@ -603,7 +636,7 @@ size_t ApplyHorizontalPlaneCutAndCap(
     }
 
     // Collect boundary half-edges lying on y = y_cut and chain closed loops
-    const double on_plane_tol = 1e-5 * std::max(1.0, y_span);
+    const double on_plane_tol = kOnPlaneTolScale * std::max(1.0, y_span);
     std::unordered_set<uint64_t> dir_edges;
     dir_edges.reserve(mesh.triangles_.size() * 3);
     for (const auto& t : mesh.triangles_) {
@@ -699,7 +732,7 @@ size_t ApplyHorizontalPlaneCutAndCap(
             l.pts.emplace_back(p.x(), p.z());
         }
         l.abs_area = std::abs(SignedArea2D(l.pts));
-        if (l.abs_area > 1e-12) {
+        if (l.abs_area > kGeomEps) {
             l.indices = std::move(c);
             loops.push_back(std::move(l));
         }
@@ -741,7 +774,7 @@ size_t ApplyHorizontalPlaneCutAndCap(
 
         // Sort holes by max-x descending for standard Eberly hole bridging
         std::sort(child_holes.begin(), child_holes.end(), [&](size_t a, size_t b) {
-            double max_xa = -1e30, max_xb = -1e30;
+            double max_xa = -kScoreSentinel, max_xb = -kScoreSentinel;
             for (const auto& p : loops[a].pts) max_xa = std::max(max_xa, p.x());
             for (const auto& p : loops[b].pts) max_xb = std::max(max_xb, p.x());
             return max_xa > max_xb;
@@ -755,7 +788,7 @@ size_t ApplyHorizontalPlaneCutAndCap(
 
             // Pick rightmost vertex in hole
             size_t hole_best = 0;
-            double max_x = -1e30;
+            double max_x = -kScoreSentinel;
             for (size_t k = 0; k < hole.size(); ++k) {
                 const double x = mesh.vertices_[static_cast<size_t>(hole[k])].x();
                 if (x > max_x) {
@@ -769,7 +802,7 @@ size_t ApplyHorizontalPlaneCutAndCap(
 
             // Find closest visible vertex on outer polygon (preferring x >= h_pt.x)
             size_t outer_best = 0;
-            double best_dist = 1e30;
+            double best_dist = kScoreSentinel;
             for (size_t ok = 0; ok < outer.size(); ++ok) {
                 const auto& op3 = mesh.vertices_[static_cast<size_t>(outer[ok])];
                 const Eigen::Vector2d op(op3.x(), op3.z());
@@ -830,6 +863,7 @@ size_t FillMeshHoles(
         return 0;
     }
 
+    const MeshTopologyConfig cfg{};
     const int max_edges = std::max(3, max_boundary_edges);
     const bool has_colors = (mesh.vertex_colors_.size() == mesh.vertices_.size());
     const bool has_normals = (mesh.vertex_normals_.size() == mesh.vertices_.size());
@@ -933,7 +967,7 @@ size_t FillMeshHoles(
             edge_len_sum += (b - a).norm();
         }
         const double avg_edge = edge_len_sum / static_cast<double>(poly.size());
-        if (newell.norm() > 1e-12) {
+        if (newell.norm() > kGeomEps) {
             newell.normalize();
         } else {
             newell = Eigen::Vector3d::UnitY();
@@ -946,7 +980,7 @@ size_t FillMeshHoles(
         while (poly.size() > 3) {
             const size_t n = poly.size();
             size_t best_i = 0;
-            double best_score = -1e30;
+            double best_score = -kScoreSentinel;
 
             for (size_t i = 0; i < n; ++i) {
                 const size_t p_idx = (i + n - 1) % n;
@@ -961,19 +995,19 @@ size_t FillMeshHoles(
                                            mesh.vertices_[static_cast<size_t>(vi)];
                 const double l1 = e1.norm();
                 const double l2 = e2.norm();
-                if (l1 < 1e-12 || l2 < 1e-12) {
+                if (l1 < kGeomEps || l2 < kGeomEps) {
                     best_i = i;
-                    best_score = 1e20;
+                    best_score = kDegenerateEarScore;
                     break;
                 }
 
                 // Smaller angle => larger dot product
                 const double cos_ang = std::clamp(e1.dot(e2) / (l1 * l2), -1.0, 1.0);
                 const Eigen::Vector3d cr = e1.cross(e2);
-                const double orient_bonus = (cr.dot(newell) >= 0.0) ? 2.0 : 0.0;
+                const double orient_bonus = (cr.dot(newell) >= 0.0) ? cfg.hole_orient_bonus : 0.0;
                 const bool edge_exists =
                     (dir_edges.find(MakeDirectedEdgeKey(vp, vn)) != dir_edges.end());
-                const double manifold_penalty = edge_exists ? -4.0 : 0.0;
+                const double manifold_penalty = edge_exists ? cfg.hole_manifold_penalty : 0.0;
                 const double score = orient_bonus + manifold_penalty + cos_ang;
                 if (score > best_score) {
                     best_score = score;
@@ -1000,12 +1034,13 @@ size_t FillMeshHoles(
         }
 
         // Optional interior midpoint subdivision + Laplacian fairing for larger holes
-        if (fairing_iterations > 0 && loop.size() >= 6 && avg_edge > 1e-9 && !patch_tris.empty()) {
+        if (fairing_iterations > 0 && loop.size() >= cfg.hole_fairing_min_loop &&
+            avg_edge > kMinNormalNormEps && !patch_tris.empty()) {
             std::unordered_set<int> boundary_set(loop.begin(), loop.end());
             std::vector<int> interior_verts;
-            const size_t max_new_verts = std::min<size_t>(loop.size() * 2, 512);
+            const size_t max_new_verts = std::min(loop.size() * 2, cfg.hole_fairing_max_new_verts);
 
-            for (int sub_pass = 0; sub_pass < 2 && interior_verts.size() < max_new_verts; ++sub_pass) {
+            for (int sub_pass = 0; sub_pass < cfg.hole_fairing_subdivision_passes && interior_verts.size() < max_new_verts; ++sub_pass) {
                 // Find longest interior edge in patch_tris
                 std::unordered_map<uint64_t, int> split_mid;
                 std::vector<Eigen::Vector3i> next_patch;
@@ -1015,7 +1050,7 @@ size_t FillMeshHoles(
                 for (const auto& pt : patch_tris) {
                     const int tv[3] = {pt.x(), pt.y(), pt.z()};
                     int best_e = -1;
-                    double best_len = 1.5 * avg_edge;
+                    double best_len = cfg.hole_split_edge_factor * avg_edge;
                     for (int e = 0; e < 3; ++e) {
                         const int a = tv[e];
                         const int b = tv[(e + 1) % 3];
@@ -1055,7 +1090,7 @@ size_t FillMeshHoles(
                         if (has_normals) {
                             Eigen::Vector3d n_mid = 0.5 * (mesh.vertex_normals_[static_cast<size_t>(a)] +
                                                            mesh.vertex_normals_[static_cast<size_t>(b)]);
-                            if (n_mid.norm() > 1e-9) n_mid.normalize();
+                            if (n_mid.norm() > kMinNormalNormEps) n_mid.normalize();
                             mesh.vertex_normals_.push_back(n_mid);
                         }
                         split_mid.emplace(ek, mid_idx);
@@ -1135,7 +1170,8 @@ size_t OrientNormalsTowardCameras(
         mesh.ComputeVertexNormals(true);
     }
 
-    const size_t max_kfs = 24;
+    const MeshTopologyConfig cfg{};
+    const size_t max_kfs = cfg.normal_orient_max_kfs;
     const size_t kf_stride = std::max<size_t>(1, keyframes.size() / max_kfs);
     struct CamView {
         Eigen::Matrix3d R_cw;
@@ -1169,18 +1205,19 @@ size_t OrientNormalsTowardCameras(
     for (size_t vi = 0; vi < mesh.vertices_.size(); ++vi) {
         const Eigen::Vector3d& p = mesh.vertices_[vi];
         Eigen::Vector3d& n = mesh.vertex_normals_[vi];
-        if (!p.allFinite() || !n.allFinite() || n.norm() < 1e-6) continue;
+        if (!p.allFinite() || !n.allFinite() || n.norm() < kMinSpanEps) continue;
 
         double vote = 0.0;
         double weight_sum = 0.0;
         for (const auto& cam : views) {
             const Eigen::Vector3d pc = cam.R_cw * p + cam.t_cw;
-            if (pc.z() <= 0.05) continue;
+            if (pc.z() <= cfg.normal_orient_min_depth_m) continue;
             const int u = static_cast<int>(std::round(pc.x() * cam.K.fx / pc.z() + cam.K.cx));
             const int v = static_cast<int>(std::round(pc.y() * cam.K.fy / pc.z() + cam.K.cy));
             if (u < 0 || u >= cam.K.width || v < 0 || v >= cam.K.height) continue;
             const float d = cam.depth[v * cam.K.width + u];
-            if (d <= 0.05f || std::abs(pc.z() - static_cast<double>(d)) > 0.08 * pc.z()) {
+            if (d <= static_cast<float>(cfg.normal_orient_min_depth_m) ||
+                std::abs(pc.z() - static_cast<double>(d)) > cfg.normal_orient_depth_rel_tol * pc.z()) {
                 continue;
             }
             const Eigen::Vector3d dir = (cam.cam_pos - p).normalized();
@@ -1188,7 +1225,7 @@ size_t OrientNormalsTowardCameras(
             vote += w * n.dot(dir);
             weight_sum += w;
         }
-        if (weight_sum > 0.0 && vote < -0.25 * weight_sum) {
+        if (weight_sum > 0.0 && vote < cfg.normal_orient_flip_vote_ratio * weight_sum) {
             n = -n;
             ++flipped;
         }
