@@ -147,6 +147,29 @@ size_t PoseGraph::AddKeyframeImpl(
     node.metric_anchors = std::move(moved_anchors);
     node.world_landmarks = world_landmarks;
     node.icp_cloud = std::move(moved_cloud);
+
+    // Propagate prior pose-graph optimization smoothly using consecutive raw VIO
+    // odometry so SlidingWindowBA corrections on (k-1) do not inject a snap-back
+    // discontinuity into edge (k-1 -> k) or node k's initial pose.
+    Eigen::Matrix4f odom_T_ij = Eigen::Matrix4f::Identity();
+    if (curr_idx > 0) {
+        const size_t prev_idx = curr_idx - 1;
+        odom_T_ij = OrthonormalizePose(nodes_[prev_idx].T_wc_initial.inverse() * clean_T_wc);
+        node.T_wc = OrthonormalizePose(nodes_[prev_idx].T_wc * odom_T_ij);
+
+        // Keep world landmarks consistent with the propagated optimized world frame
+        const Eigen::Matrix4f T_opt_delta = node.T_wc * clean_T_wc.inverse();
+        const float delta_t = T_opt_delta.block<3, 1>(0, 3).norm();
+        const float delta_tr = T_opt_delta.block<3, 3>(0, 0).trace();
+        if (delta_t > 1e-4f || delta_tr < 2.9999f) {
+            const Eigen::Matrix3f R_d = T_opt_delta.block<3, 3>(0, 0);
+            const Eigen::Vector3f t_d = T_opt_delta.block<3, 1>(0, 3);
+            for (auto& pt : node.world_landmarks) {
+                pt = R_d * pt + t_d;
+            }
+        }
+    }
+
     nodes_.push_back(std::move(node));
 
     // Register initial unrefined sequential odometry edge (k-1 -> k)
@@ -155,7 +178,7 @@ size_t PoseGraph::AddKeyframeImpl(
         PoseGraphEdge odom_edge;
         odom_edge.source_idx = prev_idx;
         odom_edge.target_idx = curr_idx;
-        odom_edge.T_ij = nodes_[prev_idx].T_wc.inverse() * clean_T_wc;
+        odom_edge.T_ij = odom_T_ij;
         odom_edge.weight = 1.0f;
         odom_edge.covisibility_ratio = ComputeCovisibilityRatio(nodes_[prev_idx], nodes_[curr_idx]);
         odom_edge.is_loop_closure = false;
